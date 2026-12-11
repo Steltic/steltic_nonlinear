@@ -476,7 +476,7 @@ def content(g, project=None, engineer=None, reviewer=None):
          ["16.1.2 further relief and conditions",
           ("not applicable (Risk Category IV)" if rc == "IV" else
            "the 12.12.5 limits are relieved with the 12.12.1 limits; where the Chapter 16 mean storey drifts exceed 150% of the 12.12.1 limits, "
-           "deformation-sensitive nonstructural components shall be designed for two thirds of the mean drifts [engineer to confirm]")
+           "design deformation-sensitive nonstructural components for two thirds of the mean drifts (paraphrase) [engineer to confirm]")
           + "; A_x may be taken as 1.0 where accidental torsion is modelled in the Chapter 16 analysis (16.3.4)", "16.1.2"]])
 
     s = Section("8. Independent design review (16.5)"); S.append(s)

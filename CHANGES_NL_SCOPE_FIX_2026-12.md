@@ -668,3 +668,5 @@ Decisions the user made through Admin on 2026-12-11. Each one is its own commit.
       takes the strength at the peak of the load-deflection curve.
     - The option stays available with an engineer-supplied cap.
   - **B21, DDM panel zones: ON** through (c).
+
+- **User decision on the three items left off, 2026-12-11: "Keep them off".** B17 (the collapse-drift stop), B22 (the DDM lambda_u caps) and the round-HSS / W physical-theory braces stay OFF by default. Each switches on only when an engineer supplies a value and its source. For these three items this replaces the earlier "Turn all on by default". No code change was needed.

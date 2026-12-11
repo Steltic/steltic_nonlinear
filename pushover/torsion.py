@@ -3,11 +3,11 @@
 ASCE 41-23 7.2.4.2.3 (grounded: plan nlfix-nsp-001, retry q18r1, pdf 109):
   * item 2: the torsional amplification multiplier eta = delta_max / delta_avg of each level x, computed for the applied
     forces, by a linear or a nonlinear analysis;
-  * item 3 (NSP, three-dimensional model): accidental torsion SHALL be considered by (a) modal load patterns with the
+  * item 3 (NSP, three-dimensional model): accidental torsion is required (paraphrase), by (a) modal load patterns with the
     centre of mass shifted 5 % of the horizontal dimension perpendicular to the push, or (b) multiplying the target
     displacement at the centre of mass by the ratio of eta with actual + accidental torsion (5 %, the sign giving the
     larger eta) to eta with actual torsion only;
-  * the accidental torsion shall not reduce the demands (ratio >= 1);
+  * accidental torsion may not reduce the demands (ratio >= 1);
   * item 7: it is PERMITTED to exclude it when the structure has no torsional strength irregularity (7.3.1.1.4) in both
     directions and the accidental moment is < 25 % of the actual one or eta incl. accidental torsion < 1.2 at every
     level -- a user decision here (nsp.accidental_torsion = "off"), because the torsional strength irregularity is a

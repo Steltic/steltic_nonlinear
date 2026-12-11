@@ -4,7 +4,7 @@ At the first recorded step whose roof displacement reaches the target displaceme
 with the concurrent axial force and end moments recorded during the push (nonlinear_model.pushover, rec["col_PM"]):
 
   * AISC 342-22 C3.4a.2.b (nonlinear procedures; grounded: plan nlfix-nsp-001 q01, PDF reading q1b, pdf 77): a column
-    whose flexure is deformation-controlled shall also satisfy Eqs. C3-9, C3-10 and C3-11 when it is in compression,
+    in compression whose flexure is deformation-controlled must also meet Eqs. C3-9, C3-10 and C3-11 (paraphrase),
     with mx = my = 1. Columns with P_G/P_ye > 0.6 remain elastic for flexure (force-controlled flexure): the same
     three equations are evaluated with the lower-bound flexural strengths (MCx = MCLx, MCy = MCLy).
   * Eq. C3-9: MUx/MCx + MUy/MCy <= kappa; Eq. C3-10: |PUF|/Pye <= 0.75 kappa; Eq. C3-11: |PUF|/PCL <= kappa
@@ -135,7 +135,7 @@ def settings(prm):
 # --------------------------------------------------------------------------- capacities
 def _ltb_uncapped(p, Lb, Fy, Cb=1.0):
     """AISC 360-22 F2 lateral-torsional buckling Mn WITHOUT the Mp upper bound (AISC 342-22 C3-9 where-list: MCxLTB
-    'without the upper-bound limit of the plastic bending moment'), Cb = 1 (conservative). None when Lb <= Lp (the
+    is taken with no Mp cap, paraphrased), Cb = 1 (conservative). None when Lb <= Lp (the
     limit state does not apply)."""
     if not p.get("rts") or not p.get("ho"):
         return None
