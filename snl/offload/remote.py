@@ -93,6 +93,39 @@ print("LAUNCHED:" + json.dumps(meta), flush=True)
 """
 
 
+def join_script(remote: str, n_parts: int, sha256: str, n_bytes: int) -> str:
+    """RF-11 chunked upload: concatenate remote.part000 .. part<n-1> into `remote`, check the byte count and sha256,
+    delete the parts; prints JOIN_STATUS (ok, bytes, sha256, why)."""
+    return f"""import hashlib, json, os
+# VM_JOIN (snl.offload)
+dst = {remote!r}
+parts = [dst + ".part%03d" % i for i in range({int(n_parts)})]
+st = {{"ok": False, "bytes": 0, "sha256": None, "why": None}}
+missing = [p for p in parts if not os.path.isfile(p)]
+if missing:
+    st["why"] = "missing part(s): " + ", ".join(os.path.basename(p) for p in missing[:5])
+else:
+    h = hashlib.sha256(); n = 0
+    with open(dst + ".joining", "wb") as out:
+        for p in parts:
+            with open(p, "rb") as f:
+                while True:
+                    b = f.read(1 << 20)
+                    if not b:
+                        break
+                    h.update(b); n += len(b); out.write(b)
+    st["bytes"], st["sha256"] = n, h.hexdigest()
+    if n == {int(n_bytes)} and st["sha256"] == {sha256!r}:
+        os.replace(dst + ".joining", dst)
+        for p in parts:
+            os.remove(p)
+        st["ok"] = True
+    else:
+        st["why"] = "joined bundle differs (bytes %d vs {int(n_bytes)}, sha256 %s)" % (n, st["sha256"][:12])
+print("\\nJOIN_STATUS:" + json.dumps(st), flush=True)
+"""
+
+
 def poll_script(job_name: str, uploaded: dict, max_wait_s: int, poll_s: int) -> str:
     """`uploaded` = {bundle-relative path: sha256} of everything uploaded (unchanged ones are not returned)."""
     return f"""import glob, hashlib, json, os, tarfile, time

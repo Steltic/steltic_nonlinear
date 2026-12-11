@@ -80,6 +80,7 @@ in `colab_offload/job_bundle_manifest.json` and in the run record.
 | `--checkpoint-interval-s` | How often NLRHA record checkpoints are synced back. |
 | `--poll-seconds` | How often the VM is polled. |
 | `--slice-time-limit-s` | Runner backstop (default 0 = off): stop a VM whose solver has run this long, after pulling its partial results. |
+| `--upload-chunk-mb` | RF-11 (default 8): a bundle larger than this goes up in parts of this size; the VM joins them and checks the byte count and sha256 before unpacking (a failed check stops the run, VM stopped). `0` = one upload as before. Ex8: a 29.5 MB bundle failed `colab upload` three times with a write timeout. |
 
 ## What is uploaded (the bundle)
 

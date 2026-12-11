@@ -176,6 +176,48 @@ class Ctx:
         self.constraints_text = pathlib.Path(plan["constraints"]["path"]).read_text(encoding="utf-8")
 
 
+DEFAULT_UPLOAD_CHUNK_MB = 8.0      # RF-11: Ex8 loop 0 -- a 29.5 MB bundle failed `colab upload` three times (write timeout)
+
+
+def upload_bundle(cli, session, tar_path, remote, chunk_mb=DEFAULT_UPLOAD_CHUNK_MB, echo=print) -> dict:
+    """RF-11: upload the bundle in parts of at most `chunk_mb` MB (each part with the CLI's own retries), then join them
+    on the VM and check the byte count and sha256 there. A bundle no larger than one part, or chunk_mb <= 0, goes in one
+    `colab upload` as before. Returns {mode, parts, bytes, sha256}; raises ColabError when the join check fails."""
+    tar_path = pathlib.Path(tar_path)
+    n = tar_path.stat().st_size
+    chunk = int(chunk_mb * 1024 * 1024) if chunk_mb and chunk_mb > 0 else 0
+    if not chunk or n <= chunk:
+        cli.upload(session, tar_path, remote)
+        return {"mode": "single", "parts": 1, "bytes": n}
+    sha = S.sha256_file(tar_path)
+    pdir = tar_path.parent / "_upload_parts" / session
+    if pdir.exists():
+        shutil.rmtree(pdir, ignore_errors=True)
+    pdir.mkdir(parents=True, exist_ok=True)
+    parts = []
+    try:
+        with open(tar_path, "rb") as f:
+            i = 0
+            while True:
+                b = f.read(chunk)
+                if not b:
+                    break
+                pp = pdir / ("%s.part%03d" % (tar_path.name, i))
+                pp.write_bytes(b)
+                parts.append(pp)
+                i += 1
+        echo("[offload] uploading %s in %d part(s) of <= %.0f MB (RF-11)" % (tar_path.name, len(parts), chunk_mb))
+        for i, pp in enumerate(parts):
+            cli.upload(session, pp, "%s.part%03d" % (remote, i))
+        cp = cli.exec_code(session, R.join_script(remote, len(parts), sha, n), timeout=900)
+        st = R.parse_marker(cp.stdout, "JOIN_STATUS:") or {}
+        if not st.get("ok"):
+            raise C.ColabError("chunked upload of %s to %s did not verify on the VM: %s" % (tar_path.name, session, st.get("why") or "no JOIN_STATUS"))
+    finally:
+        shutil.rmtree(pdir, ignore_errors=True)
+    return {"mode": "chunked", "parts": len(parts), "chunk_mb": chunk_mb, "bytes": n, "sha256": sha}
+
+
 def run_slice(ctx: Ctx, role: str, session: str, tar_path, uploaded: dict, argv: list[str], env_extra: dict, run_id: str) -> dict:
     sdir = S.offload_dir(ctx.job) / "sessions" / session
     sdir.mkdir(parents=True, exist_ok=True)
@@ -214,7 +256,8 @@ def run_slice(ctx: Ctx, role: str, session: str, tar_path, uploaded: dict, argv:
         ctx.reg.update(session, state="bootstrapped", vm_code=rep["vm_code"])
 
         t = time.time()
-        cli.upload(session, tar_path, S.REMOTE_ROOT + "/job_bundle.tar.gz")
+        rep["upload"] = upload_bundle(cli, session, tar_path, S.REMOTE_ROOT + "/job_bundle.tar.gz",
+                                      float(getattr(o, "upload_chunk_mb", DEFAULT_UPLOAD_CHUNK_MB) or 0), ctx.echo)
         rep["timings"]["upload_s"] = round(time.time() - t, 1)
         rep["bundle_bytes"] = pathlib.Path(tar_path).stat().st_size
         cli.exec_code(session, R.launch_script(ctx.plan["job_name"], argv, env_extra, ctx.plan["pythonpath"]), timeout=600)
