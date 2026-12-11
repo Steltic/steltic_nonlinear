@@ -536,8 +536,17 @@ def run(job, opts, client_factory=None, echo=print) -> int:
             rep = run_slice(ctx, "single", "snl-%s-%s" % (slug, run_id[-4:]), tar_path, uploaded, argv, env1, run_id)
             rep["resume_only"] = resume_only
             res = pathlib.Path(rep["sdir"]) / "results"
-            rep["merged"] = _merge_into_job(job, res)
-            rep["changed_inputs"] = merge_changed_inputs(job, res, plan, echo)
+            if rep.get("remote_returncode") not in (0, None):
+                # RF-16 (Ex8 route C): a remote `snl run` that failed a step is not merged -- its snl_run.json, sheet and
+                # logs overwrote the job's files and the run was recorded "complete". They stay in the session folder.
+                status, rc = "remote_failed", RC_REMOTE_FAILED
+                rep["merged"] = []
+                warnings.append("the remote `snl run` failed a step (rc %s): nothing merged into the job; the outputs and logs are in %s "
+                                "(review them; `snl offload merge %s --session %s` merges them on purpose)"
+                                % (rep.get("remote_returncode"), res, job, rep.get("session")))
+            else:
+                rep["merged"] = _merge_into_job(job, res)
+                rep["changed_inputs"] = merge_changed_inputs(job, res, plan, echo)
         else:
             n = _n_records(plan["remote_args"])
             half = (n + 1) // 2
