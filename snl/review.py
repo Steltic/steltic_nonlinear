@@ -521,10 +521,13 @@ def mock_review(ev: dict, focus: str = "", search=None) -> str:
         lines.append("- Deformation-controlled actions: worst CP D/C %s — %s; valid range %s" % (_f(sn.get("worst_DC_CP")), "OK" if v.get("deformation_ok") else "NOT OK", "OK" if v.get("valid_range_ok") else "NOT OK"))
         lines.append("- Force-controlled columns: worst D/C %s — %s %s%s" % (_f(sn.get("worst_DC_force_controlled")), "OK" if v.get("force_controlled_ok") else "NOT OK", cite["16.4.2.1"],
                      ("; 16.4.2.1 Exception 2 (Eqs. 16.4-3/16.4-4%s) used for %s (default check D/C %s)" % (
-                         "" if (v.get("column_flexure_interaction") or "informative") == "informative" else " with the concurrent moments by AISC 342 C3-9, m = 1",
+                         "" if (v.get("column_flexure_interaction") or "informative") == "informative" else (" with AISC 342 C3-9 / C3-10 / C3-11 by ruling 7" if v.get("column_flexure_interaction") == "ruling7" else " with the concurrent moments by AISC 342 C3-9, m = 1"),
                          "; ".join((v.get("FC_exception_2") or {}).get("members") or []), _f(v.get("worst_FC_DC_default"))))
                      if (v.get("FC_exception_2") or {}).get("used") else ""))       # NL-R2-16
-        if v.get("worst_C3_9_info") is not None:                   # NL-R2-16 (round 4, Ch. 16 column check)
+        if v.get("column_flexure_interaction") == "ruling7":       # final 2026-12-11, item A
+            lines.append("- AISC 342-22 C3.4a.2.b C3-9 / C3-10 / C3-11 (ruling 7: MCx = min(Mpcex at PUF, C3-12/C3-13 on MCxLTB / MCxLB), MCy = Mpcey, m = 1) on columns with deformation-controlled flexure: worst C3-9 %s%s -- COUNTED on the suite mean (part of the force-controlled column D/C above); per-record values disclosed, not counted; H1-1-form envelope %s, informative only, not counted" % (
+                _f(v.get("worst_C3_9")), (" (%s)" % v["worst_C3_9_column"]) if v.get("worst_C3_9_column") else "", _f(v.get("worst_H1_info"))))
+        elif v.get("worst_C3_9_info") is not None:                   # NL-R2-16 (round 4, Ch. 16 column check)
             lines.append("- AISC 342-22 C3.4a.2b (C3-9, m = 1) on columns with deformation-controlled flexure: worst %s%s — %s" % (
                 _f(v.get("worst_C3_9_info")), (" (%s)" % v["worst_C3_9_info_column"]) if v.get("worst_C3_9_info_column") else "",
                 "informative, not part of the ASCE 7 Chapter 16 verdict (16.4.2 classifies actions only; 16.4.2.2 judges deformation-controlled flexure by its valid range)"

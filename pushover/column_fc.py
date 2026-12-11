@@ -11,7 +11,11 @@ with the concurrent axial force and end moments recorded during the push (nonlin
     (grounded: nlfix-nsp-001 q02-q04, PDF reading q1, pdf 74-75).
   * MCx: C3-12 / C3-13 on the lateral-torsional buckling strength MCxLTB (Chapter F of AISC 360 with Fye, Mp cap
     removed) where Lb > Lp, and on the local-buckling strength MCxLB where the flange is noncompact; otherwise the
-    section strength at PUF by C3-5 / C3-6 (the Ex20 ruling-7 reading of "MCx = MCEx", disclosed). MCy: Mpcey by
+    section strength at PUF by C3-5 / C3-6. Ruling 7 (user decision; kept 2026-12-11, ruling B removed): MCx = the
+    smaller of Mpcex at PUF and the LTB / FLB strengths where those limit states apply. ONE INTERPRETIVE STEP, disclosed:
+    the where-list's "flexural strength about the major axis at PUF ... MCx = MCEx" (grounded hr20-r12-HR-C39-w1 q2,
+    pdf 74, printed 42) is read as the axial-reduced expected plastic moment Mpcex of C3-5 / C3-6 (grounded
+    hr20-r12-HR-C39-w2 q3, SNL-hr20-D-002 q2/q3), not as the unreduced MCEx of an H1-1-type equation. MCy: Mpcey by
     C3-7 / C3-8 for wide-flange shapes (C3-5 / C3-6 with Mpey otherwise), C3-12 / C3-13 with MCyLB where the flange is
     noncompact (grounded: nlfix-nsp-001 q05-q09).
   * PCL: AISC 360 Chapter E nominal strength with FyL in place of Fy (AISC 342-22 C3.3b.1, grounded nlfix-nsp-001
@@ -163,6 +167,27 @@ def _flb(p, Fy, M_p, S):
     return M_p - (M_p - 0.7 * Fy * S) * f
 
 
+def strength_table(sec, Fy, FyL, Fye, Lb, PCL, KLr=None, length_source=""):
+    """The AISC 342-22 C3.4a.2.b strengths of one column section (shared by the NSP check here and the NLRHA ruling-7
+    check, nlrha.acceptance, scope item A of the final 2026-12-11 brief): Pye; PCL (Chapter E with FyL, C3.3b.1);
+    expected (E, Fye) and lower-bound (L, FyL) plastic moments Mpx, Mpy (minor axis min(Zy, 1.6 Sy) for wide-flange
+    shapes); MCxLTB (F2 without the Mp cap, Cb = 1) and the noncompact-flange strengths MCxLB / MCyLB where those limit
+    states apply (None otherwise). member_strengths() turns these into MCx / MCy at PUF."""
+    from . import sections_db as SDB
+    p = SDB.props(sec)
+    W = str(p.get("Type", "W")).upper() in ("W", "M", "HP", "S")
+    out = dict(section=sec, Fy=Fy, FyL=FyL, Fye=Fye, Pye=Fye * p["A"], PCL=PCL, KLr=KLr, Lb=Lb, wide_flange=W,
+               length_source=length_source, force_controlled_flexure=False)
+    for tag, F in (("E", Fye), ("L", FyL)):                         # expected (deformation-controlled) / lower bound
+        Mpx = F * p["Zx"]
+        Mpy = F * min(p["Zy"], 1.6 * p["Sy"]) if W else F * p["Zy"]
+        out["Mp%sx" % tag] = Mpx; out["Mp%sy" % tag] = Mpy
+        out["MC%sxLTB" % tag] = _ltb_uncapped(p, Lb, F) if W else None
+        out["MC%sxLB" % tag] = _flb(p, F, Mpx, p["Sx"]) if W else None
+        out["MC%syLB" % tag] = _flb(p, F, Mpy, p["Sy"]) if W else None
+    return out
+
+
 def capacities(pkg, m, prm, PG):
     """Expected and lower-bound strengths of one column (dict). PG = gravity axial (compression +)."""
     from . import sections_db as SDB
@@ -179,16 +204,8 @@ def capacities(pkg, m, prm, PG):
         PCL, KLr = AC.column_Pn(sec, L, Fy=FyL, Lcx=dl["Lcx"], Lcy=dl["Lcy"]); Lb = dl["Lb"]
     else:
         PCL, KLr = AC.column_Pn(sec, L, Fy=FyL); Lb = L
-    W = str(p.get("Type", "W")).upper() in ("W", "M", "HP", "S")
-    out = dict(section=sec, Fy=Fy, FyL=FyL, Fye=Fye, Pye=Fye * p["A"], PCL=PCL, KLr=KLr, Lb=Lb, wide_flange=W,
-               length_source=(dl or {}).get("source", "member length, K = 1 (no per-axis bracing in the package)"))
-    for tag, F in (("E", Fye), ("L", FyL)):                         # expected (deformation-controlled) / lower bound
-        Mpx = F * p["Zx"]
-        Mpy = F * min(p["Zy"], 1.6 * p["Sy"]) if W else F * p["Zy"]
-        out["Mp%sx" % tag] = Mpx; out["Mp%sy" % tag] = Mpy
-        out["MC%sxLTB" % tag] = _ltb_uncapped(p, Lb, F) if W else None
-        out["MC%sxLB" % tag] = _flb(p, F, Mpx, p["Sx"]) if W else None
-        out["MC%syLB" % tag] = _flb(p, F, Mpy, p["Sy"]) if W else None
+    out = strength_table(sec, Fy=Fy, FyL=FyL, Fye=Fye, Lb=Lb, PCL=PCL, KLr=KLr,
+                         length_source=(dl or {}).get("source", "member length, K = 1 (no per-axis bracing in the package)"))
     try:
         out["force_controlled_flexure"] = bool(HM.column_hinge(sec, L, PG, prm).force_controlled)
     except Exception:                                                # noqa: BLE001
@@ -330,7 +347,10 @@ def evaluate(pkg, run, i, prm, perf, companions=None):
                        "Eq. 7-41 (gamma %.1f %s, chi %.1f %s, gamma chi %s%s); kappa %.2f; PCL with FyL (C3.3b.1)"
                        % (s["gamma"], s["criticality"], chi, perf, ("%.2f" % gchi_used),
                           (" capped at 1.5" if gchi_used < gchi else ""), s["kappa"])
-                       + ("" if perf in CHI else "; USER DECISION: chi for %s is not listed in 7.5.3.2.3, 1.3 taken" % perf)),
+                       + ("" if perf in CHI else "; USER DECISION: chi for %s is not listed in 7.5.3.2.3, 1.3 taken" % perf)
+                       + "; ruling 7: MCx = min(Mpcex at PUF by C3-5/C3-6, C3-12/C3-13 on MCxLTB / MCxLB where those apply), MCy = Mpcey at "
+                         "PUF (interpretive step: 'MCx at PUF' read as Mpcex); %s at the acceptance precision (B29)"
+                       % ("counted in the BPON verdict" if s["mode"] == "verdict" else "INFORMATIVE (nsp.column_fc_check = informative)")),
                 permission=("0.15 out-of-plane permission (AISC 342-22 C3.4a.2.a.2) %s; C3-9 without it %.2f, with it %.2f"
                             % ("APPLIED" if s["oop_permission"] else "not applied (option nsp.column_oop_015_permission)",
                                worst["C3_9_without_permission"], worst["C3_9_with_permission"])))

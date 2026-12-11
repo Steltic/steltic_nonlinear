@@ -61,6 +61,7 @@ default decisions 2026-12-11").
 | B17 collapse-drift stop (NLRHA) | "Keep them off" (2026-12-11; replaces "Turn all on" for this item) | **not changed: no defensible default** -- no fixed collapse drift ratio in ASCE 7-22 16.4.1.1 or its commentary (plan nlfix-defaults-001 q3/q4); a run still counts > 150 % of the mean limit as unacceptable (item 5) | `collapse_drift_stop.apply = true` + `drift` (engineer's value) |
 | B22 DDM λ<sub>u</sub> deformation cap | "Keep them off" (2026-12-11; replaces "Turn all on" for this item) | **not changed: no defensible default** -- AISC 360-22 App. 1 1.3.2 / 1.3.3 give no numeric strain or drift cap (plan nlfix-defaults-001 q5/q6); λ<sub>u</sub> stays the peak | `--lambda-cap-drift` / `--lambda-cap-strain` (engineer's value) |
 | B21 DDM panel zones | "Turn all on by default" | on, see B14 above | `--panel-zones rigid` |
+| Buckling-brace Δ basis (Table C3.4; NSP and NLRHA) | "Yes, use Eq. C3-2" (final 2026-12-11) | Δ<sub>C</sub> = P<sub>CE</sub>L<sub>c</sub>/(EA<sub>g</sub>), P<sub>CE</sub> by AISC 360 Chapter E at F<sub>ye</sub>; Δ<sub>T</sub> = T<sub>CE</sub>L<sub>c</sub>/(EA<sub>g</sub>); backbone buckles at P<sub>CE</sub>; IO / LS / CP on the plastic deformation; work-point elastic part subtracted, plastic allowances not scaled by L/L<sub>c</sub>; `Pcr_expected_factor` removed (ignored, flagged) | `brace_axial.acceptance_measure = total` (measure only; the Δ basis has no switch) |
 
 ## Explicitly not product defaults
 

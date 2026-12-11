@@ -285,7 +285,7 @@ def test_template_groups_and_fallback():
 
 
 def test_physical_theory_brace_buckles_degrades_fractures():
-    """NL-10 (NLRHA): HSS brace with camber + Steel02/Fatigue: tension yield ~ Pye, first buckling ~ Pcre (1.14 Fcre A),
+    """NL-10 (NLRHA): HSS brace with camber + Steel02/Fatigue: tension yield ~ Pye, first buckling ~ Pcre (P_CE = Fcre A, AISC 342-22 C3.3a.1; final 2026-12-11),
     post-buckling compression strength degrades, the brace eventually fractures (tension strength lost)."""
     prm = _prm(); prm["_analysis"] = "nlrha"
     sec, L = "HSS6X6X3/8", 200.0

@@ -731,6 +731,144 @@ paraphrases with the clause ids (meaning kept):
   while the class default stays rigid. In this file, the B21 / B22 headings now state the current defaults (B21
   scissors from the CLI; B22 kept OFF, "Keep them off").
 
+## Final 2026-12-11
+
+User decision (2026-12-11): keep ruling 7, remove ruling B, finalise the repository. Branch fix/nl-final-c39-brace.
+
+### A. AISC 342-22 C3-9 / C3-10 / C3-11 by ruling 7 as counted verdict checks
+- Grounding: AISC 342-22 C3.4a.2.b and Eqs. C3-9 to C3-13 (hr20-r12-HR-C39-w1 q1-q6, pdf 74, printed 42); C3-5 / C3-7 /
+  C3-8 (hr20-r12-HR-C39-w2 q1-q3); C3-5, C3-6, C3-12, C3-13 and the "at PUF" / MCxLTB wording (SNL-hr20-D-002 q2-q7);
+  ASCE 7-22 16.4 / 16.4.1.1 / 16.4.2 (nlfix-nlrha-001 q1, q15).
+- Ruling-7 reading: MCx = the smaller of Mpcex at PUF (C3-5 / C3-6) and the C3-12 / C3-13 strengths on MCxLTB / MCxLB
+  where those limit states apply; MCy = Mpcey at PUF (C3-7 / C3-8 for wide-flange shapes; C3-12 / C3-13 on MCyLB for a
+  noncompact flange); mx = my = 1. One interpretive step, stated in code comments, the reports and the 16.1.4 criteria
+  text: the major-axis strength "at PUF" (with MCx = MCEx where flexure is deformation-controlled) is read as the
+  axial-reduced Mpcex, not as the unreduced MCEx of an H1-1-type equation.
+- `pushover/column_fc.py`: `strength_table()` now holds the section strengths, and the NSP and NLRHA share it. The NSP
+  check (B7) already used ruling 7 and was already counted (`nsp.column_fc_check = verdict`, judged by the B29 helper).
+  Only the wording changed: the basis string and the report heading now say "ruling 7" and "counted".
+- `nlrha/acceptance.py` and `nlrha/ch16_params.json`:
+  - New mode `force_controlled.column_flexure_interaction = "ruling7"`, now the DEFAULT. "informative" (the previous
+    default) and "verdict" (the a73832b H1-1 form) remain as explicit options. Runs at 60c97e20 and c86cb29 scored
+    C3-9 as INFORMATIVE.
+  - For a column whose flexure is deformation-controlled, C3-9 / C3-10 / C3-11 are COUNTED:
+    - PUF = the Eq. (16.4-1) compression, or the Eq. (16.4-3) compression where Exception 2 is used.
+    - The moments are the analysed concurrent moments. Per record, the worse of the two recorded instants: the most
+      utilised (conc_c) and the largest moment pair in compression (conc_m).
+    - The verdict takes the 16.4 suite mean of the per-record D/C (16.4.2: Qu is the suite mean; the user's "Mean
+      governs"), judged at the B29 precision (2 dp default).
+  - A force-controlled axis enters C3-9 with its 16.4-1 moment over the lower-bound strength. The H1-1 check of
+    16.4.2.1 is kept for force-controlled flexure.
+  - Per-record question: 16.4.1.1 item 3 names Critical / Ordinary force-controlled elements only (nlfix-nlrha-001
+    q15). C3-9 / C3-10 / C3-11 are AISC 342 member checks for columns with deformation-controlled flexure, not
+    force-controlled actions of item 3. The per-record screen therefore keeps the axial checks (`screen_mode`).
+    Single-record C3-9 values are disclosed (`C3_9_per_record`, per_record_fc), not counted.
+  - Ruling B removed: the non-concurrent H1-1-form envelope (`DC_envelope`, `DC_H1_info`) is labelled "informative
+    only, not counted".
+  - The 0.15 out-of-plane permission is unchanged: an NSP option; the NLRHA keeps both terms.
+  - The NLRHA columns table now tags each row pass/NG at the B29 precision (it compared with 1.0 unrounded before;
+    the verdict itself already used B29).
+- Wording: `nlrha/report.py`, `nlrha/design_criteria.py`, `snl/compare.py`, `snl/review.py`, `pushover/report_supplement.py`.
+- Effect on results: the NLRHA force-controlled column D/C can only rise or stay the same against the c86cb29 default.
+  Columns with deformation-controlled flexure and significant concurrent moments now carry C3-9 in the verdict. The
+  increase can be large where the columns hinge, i.e. where C3-9 was above 1 as informative. NSP results are unchanged.
+- Tests: `tests/test_final_c39_ruling7.py`. The tests written for the previous default (`test_nl_r2_16_exception2.py`
+  helper, `test_nlrha_fixes.py::test_flexure_makes_fc_check_stricter_than_axial_only`) now select "informative" explicitly.
+
+### B. Table C3.4 brace deformation measure (P1), buckling braces
+- Grounding: plan nlfinal-002 (2026-12-11; original-PDF check by Query file manager; no value differences between the
+  corrected corpus table and the PDF).
+  - q1: AISC 342-22 Table C3.4 (pdf 70-71, printed 38-39). Modelling parameter d = n Delta is headed "total axial
+    deformation". The expected deformation capacities IO / LS / CP are headed "plastic axial deformation". All entries
+    are multiples of Delta_C (compression) or Delta_T (tension).
+  - q2 / q5: C3.4a.1.b (pdf 66-67, printed 34-35). The analysed plastic axial deformation Delta_p must not exceed the
+    Table C3.3 / C3.4 values. Delta_y = Delta_T = T_CE Lc / (E Ag) (Eq. C3-1) and Delta_C = P_CE Lc / (E Ag) (Eq. C3-2).
+  - Fig. C3.1 (pdf 62, read from the page image): d is measured from the origin (total) and point B is at Q/Qy = 1.
+  - q6 / q7: C3.1 and C3.3a.1: P_CE by AISC 360 Chapter E with Fye; T_CE by Chapter D with Fye.
+  - The commentary (q10) is background only.
+- Implemented exactly that split, by the specification. ON by default, as a correctness fix:
+  - `pushover/hinge_models.py` `brace_spec` (mode table_C3_4):
+    - IO / LS / CP (compression and tension) are stored as Delta_y + the Table C3.4 plastic value, because the brace
+      monitors (NSP and NLRHA) record the total axial deformation. Delta_p = total - Delta_y; the BRB path for
+      Table C3.3 already does this.
+    - Delta_C = Fcre Lc / E and Delta_T = Fye Lc / E (Eqs. C3-2 / C3-1, Lc = K L or the design Lc). P_CE excludes
+      `Pcr_expected_factor` (C3.3a.1), so Delta_y is smaller, the conservative side. Tensile rupture is not evaluated.
+    - Note [d] (tension only) divides the table values, not Delta_y. Note [g] (IO <= LS) is applied to the plastic values.
+    - The modelling parameters (d = n Delta, f) and the backbone are unchanged.
+    - New BraceSpec fields: `acceptance_measure`, `dy_c_acc`, `dy_t_acc`.
+    - `brace_axial.acceptance_measure = "total"` restores the pre-fix comparison (conservative, not the spec measure).
+  - NSP (`pushover/postprocess.py`, new `brace_range_nsp`):
+    - Each plastic-measure brace is also checked against the modelling range d (total) at delta_t, and a D/C above 1
+      at the B29 precision fails the BPON level. Option `nsp.brace_range_check`, default true.
+    - The old CP check compared the total deformation with n Delta, which is exactly this range, so the NSP stays at
+      least as strict at CP.
+    - The report shows the governing brace and the basis. The group monitor label states the measure.
+  - NLRHA: the deformation groups use the same spec limits (CP = Delta_y + n Delta). The valid-range check against
+    b = d (total) is unchanged: per record under 16.4.1.1 item 2, and the suite mean under 16.4.2.2. The report adds
+    a note on the measure.
+- Effect on results:
+  - IO / LS / CP D/C of buckling braces fall: each limit rises by Delta_y (about Delta_C or Delta_T; for typical HSS
+    braces the LS limit rises by 1 / (0.7 n) relative).
+  - The NSP CP verdict is unchanged in substance: the range d now carries the old CP-on-total check.
+  - The NLRHA CP D/C falls, but its valid-range check (b = n Delta, total) already sat at the old CP value, so the
+    NLRHA brace verdict is essentially unchanged.
+  - Braces in the legacy ASCE 41-17 placeholder mode are not changed.
+- Open item, found at first and NOT changed in this commit (pre-existing): the Table C3.4 multiples and the backbone
+  used the model's Delta_c = Pcre L / (E A), not Eq. C3-2's P_CE Lc / (E Ag). Pcre included `Pcr_expected_factor`
+  (placeholder 1.14), and L was the work-point length. Resolved by the user decision in section C below.
+- P2 (replay of the HR static beam loads as the gravity source): NOT added. It is not S/M. It needs:
+  - parsing the model_static.py load channels (dead, floor live, roof live);
+  - mapping them onto every nonlinear sub-element form, including condensed loads on released beams;
+  - column and brace self-weight;
+  - the seismic-weight mass reconciliation and per-level equilibrium checks;
+  - separate NSP / NLRHA factors, including the roof-live factor;
+  - the dynamic gravity solve.
+  The repository already applies tributary member gravity (model-a B3, ON). Listed as an open item.
+- Tests: `tests/test_final_brace_measure.py`.
+
+### C. Buckling-brace Delta on the Eq. C3-2 / C3-1 basis (user decision)
+
+- User decision 2026-12-11, relayed by Admin, verbatim: "Yes, use Eq. C3-2".
+- Grounding: plan nlfinal-002 (AISC 342-22 C3.4a.1.b and Eqs. C3-1 / C3-2, pdf 66-67, printed 34-35; C3.3a.1, pdf 64;
+  Table C3.4, pdf 70-71, printed 38-39). F2.3 of AISC 341-22: plan hr-ex30-n1-HR-W1 q97 (pdf 123, printed 9.1-69).
+- `pushover/hinge_models.brace_spec`:
+  - P_CE = Fcre Ag, AISC 360 Chapter E with Fye on Lc (C3.3a.1). The hysteretic backbone buckles at P_CE.
+  - Delta_C = P_CE Lc / (E Ag) (Eq. C3-2) and Delta_T = T_CE Lc / (E Ag) (Eq. C3-1), T_CE = Fye Ag. Tensile rupture
+    with Fue is not evaluated (disclosed, as before).
+  - Every Table C3.4 multiple is now of Delta_C / Delta_T: d, IO, LS, CP and the backbone plateau a.
+  - New BraceSpec fields: DeltaC, DeltaT, Lc_in, Pc_cl_kip.
+- `Pcr_expected_factor`: REMOVED from `pushover/hinge_params.json`. If a parameter file still supplies it, it is
+  ignored and a flag says so. Why: no provision grounds a factor on the buckling force that defines Delta or the
+  backbone; C3.3a.1 defines P_CE from Chapter E with Fye. The 1/0.877 factor stays only where AISC 341-22 F2.3 defines
+  it: the expected brace compression strength of the capacity-limited analyses, min(Ry Fy Ag, Fne Ag / 0.877). That is
+  the force the 16.4.2.1 Exception 2 column mechanism bound now uses (`nlrha/acceptance.py`, Pc_cl_kip). It was
+  1.14 Fcre A, uncapped.
+- Work point versus Lc:
+  - The truss spans the work-point length L and keeps E Ag / L. Its elastic deformation at P_CE is P_CE L / (E Ag).
+    That is what is subtracted to obtain the plastic deformation that IO / LS / CP bound (C3.4a.1.b).
+  - The plastic allowances stay in Delta_C (Lc) units and are NOT scaled by L / Lc. Scaling up would credit the elastic
+    length beyond Lc with plastic capacity.
+  - Hence total d in the model = elastic part + (n - 1) Delta_C, and the total limits = elastic part + table value.
+  - With L = Lc these are exactly the printed n Delta_C and Delta_C + table value.
+  - Disclosed in the brace flags, the NSP supplement note, the NLRHA report note and both READMEs.
+- Effect on results:
+  - Brace compression force on the backbone: -12.3 % (1/1.14). Brace force demands on columns, beams and connections
+    in the NSP / NLRHA fall accordingly.
+  - Compression d and IO / LS / CP fall by the same 1/1.14 where L = Lc, and further by Lc / L where L > Lc.
+    Tension allowances fall by Lc / L where L > Lc and are unchanged where L = Lc.
+  - Brace D/C (IO / LS / CP and valid range): up, in compression always and in tension where L > Lc. Verdicts of
+    braced frames analysed before this commit must be re-run.
+  - Exception 2 column bound: F2.3 force, about the same as before for slender braces (1/0.877 = 1.140) and lower for
+    stocky braces where Ry Fy Ag governs.
+  - The legacy ASCE 41-17 placeholder mode also loses the 1.14 on Pcre and dc (still reported UNVERIFIED).
+- Not changed: the shipped example parameter files (`examples/Ex22_SMF/hinge_params_ex22_aisc342.json` and
+  `hinge_params_used.json` outputs) still carry the old key. They are reference material; the key is ignored and
+  flagged when read.
+- Tests (`tests/test_final_brace_measure.py`, three new):
+  - known P_CE / Lc with a work point of 300 in and Lc of 220 in;
+  - independence from Pcr_expected_factor (absent, 1.0, 1.14 and 1.3);
+  - L = Lc reproduces the printed values, and L = 1.5 Lc keeps the plastic allowances.
+
 ## colab-offload
 
 Optional `snl offload` (Google Colab CPU VMs), ported from a site-local runner and reworked for this repository.

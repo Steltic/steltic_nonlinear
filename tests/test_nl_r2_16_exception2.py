@@ -12,7 +12,9 @@ from nlrha import acceptance as AC  # noqa: E402
 NS = types.SimpleNamespace
 
 
-def _ch16(mode=None):
+def _ch16(mode="informative"):
+    # Final 2026-12-11 (item A): the repository default is now "ruling7" (tests/test_final_c39_ruling7.py); these tests
+    # examine the 'informative' and 'verdict' options explicitly.
     ch = json.load(open(os.path.join(ROOT, "nlrha", "ch16_params.json")))
     # B1 (scope fix 2026-12): these tests examine the suite-level 16.4.2.1 equations on identical records; the per-record
     # unacceptable-response count (16.4.1.1 item 3) is tested in tests/test_scopefix_nlrha_fc_classes.py
@@ -275,6 +277,7 @@ def test_informative_default_axial_only_verdict_with_c3_9_reported():
     verdict D/C of a column with deformation-controlled flexure is axial (16.4-1 / 16.4-2, Exception 2: 16.4-3 / 16.4-4),
     AISC 342 C3-9 (m = 1) is reported beside it and never enters the verdict."""
     assert AC.interaction_mode(_ch16()) == "informative"
+    assert AC.interaction_mode(_ch16(None)) == "ruling7"                 # final 2026-12-11: the repository default
     cap = AC._column_caps(_frame()[0], 101, PRM, 0.9, 1.0)[5]
     acc = _evaluate(_recs(M=9000.0))                                   # hinging columns (M > M_CE)
     v = acc["verdict"]
