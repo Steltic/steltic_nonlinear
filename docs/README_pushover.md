@@ -19,7 +19,7 @@ retrieved verbatim from ASCE/SEI 41-23 → ANSI/AISC 342-22 through Query file m
 Steltic package (zip / folder)                      pushover/
   report.html  cfg.py  model_opensees.py   ──►      package_reader   parse (never exec) the elastic model + basis
   design/calc_package.json, member_schedule.csv     hinge_models     a,b,c / IO,LS,CP from hinge_params.json
-                                                    nonlinear_model  IMKPeakOriented hinges, gravity, modal pattern, push
+                                                    nonlinear_model  fibre forceBeamColumn members (default) or IMKPeakOriented springs (--plasticity imk), per-section Fy/Ry, gravity, modal pattern, push
                                                     postprocess      ASCE 41 idealisation, δt (BSE-1N/2N), μmax, P-695 Ω, μT, acceptance
                                                     report_supplement pushover_report.html + pushover_package.json + curves
                                                     viewer3d         pushover_viewer_3d.html (Steltic viewer bundle)
