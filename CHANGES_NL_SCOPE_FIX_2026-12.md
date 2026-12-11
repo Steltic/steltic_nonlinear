@@ -420,3 +420,21 @@ earlier plans named per item. Spec text is paraphrased only. C1-20 is done by th
   `near_fault` and the suite check "16.2.4 near-fault rotation NOT applied" makes the verdict INCOMPLETE
   (`orientation.near_fault_rotation.on_near_fault` = "incomplete", default; "stop" stops the run before analysis).
   Effect: verdict wording only, located near-fault sites only; none for the unlocated example buildings.
+- **C1-14 (ASCE 7-22 16.3.2 names L; grounded: plan c1-SNL-001a q09).** Default changed (the clause names L). The
+  NLRHA gravity no longer applies 0.5 x 0.40 of the ordinary roof live load Lr; occupiable roofs (cfg
+  `occupied_roof_levels`) are L at their `Lr_by_level` / Lr value (80 % factor above 100 psf). Option
+  `gravity.include_roof_live = true` reproduces earlier builds (disclosed in `split.basis.roof_live_in_L`). Effect:
+  slightly less roof gravity (about 0.2 x 20 psf = 4 psf on roof bays): marginally less P-Delta and column compression,
+  slightly more net tension in Eq. 16.4-2; the 16.3.2 no-live exception ratio falls slightly.
+- **C1-15 (D / QD = dead load; grounded: plans c1-SNL-001a q09, c1-SNL-001b q26).** Default changed, both NLRHA and
+  NSP. D (16.3.2) and QD (ASCE 41-23 7.2.3.1) are the recorded seismic weight less the HR seismic-weight-only
+  partition allowance (cfg `seismic_mass_only`, psf x the framed level area). Lumped equipment (`seismic_weight_kip`)
+  is kept as dead load (stated). Storage-live and >45 psf snow shares of the seismic weight are not removed and are
+  listed as open items ("seismic weight used as D" for those shares). Options: `gravity.dead_load_basis` (ch16) and
+  `gravity_for_pushover.dead_load_basis` (hinge params) = "seismic_weight" restore earlier builds. Seismic mass is
+  unchanged. Effect: only where cfg carries `seismic_mass_only` (typically 10 psf): less gravity in both analyses,
+  slightly less P-Delta and column compression, net tension (16.4-2) slightly more critical. Note for integration: F2
+  edits `gravity_expression`; its "QD = recorded seismic weight" wording should defer to the C1-15 basis appended in
+  `gravity_loads`. Existing job copies of `ch16_params.json` must add the new gravity keys.
+- Tests: `tests/test_scopefix_c1_gravity.py`; `tests/test_nlrha_fixes.py` and `tests/test_nl_r2_06_roof_levels.py`
+  keep their Lr-included sums through `include_roof_live = true` and also check the new default.

@@ -147,6 +147,12 @@ moment-frame joints only (unreleased beam + column ends):
 
 Same builder feeds NSP and NLRHA (`nlrha/model.py` imports `pushover.nonlinear_model`).
 
+## Scope fixes C1 (2026-12)
+
+- **QD is the dead load (C1-15).** The NSP gravity QD is the recorded seismic weight less the HR seismic-weight-only
+  partition allowance (cfg `seismic_mass_only`); `gravity_for_pushover.dead_load_basis = "seismic_weight"` restores the
+  earlier QD. The applied basis is appended to `gravity_for_pushover.expr_used`.
+
 ## Command line
 
 ```

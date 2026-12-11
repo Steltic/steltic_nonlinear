@@ -97,6 +97,21 @@ by spectral-shape misfit plus a soft M / R consistency penalty against the disag
 the 16.2.3.2 / 16.2.4 rules unchanged against the chosen target. The report names the target, the sets and the
 disaggregation it was ranked against.
 
+## Scope fixes C1 (2026-12)
+
+- **16.4.1.1 items 4 and 6 per record (C1-11, C1-12).** A record whose gravity-beam shear-connection rotation (its
+  peak storey drift below the beam level) exceeds `gravity_system.connection_rotation_capacity_rad` is an unacceptable
+  response; with no capacity supplied item 4 is reported NOT EVALUATED. For h<sub>n</sub> > 240 ft a record whose
+  residual storey drift exceeds 0.015 h<sub>sx</sub> is an unacceptable response (`unacceptable_response.residual_drift_item6`).
+- **Near-fault sites (C1-13).** The tool does not rotate pairs to fault-normal / fault-parallel (16.2.4). Where the
+  site hazard's near-fault screen says yes, the verdict is INCOMPLETE (`orientation.near_fault_rotation`).
+- **16.3.2 gravity (C1-14, C1-15).** L is the floor live load; the roof live load L<sub>r</sub> is no longer included
+  (`gravity.include_roof_live = true` restores it, disclosed); occupiable roofs (cfg `occupied_roof_levels`) are L.
+  D is the dead load: the recorded seismic weight less the HR seismic-weight-only partition allowance (cfg
+  `seismic_mass_only`); `gravity.dead_load_basis = seismic_weight` restores the earlier D. Storage-live and heavy-snow
+  shares of the seismic weight are listed as open items. A job copy of `ch16_params.json` (`--ch16`) must carry the
+  new keys (the loader refuses an incomplete copy).
+
 ## Design criteria document (16.1.4)
 
 `python -m nlrha criteria <package> [--project ..] [--engineer ..] [--reviewer ..] [--params ..]` writes

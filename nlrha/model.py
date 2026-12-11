@@ -21,9 +21,11 @@ def ch16_gravity(pkg, ch16, live_psf=None, roof_live_psf=None, with_live=True):
 
     with_live=True : 1.0 D + 0.5 L, L = 80% of unreduced live loads > 100 psf, 40% of all other unreduced live.
     with_live=False: 1.0 D (the "without live load" case of 16.3.2).
-    D per level = recorded seismic weight (mass x g: D + cladding + the cfg's extra mass). L from the framed floor
-    plate (nlrha/gravity.py): floor bays at cfg L_by_level[k] / L_floor, roof bays (top level and every set-back /
-    lower roof) at cfg Lr; each bay lumped in equal shares to its column corners, so gravity follows the tributary
+    D per level = recorded seismic weight (mass x g: D + cladding + the cfg's extra mass) less the HR seismic-weight-
+    only partition allowance (C1-15, gravity.dead_load_basis). L from the framed floor plate (nlrha/gravity.py): floor
+    bays at cfg L_by_level[k] / L_floor; roof bays (top level and every set-back / lower roof) carry no live load
+    (C1-14: 16.3.2 names L, not Lr) except occupiable roofs (cfg occupied_roof_levels, as L) or with
+    gravity.include_roof_live; each bay lumped in equal shares to its column corners, so gravity follows the tributary
     areas (16.3.3).
 
     Exception check (16.3.2): the no-live case may be skipped only if sum(0.5 L) <= 25% of sum(D) AND the live load
@@ -47,25 +49,36 @@ def ch16_gravity(pkg, ch16, live_psf=None, roof_live_psf=None, with_live=True):
     loads, table, sumD, sumL = {}, [], 0.0, 0.0
     area_all = area_lt100 = 0.0
     f_le, f_gt, c = g["live_factor_le100psf"], g["live_factor_gt100psf"], g["combination_factor"]
+    # C1-14 (grounded: plan c1-SNL-001a q09): 16.3.2 names L, not the roof live load Lr -- ordinary roof bays carry no
+    # live load unless gravity.include_roof_live (option, disclosed); occupiable roofs (cfg occupied_roof_levels) are L
+    incl_lr = bool(g.get("include_roof_live", False))
+    occ = set(info.get("occupied_roof_levels") or []); lr_by = info.get("Lr_by_level") or {}
+    # C1-15: D = dead load (the recorded seismic weight less the HR seismic-weight-only partition allowance)
+    d_basis = str(g.get("dead_load_basis", "dead")).lower()
+    d_parts, d_items = [], []
     for lv in trib:
         WD = NM.level_mass(pkg, lv["master"], [s for (_k, _z, _m, s) in NM.levels(pkg) if _m == lv["master"]][0])["m"] * G_IN   # R2 patch
+        adj = GR.dead_load_adjustment(info, lv, d_basis)
+        WD = max(WD - adj["remove_kip"], 0.0); d_parts += adj["parts"]; d_items += [x for x in adj["open_items"] if x not in d_items]
         A = sum(lv["node_area"].values())
         fL = f_gt if lv["L0_floor_psf"] > 100 else f_le
-        fR = f_gt if lv["Lr_psf"] > 100 else f_le
-        Lexp_floor = c * fL * lv["L0_kip"]; Lexp_roof = c * fR * lv["Lr_kip"]
+        lr_on = incl_lr or (lv["k"] in occ)
+        lr_scale = (float(lr_by.get(lv["k"], lv["Lr_psf"]) or 0.0) / lv["Lr_psf"]) if (lv["k"] in occ and lv["Lr_psf"]) else 1.0
+        fR = f_gt if lv["Lr_psf"] * lr_scale > 100 else f_le
+        Lexp_floor = c * fL * lv["L0_kip"]; Lexp_roof = (c * fR * lv["Lr_kip"] * lr_scale) if lr_on else 0.0
         Lexp = (Lexp_floor + Lexp_roof) if with_live else 0.0
         bays = []
         for b in (lv.get("bay_list") or []):
             W = WD * b["area_ft2"] / A if A > 0 else 0.0
             if with_live:
-                W += (c * fR * b["Lr_psf"] if b["roof"] else c * fL * b["L0_psf"]) * b["area_ft2"] / 1000.0
+                W += ((c * fR * b["Lr_psf"] * lr_scale if lr_on else 0.0) if b["roof"] else c * fL * b["L0_psf"]) * b["area_ft2"] / 1000.0
             bays.append(dict(b, W_kip=W))
         nodal = {}
         if not bays:                                           # convex-hull fallback: column nodes, as before
             for n, a in lv["node_area"].items():
                 pz = WD * a / A if A > 0 else 0.0
                 if with_live:
-                    pz += c * fL * lv["node_L0"].get(n, 0.0) + c * fR * lv["node_Lr"].get(n, 0.0)
+                    pz += c * fL * lv["node_L0"].get(n, 0.0) + (c * fR * lv["node_Lr"].get(n, 0.0) * lr_scale if lr_on else 0.0)
                 nodal[n] = pz
         dist_levels.append(dict(k=lv["k"], z=lv["z"], bays=bays, nodal=nodal))
         sumD += WD; sumL += Lexp_floor + Lexp_roof
@@ -89,7 +102,11 @@ def ch16_gravity(pkg, ch16, live_psf=None, roof_live_psf=None, with_live=True):
                  exception_applies=exception, no_live_case_needed=not exception, with_live=with_live,
                  basis=dict(L_floor_psf=info["L_floor_used"], L_floor_from=info["L_floor_basis"], Lr_psf=info["Lr_used"], Lr_from=info["Lr_basis"],
                             L_by_level=info["L_by_level"], area="framed bays from the package geometry (nlrha/gravity.py)",
-                            roof_live_in_L="roof live Lr included at the 40% factor (conservative; 16.3.2 names L only)",
+                            roof_live_in_L=(("roof live Lr INCLUDED at the 16.3.2 live factor (gravity.include_roof_live = true, option; 16.3.2 names L only)") if incl_lr else
+                                            ("roof live Lr not included (16.3.2 names L only; C1-14)" + ("; occupiable roof level(s) %s taken as L" % sorted(occ) if occ else ""))),
+                            dead_load=dict(basis=d_basis, parts=d_parts, open_items=d_items,
+                                           text=(("D = recorded seismic weight less the HR seismic-weight-only partition allowance (C1-15)" + (": " + "; ".join(d_parts) if d_parts else ": none in cfg"))
+                                                 if d_basis == "dead" else "D = recorded seismic weight (gravity.dead_load_basis = seismic_weight, earlier builds)")),
                             distribution=loads.meta["distribution"]))
     return loads, table, split
 
