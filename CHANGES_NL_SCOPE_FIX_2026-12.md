@@ -1122,3 +1122,14 @@ imported as an empty namespace package `nlrha`, and the record-key fingerprint c
 - The fix is in the local runner's launch script, so it also applies to VMs pinned to older steltic_nonlinear commits.
 - Tests: `tests/test_rf15_vm_cwd.py` (the launched process does not run in the job folder; the shadowing mechanism
   itself). The fake VM's stub now records its working directory.
+
+## RF-16 failed remote step is not merged (tier 1)
+
+The same route C attempt then merged the failed run's `snl_run.json` (nlrha rc 1), `four_analyses.html`,
+`snl_summary.json`, `snl_run.log` and the viewer hub into the loop 0 job folder, overwriting earlier files, and recorded
+the run as "complete" (exit 2).
+
+- Tier 1: when the remote `snl run` reports a failed step, nothing is merged into the job. The status is `remote_failed`
+  (exit 2), nothing is disclosed into the outputs, and a warning names the session folder that holds the outputs and
+  logs, plus `snl offload merge <job> --session <s>` to merge them on purpose. Tier 2 already kept a failed `po` step out.
+- Test: `tests/test_rf15_vm_cwd.py::test_rf16_tier1_failed_remote_step_is_not_merged`.

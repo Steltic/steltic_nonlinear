@@ -40,3 +40,19 @@ def test_job_folder_as_cwd_would_shadow_a_package(tmp_path):
     cp = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, capture_output=True, text=True)
     assert cp.stdout.strip() == "None"                         # namespace package from the data folder
     assert "run_cwd = os.path.join(" in R.launch_script("j", ["x"], {}, []) and "cwd=job_dir" not in R.launch_script("j", ["x"], {}, [])
+
+
+def test_rf16_tier1_failed_remote_step_is_not_merged(tmp_path, capsys, fake_server):
+    """RF-16 (Ex8 route C): a tier-1 run whose remote `snl run` failed a step used to merge its outputs (snl_run.json,
+    the sheet, logs) over the job's files and record the run as "complete". Now nothing is merged."""
+    job = make_job(tmp_path)
+    fake_server.extra_env = {"STUB_FAIL_PUSHOVER": "1"}
+    rc = OC.main(["run", str(job), *PINS, *FAST, "--only", "pushover"])
+    out = capsys.readouterr().out
+    assert rc == RN.RC_REMOTE_FAILED, out
+    rec = json.loads((job / "colab_offload" / "offload_run_record.json").read_text())
+    assert rec["status"] == "remote_failed" and rec["disclosed_in"] == [] and rec["stop_confirmed_all"]
+    assert not (job / "snl_run.json").exists() and not (job / "pushover").exists()
+    sess = rec["slices"][0]["session"]
+    assert (job / "colab_offload" / "sessions" / sess / "results" / "snl_run.json").is_file()
+    assert any("nothing merged" in w for w in rec["warnings"])
