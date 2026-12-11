@@ -136,6 +136,12 @@ in the job copy. The schema (`"schema": "ASCE41-23/AISC342-22"`, see the file's 
 `numerics.post_cap_ratio` (default 0.15 ≈ vertical drop) is the tail-protocol rung 3 -- raising it is a disclosed
 modelling change.
 
+`numerics.tail_budget_s` (default 1800 s per push direction; `--tail-budget-s`, 0 = no budget) bounds the wall clock of
+rungs 1-2, the automatic escalation. It is a runtime guard, not a modelling change. When the budget runs out the tail
+is reported `lower_bound` (δ<sub>u</sub>, μ<sub>T</sub>, α<sub>2</sub> are lower bounds) and the report says the budget
+stopped it. δ<sub>t</sub> and the acceptance below the peak are not affected. Ex8 (fibre, EBF links at capping)
+took 3-13 min per fine step.
+
 ## BPON performance levels
 
 `--risk-category` (or cfg.py / I<sub>e</sub>) selects the ASCE 41-23 Table 2-5 levels: RC I/II LS at BSE-1N and CP at
@@ -196,7 +202,7 @@ The route, its source or reason and the ordinates are in `pushover_package.json`
 python -m pushover inspect <package.zip | folder>
 python -m pushover run     <package.zip | folder> [--out DIR] [--dirs X Y] [--max-drift 0.08]
                                                   [--site-class D] [--params hinge_params.json] [--system SMF]
-                                                  [--tail auto|fine_step|arclength|none] [--post-cap-ratio 0.5]
+                                                  [--tail auto|fine_step|arclength|none] [--tail-budget-s 1800] [--post-cap-ratio 0.5]
 ```
 
 ## Examples

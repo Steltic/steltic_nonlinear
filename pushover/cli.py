@@ -84,6 +84,12 @@ def _run(args):
         strategies = {"auto": ("fine_step", "arclength"), "fine_step": ("fine_step",), "arclength": ("arclength",), "none": ()}[args.tail]
         prm["_tail_source"] = "--tail %s" % args.tail
     prm["_tail_strategies"] = list(strategies)
+    if getattr(args, "tail_budget_s", None) is not None:          # ex8fix2 (1): runtime guard of the tail ladder
+        prm.setdefault("numerics", {})["tail_budget_s"] = float(args.tail_budget_s)
+        prm["_tail_budget_source"] = "--tail-budget-s %g" % args.tail_budget_s
+    else:
+        prm["_tail_budget_source"] = "numerics.tail_budget_s" if "tail_budget_s" in (prm.get("numerics") or {}) else "engine default"
+    prm["_tail_budget_s"] = NM.tail_budget(prm)
     prm["_site_class"] = str(args.site_class).upper()             # B26: the value actually run
     _dirs = [NM.direction_label(d) for d in args.dirs]
     prm["_dirs"] = _dirs
@@ -369,6 +375,9 @@ def main(argv=None):
                    help="ASCE 7 Risk Category -> BPON performance levels, ASCE 41-23 Table 2-5 (default: the executed cfg.py risk_category, else Ie)")
     r.add_argument("--tail", default=None, choices=["auto", "fine_step", "arclength", "none"],
                    help="descending-branch escalation: auto (fine_step then arclength) | fine_step | arclength | none (default: numerics.tail_strategies of the parameter file)")
+    r.add_argument("--tail-budget-s", type=float, default=None,
+                   help="wall-clock budget (s) of the descending-branch escalation per push direction (default numerics.tail_budget_s, "
+                        "else 1800; 0 = no budget). A runtime guard, not a modelling change; disclosed in the report")
     r.add_argument("--post-cap-ratio", type=float, help="RUNG 3 (modelling change, user consent): fraction of `a` over which hinges descend to residual (default 0.15; try 0.5)")
     r.add_argument("--plasticity", default="fibre", choices=["fibre", "fiber", "imk"], help="fibre=distributed forceBeamColumn (default); imk=concentrated ModIMK")
     r.add_argument("--member-nseg", type=int, default=4, help="member subdivisions (default 4 for fibre)")

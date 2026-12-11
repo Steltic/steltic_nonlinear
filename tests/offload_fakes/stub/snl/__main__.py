@@ -1,11 +1,14 @@
 """Stub `python -m snl run <job> ...` for the fake Colab VM: writes small, recognisable outputs in seconds.
 
 It records its argv and the environment variables the offload sets (stub_argv.json, one entry per call) and follows
-SNL_NLRHA_ONLY_RECORDS / NLRHA_RESUME_ONLY like the real tool. STUB_FAIL_SHARD=<records> makes that shard fail."""
+SNL_NLRHA_ONLY_RECORDS / NLRHA_RESUME_ONLY like the real tool. STUB_FAIL_SHARD=<records> makes that shard fail.
+ex8fix2: STUB_SLEEP_PUSHOVER_S / STUB_SLEEP_NLRHA_S (seconds; NLRHA not in the resume-only aggregation) set the order in
+which the tier-2 VMs finish; STUB_FAIL_PUSHOVER=1 makes the pushover step fail."""
 import json
 import os
 import pickle
 import sys
+import time
 
 
 def main(argv):
@@ -36,10 +39,16 @@ def main(argv):
         pass
     steps = {}
     if "pushover" in only:
-        os.makedirs(os.path.join(job, "pushover"), exist_ok=True)
-        json.dump({"stub": "pushover"}, open(os.path.join(job, "pushover", "pushover_package.json"), "w"))
-        steps["pushover"] = {"returncode": 0, "seconds": 0}
+        time.sleep(float(os.environ.get("STUB_SLEEP_PUSHOVER_S") or 0))
+        if os.environ.get("STUB_FAIL_PUSHOVER") == "1":
+            print("stub: pushover failure requested"); steps["pushover"] = {"returncode": 1, "seconds": 0}
+        else:
+            os.makedirs(os.path.join(job, "pushover"), exist_ok=True)
+            json.dump({"stub": "pushover"}, open(os.path.join(job, "pushover", "pushover_package.json"), "w"))
+            steps["pushover"] = {"returncode": 0, "seconds": 0}
     if "nlrha" in only:
+        if os.environ.get("NLRHA_RESUME_ONLY") != "1":
+            time.sleep(float(os.environ.get("STUB_SLEEP_NLRHA_S") or 0))
         rd = os.path.join(job, "nlrha", "records")
         os.makedirs(rd, exist_ok=True)
         sel = [int(x) for x in os.environ["SNL_NLRHA_ONLY_RECORDS"].split(",")] if os.environ.get("SNL_NLRHA_ONLY_RECORDS") else list(range(1, n + 1))

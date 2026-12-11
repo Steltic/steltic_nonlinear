@@ -152,6 +152,7 @@ def test_tier2_shards_then_remote_resume_only_aggregation(tmp_path, capsys, fake
     job = make_job(tmp_path)
     pt = ["--n-records", "4"]
     _consent(job, capsys, "--only", "pushover", "nlrha", passthrough=pt)
+    fake_server.extra_env = {"STUB_SLEEP_NLRHA_S": "3"}       # ex8fix2: po finishes first -> the earlier flow (po files to the aggregation)
     rc = OC.main(["run", str(job), *PINS, *FAST, "--only", "pushover", "nlrha", "--tier", "2", "--", *pt])
     out = capsys.readouterr().out
     assert rc == 0, out

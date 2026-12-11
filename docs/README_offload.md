@@ -163,6 +163,19 @@ aggregation. It is never computed there or on this computer.
 If a shard fails, the run is `incomplete` (exit 6). Nothing from the NLRHA is merged, and the shard outputs stay in
 their session folders.
 
+**The aggregation does not wait for `po`** (ex8fix2). It starts as soon as both shards have finished.
+- If `po` has already finished, the flow is as above: `po` is merged first, and its outputs go to the aggregation,
+  which rewrites the comparison sheet.
+- If `po` is still running (on Ex8 a pushover descending-branch crawl held a finished suite for hours), the
+  aggregation runs without the `po` outputs (`po_outputs_included: false` in the run record).
+  - When `po` finishes, only its own step outputs are merged (`pushover/`, the DDM files).
+  - The comparison sheet, `snl_summary.json` and the viewer hub are then rebuilt on this computer with
+    `snl report` (a render, no analysis). This is recorded as `sheet_rebuilt_locally`. If it fails, the run warns
+    you to run `snl report <job>`.
+
+**Status.** A run in which any VM errored or was stopped before it returned results is `incomplete` (exit 6), never
+`complete`. The steps that did finish on other VMs are still merged, and they carry the offload disclosure.
+
 ## Results, merge and disclosure
 
 **Where results land.** Each VM's results land in `colab_offload/sessions/<session>/results/`.

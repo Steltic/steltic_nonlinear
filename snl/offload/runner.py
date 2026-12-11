@@ -5,7 +5,10 @@ Tier 2 (auto when the NLRHA is in the steps and the package has >= --tier2-membe
   VM "po" runs the other steps (pushover / DDM); VMs "n1"/"n2" each run half of the NLRHA suite (`snl run --only
   nlrha` with SNL_NLRHA_ONLY_RECORDS); every VM's results go to its own folder colab_offload/sessions/<session>/results;
   only when both shards finished cleanly does an aggregation VM ("agg") rebuild the suite from the record files with
-  NLRHA_RESUME_ONLY=1 -- a missing or stale record stops it, nothing is computed there or on this computer.
+  NLRHA_RESUME_ONLY=1 -- a missing or stale record stops it, nothing is computed there or on this computer. The
+  aggregation starts as soon as both shards finish, without waiting for "po" (ex8fix2); a "po" that finishes later
+  merges its own step outputs and the comparison sheet is re-rendered locally (`snl report`, recorded). A run in which
+  any VM errored or was stopped is "incomplete" (exit 6).
 No silent fallbacks: a failed --high-mem allocation stops unless --allow-standard-shape (then disclosed).
 Every VM is stopped in `finally`, and the stop is confirmed against `colab sessions`; an unconfirmed stop is a
 WARNING in the console, the run record and the exit code (4). `recover` and `sweep` handle VMs whose local runner died.
@@ -33,6 +36,30 @@ from . import settings as S
 
 RC_OK, RC_ERROR, RC_REMOTE_FAILED, RC_NO_CONSENT, RC_STOP_UNCONFIRMED, RC_KILLED, RC_INCOMPLETE, RC_CANCELLED = 0, 1, 2, 3, 4, 5, 6, 130
 LOG_NAMES = ("remote_solver.log",)
+# ex8fix2 (2): what the "po" VM produces for its own steps (merged after an aggregation that ran without it)
+PO_OWN_OUTPUTS = ("pushover/", "ddm_", "model_gmnia.py")
+
+
+def rebuild_sheet(job: pathlib.Path, echo=print) -> dict:
+    """ex8fix2 (2): rebuild four_analyses.html / snl_summary.json / the viewer hub on this computer from the merged outputs
+    (`python -m snl report <job>`: a render, no analysis). Used only when the aggregation VM ran before the po VM
+    finished. Returns {ok, rc, detail, code} for the run record."""
+    import subprocess
+    import sys
+    code = None
+    try:
+        import snl as _snl
+        code = str(pathlib.Path(_snl.__file__).resolve().parent.parent)
+    except Exception:                                            # noqa: BLE001
+        pass
+    try:
+        cp = subprocess.run([sys.executable, "-m", "snl", "report", str(job)], capture_output=True, text=True, encoding="utf-8",
+                            errors="replace", timeout=900, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as ex:
+        return {"ok": False, "rc": None, "detail": str(ex)[:300], "code": code}
+    ok = cp.returncode == 0
+    echo("[offload] comparison sheet rebuilt on this computer with the pushover/DDM outputs (snl report): %s" % ("ok" if ok else "FAILED rc %s" % cp.returncode))
+    return {"ok": ok, "rc": cp.returncode, "detail": ((cp.stdout or "") + (cp.stderr or "")).strip()[-300:], "code": code}
 RUN_OUTPUT_INPUTS = ("nlrha/records/", "nlrha/gm_scaling.json")   # uploaded for --resume, rewritten by the run: merged as outputs
 
 
@@ -258,7 +285,8 @@ def stop_and_confirm(cli, session, endpoint, reg: Registry, echo=print) -> dict:
 
 
 # --------------------------------------------------------------------------------------------------- merge --------
-def _merge_into_job(job: pathlib.Path, results: pathlib.Path, only_prefix: str | None = None) -> list[str]:
+def _merge_into_job(job: pathlib.Path, results: pathlib.Path, only_prefix: str | None = None,
+                    only_prefixes: tuple | None = None) -> list[str]:
     """Copy returned outputs into the job folder. Never touches _changed_inputs/ (inputs are merged explicitly) and
     leaves the remote solver log in the session folder."""
     written = []
@@ -271,6 +299,8 @@ def _merge_into_job(job: pathlib.Path, results: pathlib.Path, only_prefix: str |
         if rel.startswith("_changed_inputs/") or rel in LOG_NAMES or rel.startswith("offload_inputs/") or rel.startswith("overlays/"):
             continue
         if only_prefix and not rel.startswith(only_prefix):
+            continue
+        if only_prefixes is not None and not rel.startswith(tuple(only_prefixes)):
             continue
         dst = job / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
@@ -423,10 +453,77 @@ def run(job, opts, client_factory=None, echo=print) -> int:
             for role, recs in shards:
                 if recs:
                     jobs.append((role, "snl-%s-%s-%s" % (slug, role, run_id[-4:]), _snl_argv(plan, ["nlrha"], resume), {"SNL_NLRHA_ONLY_RECORDS": recs}))
+            # ex8fix2 (2): the aggregation VM starts as soon as BOTH NLRHA shards have finished, without waiting for the "po"
+            # VM (pushover / DDM). On Ex8 a stuck pushover tail held a finished NLRHA suite unmerged for hours. When "po" is
+            # already done the flow is the earlier one (po merged first, its derived files go to the aggregation, which
+            # rewrites the sheet); when it finishes later only its pushover/ / DDM outputs are merged afterwards and the
+            # comparison sheet is rebuilt on this computer (`snl report`, render only, disclosed in the run record).
+            po_merged, agg = False, None
             with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(opts.max_concurrent_vms, len(jobs)))) as pool:
                 futs = {pool.submit(run_slice, ctx, role, sn, tar_path, uploaded, argv, env, run_id): role for role, sn, argv, env in jobs}
+                shard_futs = [f for f, r in futs.items() if r in ("n1", "n2")]
+                po_fut = next((f for f, r in futs.items() if r == "po"), None)
                 try:
-                    for f in concurrent.futures.as_completed(futs):
+                    concurrent.futures.wait(shard_futs)
+                    by_role = {s["role"]: s for s in list(slices)}
+                    bad = []
+                    for role, _ in shards:
+                        s = by_role.get(role)
+                        if s is None:
+                            continue
+                        run_json = S.read_json(pathlib.Path(s.get("sdir", "")) / "results" / "snl_run.json", {}) if s.get("sdir") else {}
+                        nl_rc = ((run_json.get("steps") or {}).get("nlrha") or {}).get("returncode")
+                        if s.get("error") or s.get("remote_returncode") != 0 or nl_rc != 0:
+                            bad.append("%s (%s)" % (role, s.get("error") or "remote rc %s, nlrha rc %s" % (s.get("remote_returncode"), nl_rc)))
+                    if bad:
+                        status, rc = "incomplete", RC_INCOMPLETE
+                        warnings.append("NLRHA shard(s) did not finish cleanly: %s. No aggregation was run and no NLRHA result was merged; "
+                                        "the shard outputs are in colab_offload/sessions/<session>/results." % "; ".join(bad))
+                    else:
+                        po = by_role.get("po")
+                        po_ready = po_fut is None or (po_fut.done() and po is not None)
+                        po_ok = bool(po_ready and po is not None and not po.get("error"))
+                        if po_ok:                                 # the earlier order: po first, the aggregation rewrites the sheet
+                            res = pathlib.Path(po["sdir"]) / "results"
+                            po["merged"] = _merge_into_job(job, res)
+                            po["changed_inputs"] = merge_changed_inputs(job, res, plan, echo)
+                            po_merged = True
+                        elif po_fut is not None and not po_fut.done():
+                            echo("[offload] both NLRHA shards finished; aggregating now without waiting for the po VM (pushover/DDM still running)")
+                        members = B.staged_bytes(plan)
+                        extra = {}
+                        deny = PV.load_denylist(job)
+                        sources = [(r, pathlib.Path(by_role[r]["sdir"]) / "results") for r in ("po", "n1", "n2")
+                                   if r in by_role and (r != "po" or po_ok)]
+                        for role, src_root in sources:
+                            for p in sorted(src_root.rglob("*")):
+                                rel = p.relative_to(src_root).as_posix() if p.is_file() else None
+                                if not rel or rel.startswith("_changed_inputs/") or rel in LOG_NAMES or rel in members:
+                                    continue
+                                if role != "po" and not rel.startswith("nlrha/records/"):
+                                    continue                     # from the shards only the record files
+                                data, _ = PV.prepare_file(p, rel, deny)
+                                extra[rel] = data
+                        agg_tar = B.write_tar(S.offload_dir(job) / "agg_bundle.tar.gz", dict(members, **extra))
+                        # inputs and record files that come back unchanged are not returned; the files derived on the "po" VM
+                        # (pushover outputs, snl_run.json, the sheet) are, because the aggregation run rewrites some of them
+                        agg_uploaded = {k: S.sha256_bytes(v) for k, v in dict(members, **extra).items()
+                                        if k in members or k.startswith("nlrha/records/")}
+                        argv = _snl_argv(plan, ["nlrha"], True)
+                        try:
+                            agg = run_slice(ctx, "agg", "snl-%s-agg-%s" % (slug, run_id[-4:]), agg_tar, agg_uploaded, argv, {"NLRHA_RESUME_ONLY": "1"}, run_id)
+                        except Exception:                        # noqa: BLE001 -- recorded in ctx.reports; the po VM still finishes below
+                            agg = next((s for s in slices if s.get("role") == "agg"), None)
+                        if agg is not None:
+                            agg["derived_files_uploaded"] = sorted(extra)
+                            agg["po_outputs_included"] = po_ok
+                            if agg.get("error") or agg.get("remote_returncode") != 0:
+                                status, rc = "incomplete", RC_INCOMPLETE
+                                warnings.append("aggregation VM returned rc %s%s (see its remote_solver.log); NLRHA not merged"
+                                                % (agg.get("remote_returncode"), (" / " + agg["error"]) if agg.get("error") else ""))
+                            else:
+                                agg["merged"] = _merge_into_job(job, pathlib.Path(agg["sdir"]) / "results")
+                    for f in futs:                               # the po VM (if still running) finishes here
                         try:
                             f.result()                           # the report is in ctx.reports either way
                         except Exception:                        # noqa: BLE001
@@ -436,53 +533,21 @@ def run(job, opts, client_factory=None, echo=print) -> int:
                     raise
             by_role = {s["role"]: s for s in slices}
             po = by_role.get("po")
-            if po and not po.get("error"):
+            agg_ok = bool(agg and agg.get("merged") is not None and not agg.get("error"))
+            if po and not po.get("error") and not po_merged:
                 res = pathlib.Path(po["sdir"]) / "results"
-                po["merged"] = _merge_into_job(job, res)
+                # after an aggregation that ran without it, only the po VM's own step outputs are merged: its sheet,
+                # snl_summary.json and viewer hub were written without the NLRHA and must not replace the aggregated ones
+                po["merged"] = _merge_into_job(job, res, only_prefixes=PO_OWN_OUTPUTS) if agg_ok else _merge_into_job(job, res)
                 po["changed_inputs"] = merge_changed_inputs(job, res, plan, echo)
-            bad = []
-            for role, _ in shards:
-                s = by_role.get(role)
-                if s is None:
-                    continue
-                run_json = S.read_json(pathlib.Path(s.get("sdir", "")) / "results" / "snl_run.json", {}) if s.get("sdir") else {}
-                nl_rc = ((run_json.get("steps") or {}).get("nlrha") or {}).get("returncode")
-                if s.get("error") or s.get("remote_returncode") != 0 or nl_rc != 0:
-                    bad.append("%s (%s)" % (role, s.get("error") or "remote rc %s, nlrha rc %s" % (s.get("remote_returncode"), nl_rc)))
-            if bad:
-                status, rc = "incomplete", RC_INCOMPLETE
-                warnings.append("NLRHA shard(s) did not finish cleanly: %s. No aggregation was run and no NLRHA result was merged; "
-                                "the shard outputs are in colab_offload/sessions/<session>/results." % "; ".join(bad))
-            else:
-                members = B.staged_bytes(plan)
-                extra = {}
-                deny = PV.load_denylist(job)
-                sources = [(r, pathlib.Path(by_role[r]["sdir"]) / "results") for r in ("po", "n1", "n2") if r in by_role]
-                for role, src_root in sources:
-                    for p in sorted(src_root.rglob("*")):
-                        rel = p.relative_to(src_root).as_posix() if p.is_file() else None
-                        if not rel or rel.startswith("_changed_inputs/") or rel in LOG_NAMES or rel in members:
-                            continue
-                        if role != "po" and not rel.startswith("nlrha/records/"):
-                            continue                             # from the shards only the record files
-                        data, _ = PV.prepare_file(p, rel, deny)
-                        extra[rel] = data
-                agg_tar = B.write_tar(S.offload_dir(job) / "agg_bundle.tar.gz", dict(members, **extra))
-                # inputs and record files that come back unchanged are not returned; the files derived on the "po" VM
-                # (pushover outputs, snl_run.json, the sheet) are, because the aggregation run rewrites some of them
-                agg_uploaded = {k: S.sha256_bytes(v) for k, v in dict(members, **extra).items()
-                                if k in members or k.startswith("nlrha/records/")}
-                argv = _snl_argv(plan, ["nlrha"], True)
-                agg = run_slice(ctx, "agg", "snl-%s-agg-%s" % (slug, run_id[-4:]), agg_tar, agg_uploaded, argv, {"NLRHA_RESUME_ONLY": "1"}, run_id)
-                agg["derived_files_uploaded"] = sorted(extra)
-                res = pathlib.Path(agg["sdir"]) / "results"
-                if agg.get("remote_returncode") != 0:
-                    status, rc = "incomplete", RC_INCOMPLETE
-                    warnings.append("aggregation VM returned rc %s (see its remote_solver.log); NLRHA not merged" % agg.get("remote_returncode"))
-                else:
-                    agg["merged"] = _merge_into_job(job, res)
-                    parts = ([pathlib.Path(by_role["po"]["sdir"]) / "results"] if "po" in by_role else []) + [res]
-                    _merge_snl_run(job, parts)
+            if agg_ok:
+                parts = ([pathlib.Path(po["sdir"]) / "results"] if po and not po.get("error") else []) + [pathlib.Path(agg["sdir"]) / "results"]
+                _merge_snl_run(job, parts)
+                if not agg.get("po_outputs_included") and po and not po.get("error"):
+                    agg["sheet_rebuilt_locally"] = rebuild_sheet(job, echo)
+                    if not agg["sheet_rebuilt_locally"].get("ok"):
+                        warnings.append("the comparison sheet could not be rebuilt with the pushover/DDM outputs (%s): run `snl report %s`"
+                                        % (agg["sheet_rebuilt_locally"].get("detail"), job))
     except KeyboardInterrupt:
         ctx.cancel.set()
         status, rc = "cancelled", RC_CANCELLED
@@ -495,6 +560,11 @@ def run(job, opts, client_factory=None, echo=print) -> int:
             warnings += ["%s: %s" % (s.get("session", s.get("role")), w) for w in s.get("warnings", [])]
             if s.get("error"):
                 warnings.append("%s: %s" % (s.get("session", s.get("role")), s["error"]))
+        errored = [s.get("session", s.get("role")) for s in slices if s.get("error")]
+        if status == "complete" and errored:                     # ex8fix2 (3): a VM that errored or was stopped is not "complete"
+            status, rc = "incomplete", RC_INCOMPLETE
+            warnings.append("run INCOMPLETE: VM(s) %s errored or were stopped before returning results; their steps were not "
+                            "merged (the steps of the other VMs were)" % ", ".join(errored))
         usage_after = base_cli.usage()
         stop_all = all(s.get("stop_confirmed", False) for s in slices if "stop_confirmed" in s) and \
             not any(s.get("stop_confirmed") is False for s in slices)
@@ -516,7 +586,8 @@ def run(job, opts, client_factory=None, echo=print) -> int:
             rc = RC_STOP_UNCONFIRMED
         record["exit_code"] = rc
         try:
-            record["disclosed_in"] = disclose(job, record) if status == "complete" else []
+            merged_any = any(s.get("merged") for s in slices)
+            record["disclosed_in"] = disclose(job, record) if (status == "complete" or (status == "incomplete" and merged_any)) else []
         except Exception as ex:                                   # noqa: BLE001
             record["disclosed_in"] = ["failed: %s" % ex]
         od = S.offload_dir(job)

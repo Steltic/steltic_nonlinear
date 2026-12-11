@@ -143,6 +143,13 @@ def validate_nsp_params(prm):
     if not isinstance(ts, (list, tuple)) or any(x not in ("fine_step", "arclength") for x in ts):
         errs.append("numerics.tail_strategies = %r: allowed entries are 'fine_step' and 'arclength' (or an empty list)" % (ts,))
     used.append(("numerics.tail_strategies", list(ts) if isinstance(ts, (list, tuple)) else ts, "used unless --tail is given"))
+    from . import nonlinear_model as _NM                                     # ex8fix2 (1): runtime guard of the tail ladder
+    try:
+        tb = _NM.tail_budget(prm)
+        used.append(("numerics.tail_budget_s", "none (unlimited)" if tb is None else tb,
+                     "wall-clock budget of the descending-branch escalation per direction (runtime guard, not a modelling change)"))
+    except (TypeError, ValueError) as ex:
+        errs.append("numerics.tail_budget_s: %s" % ex)
     from . import performance as _PF                                       # C1-22
     try:
         used.append(("nsp.dc_rule", _PF.dc_rule(prm), "Damage Control limit (RC III; USER DECISION)"))

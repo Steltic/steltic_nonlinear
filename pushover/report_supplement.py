@@ -341,6 +341,9 @@ def write(outdir, pkg, prm, runs, results, gravity_table, hinge_stats, elapsed_s
                     "component_limit": "<span class='ok'>component limit</span> hinges reached rotation <em>b</em> (loss of gravity capacity) before 0.8 V<sub>max</sub>; δ<sub>u</sub> taken there (P-695 non-simulated collapse rule)"}.get(_st, "—")
         tried = ", ".join("%s (%d steps, u %.1f→%.1f in, V/V<sub>max</sub> %.2f)" % (x["strategy"], x["steps"], x["u_from"], x["u_to"], x["V_end_over_Vmax"]) for x in t.get("tried", [])) \
             or ("none needed" if _st in ("captured", "component_limit") else "none (escalation disabled or not applicable)")
+        if t.get("budget_hit"):                         # ex8fix2 (1): runtime guard reached -- disclosed
+            tried += (" · <span class='warn'>stopped by the wall-clock budget</span> (numerics.tail_budget_s = %.0f s; a runtime guard, "
+                      "not a modelling change): δ<sub>u</sub>, μ<sub>T</sub> and α<sub>2</sub> are lower-bound values" % float(t.get("budget_s") or 0))
         H.append("<tr><td>Descending branch (δ<sub>u</sub> basis)</td><td colspan='3'>%s · escalation tried: %s</td></tr>" % (tail_txt, tried))
         if prm.get("numerics", {}).get("post_cap_ratio_overridden"):
             H.append("<tr><td>Modelling change disclosed</td><td colspan='3'><span class='warn'>post_cap_ratio = %.2f</span> — hinges descend from M<sub>c</sub> to the residual over %.0f%% of <em>a</em> instead of the default 15%% (near-vertical ASCE 41 drop). Approved by the user to capture the descending branch; affects δ<sub>u</sub>/μ<sub>T</sub> and α<sub>2</sub>, not δ<sub>t</sub> or acceptance below capping.</td></tr>"
@@ -563,10 +566,12 @@ def _settings_item(prm, runs):
     hv = ["%s: %d halvings (max %d in a row)%s" % (d, (r.get("halvings") or {}).get("total", 0), (r.get("halvings") or {}).get("consecutive_peak", 0),
           (", the pre-fix total-count rule would have stopped at u = %.2f in" % r["halvings"]["legacy_stop_u_in"]) if (r.get("halvings") or {}).get("legacy_stop_u_in") is not None else "")
           for d, r in runs.items()]
-    return ("Procedure settings actually used: %s; tail strategies %s (%s). Solver step halving: %s (stop after more than %s "
+    tb = prm.get("_tail_budget_s", "—")
+    return ("Procedure settings actually used: %s; tail strategies %s (%s), wall-clock budget %s (%s). Solver step halving: %s (stop after more than %s "
             "consecutive halvings)."
             % ("; ".join("%s = %s (%s)" % (k, v, how) for k, v, how in used) or "—", prm.get("_tail_strategies", "—"),
-               prm.get("_tail_source", "—"), "; ".join(hv) or "—",
+               prm.get("_tail_source", "—"), ("none" if tb is None else ("%s s" % tb if tb != "—" else tb)),
+               prm.get("_tail_budget_source", "—"), "; ".join(hv) or "—",
                next(iter(((r.get("halvings") or {}).get("max_consecutive") for r in runs.values())), 8)))
 
 

@@ -101,7 +101,7 @@ python -m snl collect <job folder> [--out hinge_params_collected.json]          
 python -m snl run <package.zip | folder> [--out DIR] [--steltic-engine DIR] [--params job_hinge_params.json] [--no-collect]
                   [--only pushover nlrha ddm] [--skip ...] [--parallel 2]
                   [--site-class D] [--risk-category IV] [--n-records 11] [--dt 0.01] [--integrator hht|newmark]
-                  [--tail auto|fine_step|arclength|none] [--post-cap-ratio 0.5] [--no-block] [--acceptance-decimals N]
+                  [--tail auto|fine_step|arclength|none] [--tail-budget-s 1800] [--post-cap-ratio 0.5] [--no-block] [--acceptance-decimals N]
                   [--allow-cfg-fallback]
 python -m snl report  <job folder> [--acceptance-decimals N]   # four_analyses.html + snl_summary.json + the viewer hub from what exists
 python -m snl inspect <package.zip | folder> [--steltic-engine DIR] [--allow-cfg-fallback]
