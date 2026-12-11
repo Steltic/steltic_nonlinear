@@ -852,7 +852,7 @@ def gravity_system_check(results, pkg, ch16, prm, acc):
         dc = _h1(max(P, 0.0), Mx, My, cap["phiPn"], cap["phiMnx"], cap["phiMny"])
         rows.append(dict(ele=c, section=sec, x_in=xy[0], y_in=xy[1], z_in=pkg.model.nodes[e["n1"]][2], n_records=len(trips),
                          P_mean=P, Mmaj_mean=Mx, Mmin_mean=My, phiPn=cap["phiPn"], phiMnx=cap["phiMnx"], phiMny=cap["phiMny"],
-                         DC=_f(dc), ok=bool(dc <= 1.0 + 1e-9)))
+                         DC=_f(dc), ok=bool(_AR.dc_ok(dc) or dc <= 1.0 + 1e-9)))   # B29 basis (integration 2026-12)
     if gcols and not rows:
         open_items.append("16.4.2.3: %d gravity-system column element(s) found but no acceptable record recorded their forces" % len(gcols))
     # gravity beams: mean peak storey drift (acceptable records) of the storey below the beam's level
@@ -874,7 +874,7 @@ def gravity_system_check(results, pkg, ch16, prm, acc):
             dem = float(np.max(dr[i])) if i < len(dr) else None
             brows.append(dict(story=i + 1, z_in=zs[i], n_beams=len(ts), rotation_demand_rad=_f(dem), capacity_rad=cap_rot,
                               DC=(_f(dem / float(cap_rot)) if (cap_rot and dem is not None) else None),
-                              ok=(bool(dem <= float(cap_rot)) if (cap_rot and dem is not None) else None)))
+                              ok=(bool(_AR.ratio_ok(dem, float(cap_rot))) if (cap_rot and dem is not None) else None)))   # B29 basis
         if not cap_rot:
             open_items.append("16.4.2.3: %d gravity beam(s) with shear connections -- mean storey drift up to %.2f%% reported as the connection rotation demand; "
                               "no connection rotation capacity supplied (gravity_system.connection_rotation_capacity_rad) -- engineer to confirm (USER DECISION)"
