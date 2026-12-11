@@ -54,20 +54,45 @@ def bundle_links(out_dir, root):
     return links
 
 
+def stream_token(k):
+    """RF-4 (a): placeholder for a value that render() serialises only when it writes it (see `stream`)."""
+    return "__SNL_STREAM_%d__" % k
+
+
 def render(out_path, title, analysis, meta, model, extra, left_panel_html, right_panel_html, module_js, amp=10,
-           template=None, three_js=None, root=None, hub=True):
+           template=None, three_js=None, root=None, hub=True, stream=None):
     """Write one viewer. `root` = Steltic package root: enables the module selector in the header (links to the sibling
-    viewers, availability probed when the page opens) and, with hub=True, writes/refreshes <root>/steltic_viewer_bundle.html."""
+    viewers, availability probed when the page opens) and, with hub=True, writes/refreshes <root>/steltic_viewer_bundle.html.
+    stream (RF-4 a): {token: callable} -- every string value equal to a token (stream_token) is replaced in the page by the
+    JSON of callable(), called once, in order, while the file is written; nothing of it is held in memory before (the
+    NLRHA record frames). The page is byte-identical to the one written with the values inline."""
     tpl = open(template or os.path.join(_HERE, "viewer_core.html"), encoding="utf-8").read()
     three = open(three_js or os.path.join(_HERE, "vendor", "three.min.js"), encoding="utf-8").read()
     meta = dict(meta, analysis=analysis, bundle=bundle_links(os.path.dirname(os.path.abspath(out_path)), root))
     data = dict(meta=meta, model=model, **extra)
-    html = (tpl.replace("__TITLE__", title).replace("__ACCENT__", ACCENT.get(analysis, "#ffffff")).replace("__AMP__", str(amp))
+    head = (tpl.replace("__TITLE__", title).replace("__ACCENT__", ACCENT.get(analysis, "#ffffff")).replace("__AMP__", str(amp))
             .replace("__LEFT_PANEL__", left_panel_html).replace("__RIGHT_PANEL__", right_panel_html)
-            .replace("__THREE__", three).replace("__MODULE_JS__", module_js)
-            .replace("__DATA__", json.dumps(data, separators=(",", ":"), default=_default)))
-    with open(out_path, "w", encoding="utf-8") as f:
-        f.write(html)
+            .replace("__THREE__", three).replace("__MODULE_JS__", module_js))
+    djs = json.dumps(data, separators=(",", ":"), default=_default)
+    if not stream:
+        with open(out_path, "w", encoding="utf-8") as f:
+            f.write(head.replace("__DATA__", djs))
+    else:
+        import re as _re
+        pre, sep, post = head.partition("__DATA__")
+        rx = _re.compile('"(%s)"' % "|".join(_re.escape(t) for t in stream))
+        tmp = out_path + ".tmp"                                    # a part that fails leaves no half-written page
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(pre)
+            if sep:
+                pos = 0
+                for m in rx.finditer(djs):
+                    f.write(djs[pos:m.start()])
+                    f.write(json.dumps(stream[m.group(1)](), separators=(",", ":"), default=_default))
+                    pos = m.end()
+                f.write(djs[pos:])
+            f.write(post)
+        os.replace(tmp, out_path)
     if root and hub:
         try:
             write_hub(root, name=meta.get("title", "").split(" · ")[0] or os.path.basename(os.path.abspath(root)))

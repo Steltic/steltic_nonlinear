@@ -61,6 +61,7 @@ in `colab_offload/job_bundle_manifest.json` and in the run record.
 | `--include-overlay <file or folder>` | Opt-in, repeatable. Uploaded under `overlays/NN/` and put first on `PYTHONPATH` on the VM. Listed and hashed in the manifest, and disclosed in `snl_summary.json`, `snl_run.json` and the banner of `four_analyses.html`. |
 | `--constraints <file>` | Package constraints for the VM. Default: `snl/offload/constraints.txt` (openseespy / numpy / scipy / matplotlib at the versions tested here). |
 | `--no-resume` | Do not upload NLRHA record checkpoints and do not pass `--resume`. |
+| `--resume-only` (run) | RF-10: tier-1 aggregation only. One VM runs `snl run --resume` with `NLRHA_RESUME_ONLY=1`, so a missing or stale record stops the run instead of being recomputed. Needs the NLRHA in the steps and the record upload. Not with `--no-resume` or `--tier 2`. `snl run --agg-route auto|offload` calls it when local memory is short (RF-4 b). |
 
 **After `--`:** everything there is passed to `snl run` on the VM.
 - File options (`--params`, `--ch16`, `--spectrum-file`, `--site-hazard`) are uploaded to `offload_inputs/` and rewritten
@@ -116,6 +117,9 @@ code the numbers were produced. It is not an approval.
 - is polled until it finishes.
 
 NLRHA record checkpoints are synced back to `colab_offload/sessions/<session>/checkpoints/` while it runs.
+With `--resume-only` (RF-10) the VM gets `NLRHA_RESUME_ONLY=1`: it aggregates the uploaded records and computes none.
+Every VM runs with `SNL_AGG_ROUTE=local`, so a VM always aggregates where it runs and never hands the aggregation back
+(RF-4 b).
 
 **Tier 2.**
 1. VM `po` runs the other steps.

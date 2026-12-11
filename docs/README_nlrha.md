@@ -207,6 +207,68 @@ ordinates to the NSP and the NLRHA.
     unacceptable response under item 1 whatever this key says.
   - A job copy of `ch16_params.json` (`--ch16`) must carry the new key (the loader refuses an incomplete copy).
 
+## Aggregation: streamed records and the memory route (RF-4, 2026-12-12)
+
+Every finished record is saved at once to `nlrha/records/r<i>[_m<placement>][_nolive].pkl` (NL-R2-26). The
+**aggregation** is what follows the last record: the 16.4 evaluation of every placement, the redesign targets, the report,
+`raw_results.pkl` and the viewer.
+
+- **Streamed (RF-4 a).** The aggregation holds the record results without their viewer frames (the time histories every
+  0.1 s, 90-95 % of a record in memory). Each record is loaded, slimmed and kept with a reference to its file; the
+  3-D viewer reads the frames of one record at a time and writes them straight into the page. Every peak, envelope,
+  statistic and hinge specification is kept, so the 16.4 numbers are those of the full records, and the viewer page is
+  byte-identical. On Ex8 (55 record files, 605 MB on disk), the full records took about 2 GB in memory and the slim ones
+  about 0.2 GB. `raw_results.pkl` now holds the slim records. `nlrha report` reads the frames from `records/`, so keep
+  that folder next to it. Packages written before RF-4 carry their frames inline and still render.
+- **Memory route (RF-4 b), `--agg-route auto|local|offload` (default `auto`, or env `SNL_AGG_ROUTE`).** Once every
+  record is saved, the run compares the free physical memory with a threshold, records the decision in
+  `nlrha/agg_route.json`, and prints it:
+
+  required free memory = `SNL_AGG_FLOOR_GB` (default **2.8 GB**, the memguard stop level) + estimate.
+
+  The estimate is the sum of these terms:
+
+  | Term | Covers |
+  |---|---|
+  | 0.6 GB | model, report figures, viewer page |
+  | 0.25 × the record files on disk | the slim records |
+  | 4 × the largest record file | one record while it is loaded |
+  | 0.5 × the record files | the viewer's frames text |
+
+  The factors were measured on the Ex8 records: a full record takes 3.7× its file size in memory, a slim one 0.20×,
+  and its frames JSON 0.46×. For Ex8 the estimate is about 1.2 GB, so the threshold is about 4.0 GB of free memory.
+  - `auto` aggregates here when the free memory meets the threshold. Otherwise the run stops with exit code **75**
+    (every record is saved), and `snl run` runs the aggregation on a tier-1 offload VM with `NLRHA_RESUME_ONLY=1`
+    (`snl offload run --only nlrha --tier 1 --resume-only`, RF-10). The hand-over and the VM step are recorded under
+    `steps.nlrha.aggregation` in `snl_run.json`.
+  - `local` aggregates here without the check.
+  - `offload` always hands the aggregation over.
+  - Where the free memory cannot be read, the run aggregates here and says so.
+  - An offload VM always aggregates where it runs (`SNL_AGG_ROUTE=local` on the VM).
+- **Aggregation only (RF-4 c).** `nlrha run --resume-only` and `snl run --aggregate-only` assemble the suite from the
+  saved records alone (they imply `--resume` and set `NLRHA_RESUME_ONLY=1`). A record that is missing, or was saved with
+  other inputs or code, stops the run; nothing is recomputed.
+- **Resume key.** The key of a saved record includes the code fingerprint (every `.py` file of `pushover/` and
+  `nlrha/`). Records saved by another code revision are therefore not reused, and an aggregation-only run refuses them.
+  RF-7 adds `brace_lc`, the hash of the HR brace-length export, only when the package has the export.
+
+## Redesign targets (RF-6, 2026-12-12)
+
+`nlrha_package.json` → `redesign_targets` (schema `snl.nlrha.redesign_targets/1`; summary in the report's section 5 and
+counts in `snl_summary.json`) lists every failing 16.4.1.1 item and suite check, located, over all mass placements and the
+no-live suite:
+
+| Group | What is listed |
+|---|---|
+| item 1 | records that failed to converge |
+| item 2 | elements beyond the valid range b, by member kind, section, frame line, span and storey: max θ<sub>p</sub>/b (Δ/b for braces), governing record, number of records and record-placements, element tags |
+| item 3 | force-controlled exceedances, by kind, section, storey and action class: max D/C (unrounded, and at 2 decimals), governing record, counts, frame lines, element tags |
+| items 4, 5, 6 | the storey (and direction) with the max ratio to its limit |
+| suite | 16.4 checks over 1.00 on the B29 basis: mean drift per storey and direction; deformation-controlled CP / valid range per group; force-controlled columns and EBF braces; the 16.4.2.3 gravity-system check; mean residual drift; the 16.2 suite conditions |
+
+The per-record item-3 list is stored in full: `per_record[].fc_exceedance` and `verdict.fc_per_record.records`. The
+record's `flags` keep the 3-line display form, so the counts and the verdict are unchanged.
+
 ## Design criteria document (16.1.4)
 
 `python -m nlrha criteria <package> [--project ..] [--engineer ..] [--reviewer ..] [--params ..]` writes

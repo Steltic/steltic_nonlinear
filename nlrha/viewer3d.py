@@ -179,12 +179,17 @@ def _spec_dict(kind, s):
 
 def write(outdir, pkg, prm, ch16, gm, results, acc, modal, xi, pushover_pkg=None):
     """Build nlrha_viewer_3d.html from the suite results (called by `run` and by `report` from raw_results.pkl)."""
+    from . import streaming as ST                                  # RF-4 (a): frames read from the record files one at a time
     model = VC.model_from_package(pkg)
     b = pkg.basis
-    good = [r for r in results if r.get("converged") and "frames" in r]
+    good = [r for r in results if r.get("converged") and ST.has_frames(r)]
     if not good:
         raise RuntimeError("no converged records with viewer frames (re-run the suite with this version of nlrha)")
     ref = good[0]
+    def fmeta(r):                                                  # tags / dt / PGA without loading the histories
+        if "frames" in r:
+            return ST.frames_meta(r["frames"])
+        return r["frames_ref"]
     hz = sorted(ref["hinges_meta"])
     HZ = []
     for t in hz:
@@ -194,19 +199,30 @@ def write(outdir, pkg, prm, ch16, gm, results, acc, modal, xi, pushover_pkg=None
         d.update(_spec_dict(m["kind"], ref["specs"][t]))
         HZ.append(d)
     pos = {t: i for i, t in enumerate(hz)}
-    brace_tags = ref["frames"]["brace_tags"]
+    brace_tags = fmeta(ref)["brace_tags"]
     brace_idx = [pos[t] for t in brace_tags]
     # frames.hinge[s][j] is hinge HZ[hinge_idx[j]] at frame s. Absent from suites run before the
     # per-frame hinge record existed; the page falls back to the record peak for those, which is
     # what every suite used to get.
-    hinge_tags = ref["frames"].get("hinge_tags") or []
+    hinge_tags = fmeta(ref).get("hinge_tags") or []
     hinge_idx = [pos[t] for t in hinge_tags if t in pos]
     heights = ref["heights"]
-    recs = []
+    recs = []; stream = {}; skipped = []
+    def frames_part(r):
+        def load():
+            F = ST.frames_of(r, outdir)
+            if F is None:
+                raise RuntimeError("frames of record %s could not be read from %s (moved, or overwritten by another run)"
+                                   % (r.get("label") or r.get("record"), (r.get("frames_ref") or {}).get("file")))
+            return dict(t=F["t"], dt=(F["t"][1] - F["t"][0]) if len(F["t"]) > 1 else 0.1, story=F["story"], brace=F["brace"],
+                        **({"hinge": F["hinge"]} if F.get("hinge") else {}), ag=F["ag"])
+        return load
     for r in results:
-        if not (r.get("converged") and "frames" in r):
+        if not (r.get("converged") and ST.has_frames(r)):
             continue
-        F = r["frames"]
+        if "frames" not in r and not os.path.isfile(os.path.join(outdir, r["frames_ref"]["file"])):
+            skipped.append(r.get("label") or r.get("record")); continue
+        fm = fmeta(r)
         hp = []
         for t in hz:
             if ref["hinges_meta"][t]["kind"] == "brace":
@@ -214,12 +230,18 @@ def write(outdir, pkg, prm, ch16, gm, results, acc, modal, xi, pushover_pkg=None
             else:
                 hp.append(round(r["peak_def"][t], 6))
         per = next((p for p in acc["per_record"] if p["record"] == r["record"]), {})
-        ag = F["ag"]; pga = max((max(abs(a[0]), abs(a[1])) for a in ag), default=1.0) or 1.0
+        tok = VC.stream_token(len(stream)); stream[tok] = frames_part(r)
         recs.append(dict(id=r["record"], label=r["label"], sf=round(r["sf"], 3), x_comp=r["x_comp"], ok=not per.get("unacceptable", False), flags=per.get("flags", []),
                          peak_drift=[[round(v, 5) for v in row] for row in r["peak_story_drift"]], peak_roof=r["peak_roof_in"], residual=[round(v, 5) for v in r["residual_drift"]],
-                         t_start=round(r["t_window"][0], 2), t_sig=round(r["t_window"][1], 2), T1x=r["T1x"], T1y=r["T1y"], pga=pga,
-                         frames=dict(t=F["t"], dt=(F["t"][1] - F["t"][0]) if len(F["t"]) > 1 else 0.1, story=F["story"], brace=F["brace"],
-                                     **({"hinge": F["hinge"]} if F.get("hinge") else {}), ag=ag), hinge_peak=hp))
+                         t_start=round(r["t_window"][0], 2), t_sig=round(r["t_window"][1], 2), T1x=r["T1x"], T1y=r["T1y"], pga=fm["pga"],
+                         frames=tok, hinge_peak=hp, _dt=fm["dt"]))
+    if skipped:
+        print("[viewer] frames not found for %d record(s) (record files moved?): %s -- not in the viewer" % (len(skipped), "; ".join(map(str, skipped))))
+    if not recs:
+        raise RuntimeError("no record frames available for the viewer")
+    dt0 = recs[0].pop("_dt")
+    for x in recs[1:]:
+        x.pop("_dt", None)
     v = acc["verdict"]
     fc = {r["ele"]: dict(Qu=r["Qu"], demand=r["demand"], phiBRn=r["phiBRn"], DC=r["DC"], Mu_maj=r.get("Mu_maj"), Mu_min=r.get("Mu_min"),
                          governing=r.get("governing")) for r in acc["force_controlled_columns"]}
@@ -244,8 +266,8 @@ def write(outdir, pkg, prm, ch16, gm, results, acc, modal, xi, pushover_pkg=None
                 accline=f"Steltic viewer bundle · Non Linear Dynamic Bot · MCE_R target · {len(recs)} records ({n_ok} acceptable) · {v.get('status') or ('ACCEPTABLE' if v['overall'] else 'NOT ACCEPTABLE')}",
                 caveat=("Deformed shape from the diaphragm masters (rigid floors) every %.2f s; braces coloured by their instantaneous axial deformation, beams and columns by "
                         "their peak plastic rotation over the record. Drift bars: record peaks are the 16.4.1.2 values at vertically aligned points, the live value is the master (rigid-body) drift. "
-                        % recs[0]["frames"]["dt"]
+                        % dt0
                         + ("Component parameters UNVERIFIED (placeholders) — see the red banner in nlrha_report.html. " if not prm.get("verified") else "")
                         + "Not for construction."))
     return VC.render(os.path.join(outdir, "nlrha_viewer_3d.html"), f"{pkg.name} · NLRHA viewer", "nlrha", meta, model, extra, LEFT, RIGHT, MODULE_JS, amp=10,
-                     root=str(pkg.root))
+                     root=str(pkg.root), stream=stream)

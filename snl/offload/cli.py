@@ -4,6 +4,7 @@
     snl offload preflight                                # colab version / whoami / usage / sessions (contacts Colab)
     snl offload pack <job> --dry-run [run options]       # preview: the files to upload (as they are), the BUNDLE SHA-256
     snl offload run <job> [run options] [-- <snl run options>]   # packs and uploads the bundle as it is; no consent step
+    snl offload run <job> --only nlrha --resume-only [-- ...]   # RF-10: tier-1 aggregation only (NLRHA_RESUME_ONLY=1 on the VM)
     snl offload recover <job> [--stop-only] [--force]    # VMs whose local runner died: results, then stop + confirm
     snl offload stop <job> [--session S]                 # stop live VM(s) now: partial results first, then stop + confirm
     snl offload merge <job> --session NAME               # merge a recovered single-VM session into the job
@@ -66,6 +67,9 @@ def main(argv=None) -> int:
     pk.add_argument("--json", action="store_true")
     rn = sub.add_parser("run"); _run_options(rn)
     rn.add_argument("--tier", choices=["auto", "1", "2"], default="auto")
+    rn.add_argument("--resume-only", action="store_true",
+                    help="RF-10: aggregation only on ONE VM (tier 1): sets NLRHA_RESUME_ONLY=1 there, so a missing or stale record stops the "
+                         "run instead of being recomputed. Needs the NLRHA in the steps and the record upload (not with --no-resume / --tier 2)")
     rn.add_argument("--tier2-member-threshold", type=int, default=800)
     rn.add_argument("--max-concurrent-vms", type=int, default=3)
     rn.add_argument("--standard-shape", action="store_true", help="ask for a standard CPU VM instead of high-mem")
@@ -120,6 +124,13 @@ def main(argv=None) -> int:
             print("packed %s (%d bytes); NOT uploaded" % (man["bundle_path"], man["bundle_bytes"]))
         return 0
     if a.cmd == "run":
+        if getattr(a, "resume_only", False):                     # RF-10
+            if a.no_resume:
+                print("offload: --resume-only needs the saved records (drop --no-resume)"); return RN.RC_ERROR
+            if a.tier == "2":
+                print("offload: --resume-only is a tier-1 aggregation (one VM); drop --tier 2"); return RN.RC_ERROR
+            if a.only and "nlrha" not in a.only:
+                print("offload: --resume-only applies to the NLRHA: add nlrha to --only"); return RN.RC_ERROR
         try:
             return RN.run(a.job, a)
         except (B.BundleError, P.PinError, C.ColabError) as ex:

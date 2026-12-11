@@ -43,7 +43,7 @@ Two hard rules, same as the other bots:
 
 ## Workflow (do these in order)
 
-**0. Inspect before you analyse.** `python -m pushover inspect <package>` parses the package WITHOUT running anything: node/element counts, member kinds, diaphragm count, and the design basis with the source of every value. Stop and ask if S<sub>DS</sub>, S<sub>D1</sub>, W or the system are missing or came from a weak source. Confirm the SFRS label (SMF / IMF / SCBF / OCBF / EBF / BRBF / SPSW / dual) — it selects the component tables you must retrieve.
+**0. Inspect before you analyse.** `python -m pushover inspect <package>` parses the package WITHOUT running anything: node/element counts, member kinds, diaphragm count, and the design basis with the source of every value. If S<sub>DS</sub>, S<sub>D1</sub>, W or the system are missing or came from a weak source, log a workflow failure with a recommended fix (the missing value and where it should come from) and report to Admin. Do not wait for a user answer (RF-9). Confirm the SFRS label (SMF / IMF / SCBF / OCBF / EBF / BRBF / SPSW / dual) — it selects the component tables you must retrieve.
 
 **1. Retrieval wave 1 — component modelling and acceptance.** Send ONE JSON plan to Query file manager (format in the retrieval skill). Ask, by exact id where known and by FTS otherwise, for:
 
@@ -74,7 +74,7 @@ Keep working while it runs. Do not fill any parameter from memory in the meantim
 | `captured` | curve fell to 0.8 V<sub>max</sub> (main push or escalation) | nothing — δ<sub>u</sub>, μ<sub>T</sub>, α<sub>2</sub> are valid (`not_needed` in packages written before NL-22 meant the push stopped ABOVE 0.8 V<sub>max</sub>: read it as `lower_bound`) |
 | `component_limit` | hinges reached rotation *b* (loss of gravity capacity) before 20% strength loss | nothing — this is the non-simulated collapse point; δ<sub>u</sub> is taken there per FEMA P-695. Say so in the narrative: the curve ends by component failure, not by global softening |
 | `max_drift` | drift cap reached before 20% loss | rerun with a larger `--max-drift` (no consent needed; no modelling change) |
-| `lower_bound` | rung 1 (`fine_step`: dU/100, relaxed tolerance) and rung 2 (`arclength`) both failed, or escalation was disabled (`--tail none`) | **stop and ask the user** before rung 3 |
+| `lower_bound` | rung 1 (`fine_step`: dU/100, relaxed tolerance) and rung 2 (`arclength`) both failed, or escalation was disabled (`--tail none`) | report the lower bound; log a workflow failure with a recommended fix (rung 3 `--post-cap-ratio` is a disclosed modelling change, run only as a separate candidate); never stop for a user answer (RF-9). The NLRHA still runs (RF-5). |
 
 Rung 3 is a **modelling change**: `--post-cap-ratio 0.5` makes each hinge descend from M<sub>c</sub> to its residual over 50% of *a* instead of the near-vertical ASCE 41 drop. Put the choice to the user in one message: what is affected (δ<sub>u</sub>, μ<sub>T</sub>, α<sub>2</sub>), what is not (δ<sub>t</sub>, acceptance below capping), that the report will disclose the override, and that the alternative is to report μ<sub>T</sub> as a lower bound. Do not run rung 3 without a yes. If rung 3 also fails, report the lower bound and list "descending branch not captured" as an open item — never smooth the curve by hand.
 

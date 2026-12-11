@@ -66,6 +66,31 @@ def _pct(v, nd=2):
     return ("%.*f%%" % (nd, 100 * x)) if np.isfinite(x) else "not computed"
 
 
+def _redesign_html(acc):
+    """RF-6: the redesign-target list (every failing 16.4.1.1 item and suite check, located) -- the first rows here,
+    the complete list in nlrha_package.json `redesign_targets`."""
+    import html as _h
+    from . import redesign as RD
+    rt = (acc or {}).get("redesign_targets")
+    if not rt:
+        return ""
+    if rt.get("error"):
+        return "<h3>Redesign targets</h3><p class='warn'>Not computed: %s</p>" % _h.escape(str(rt["error"]))
+    if not rt.get("any"):
+        return "<h3>Redesign targets</h3><p>None: no 16.4.1.1 item and no suite check fails.</p>"
+    rows = RD.display_rows(rt, limit=0)
+    show = rows[:40]
+    out = ["<h3>Redesign targets (for the re-design by HR Steel)</h3><p>Every failing 16.4.1.1 item and suite check of this run, located "
+           "(placements: %s; governing %s). D/C at 2 decimals; the item-3 groups use the complete per-record list (the table in section 4 shows "
+           "the first %d lines per record). %d row(s)%s; the complete list with element tags is <code>redesign_targets</code> in nlrha_package.json.</p>"
+           % (_h.escape(", ".join(rt.get("placements") or [])), _h.escape(str(rt.get("governing_placement"))), 3, len(rows),
+              (", first %d shown" % len(show)) if len(rows) > len(show) else ""),
+           "<table><tr><th>Item</th><th>What</th><th>Where</th><th>Max</th><th>Governing record</th><th>Count</th></tr>"]
+    out += ["<tr>%s</tr>" % "".join("<td>%s</td>" % _h.escape(str(c if c is not None else "—")) for c in r) for r in show]
+    out.append("</table>")
+    return "".join(out)
+
+
 def _num(v, fmt="%.2f", none="—"):
     try:
         x = float(v)
@@ -715,6 +740,7 @@ def write(outdir, pkg, ch16, prm, gm, results, acc, grav_table, grav_split, moda
                  if (vn.get("FC_exception_2") or {}).get("used") else ""))
         H.append("<tr><td>Case verdict</td><td>%s</td></tr></table>" % _verdict_tag(vn))
 
+    H.append(_redesign_html(acc))                                    # RF-6
     H.append("<h2>6. What this adds to the linear and pushover packages</h2>")
     if pushover_pkg:
         H.append("<table><tr><th>Quantity</th><th>Steltic (linear, R-reduced)</th><th>Pushover (ASCE 41 NSP)</th><th>NLRHA (Ch. 16, MCE<sub>R</sub>)</th></tr>")
@@ -756,6 +782,7 @@ def write(outdir, pkg, ch16, prm, gm, results, acc, grav_table, grav_split, moda
               acceptance=acc, meta=acc.get("meta") or {}, degradation_16_3_1=deg,
               model_stats=_model_stats(results),
               per_record_fc=acc.get("per_record_fc") or [],
+              redesign_targets=acc.get("redesign_targets"),                     # RF-6
               governing_fc_records=acc.get("governing_fc_records") or [],
               records_not_run=acc.get("records_not_run") or [], no_live_case=acc.get("no_live_case") or {},
               results=[{"converged": r.get("converged"), "status": r.get("status") or ("completed" if r.get("converged") else ("incomplete" if str(r.get("reason", "")).startswith("crawl abort") else "nonconvergence")),

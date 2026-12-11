@@ -102,7 +102,7 @@ python -m snl run <package.zip | folder> [--out DIR] [--steltic-engine DIR] [--p
                   [--only pushover nlrha ddm] [--skip ...] [--parallel 2]
                   [--site-class D] [--risk-category IV] [--n-records 11] [--dt 0.01] [--integrator hht|newmark]
                   [--tail auto|fine_step|arclength|none] [--time-limit-s 7200] [--post-cap-ratio 0.5] [--no-block] [--acceptance-decimals N]
-                  [--allow-cfg-fallback]
+                  [--allow-cfg-fallback] [--resume] [--aggregate-only] [--agg-route auto|local|offload]
 python -m snl report  <job folder> [--acceptance-decimals N]   # four_analyses.html + snl_summary.json + the viewer hub from what exists
 python -m snl inspect <package.zip | folder> [--steltic-engine DIR] [--allow-cfg-fallback]
 python -m snl review  <job folder> [--focus "..."] [--no-standards] [--max-searches N]   # the model's review (below); N = 0 (default) is no cap
@@ -172,6 +172,8 @@ not stop the others. The individual engines remain callable on their own (`pytho
 … / report …`, `python -m steltic_ddm run … / report … / viewer …`) with the options documented in `docs/README_pushover.md`,
 `docs/README_nlrha.md` and `docs/README_ddm.md`. Typical times for a 250–700-member building on two cores: pushover 5–15 min,
 NLRHA 30–90 min (dt 0.01 s), DDM 30–70 min.
+
+**Workflow defaults (2026-12-12).** The NLRHA is always run. Where it governs and fails, an incomplete NSP is reported as "not completed, superseded by the NLRHA failure" (RF-5). The NLRHA aggregation streams the saved records, and it moves to a tier-1 offload VM when free memory is short (`--agg-route auto`, RF-4). The workflow never stops for a user question: a question is logged as a workflow failure with a recommended fix (RF-9). See docs/PRODUCT_DEFAULTS.md, "Workflow rules".
 
 Optional: `python -m snl offload …` runs the same `snl run` on Google Colab CPU VMs under the user's own Colab sign-in. It runs only when called. The job bundle (the inputs the run reads) is uploaded exactly as it is, with no scanning, no consent step and no kill switch (user decision 2026-12-12); `snl offload pack --dry-run` previews it. See `docs/README_offload.md`.
 

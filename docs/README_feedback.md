@@ -76,6 +76,19 @@ Verification = the re-push with `hinge_params_cleared.json`: the modifier is dro
 group sits inside the window (the decision is logged); pass = no column yielding above the base at the named storeys
 and the modifier cleared; *full* mode adds the Chapter 16 suite.
 
+## Workflow rules for the loops (2026-12-12)
+
+- **Redesign targets (RF-6).** The NLRHA brief takes its members from `nlrha/nlrha_package.json` → `redesign_targets`.
+  This lists every failing 16.4.1.1 item and suite check, located by section, frame line and storey, with the max D/C or
+  ratio, the governing record and the counts (see README_nlrha, "Redesign targets"). Every group listed there goes to HR
+  Steel; the 3-line per-record display is not a limit.
+- **Scope (RF-8).** Admin decides the HR scope changes a loop needs as workflow decisions, and records them in the final
+  report. The user still decides promotion.
+- **No user stops (RF-9).** A loop never waits for a user answer. A question is logged as a workflow failure with a
+  recommended fix, and the loop continues on the documented default (PRODUCT_DEFAULTS.md, "Workflow rules").
+- **NSP superseded (RF-5).** Where the NLRHA governs and fails, a loop does not rerun an incomplete NSP: it is reported
+  as superseded, and the candidate is verified by the NLRHA first.
+
 ## What every loop does
 
 1. **plan** — read the job folder, build the change set and the brief (`feedback/<id>/plan.json`, `brief.txt`).

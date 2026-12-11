@@ -63,6 +63,19 @@ default decisions 2026-12-11").
 | B21 DDM panel zones | "Turn all on by default" | on, see B14 above | `--panel-zones rigid` |
 | Buckling-brace Δ basis (Table C3.4; NSP and NLRHA) | "Yes, use Eq. C3-2" (final 2026-12-11) | Δ<sub>C</sub> = P<sub>CE</sub>L<sub>c</sub>/(EA<sub>g</sub>), P<sub>CE</sub> by AISC 360 Chapter E at F<sub>ye</sub>; Δ<sub>T</sub> = T<sub>CE</sub>L<sub>c</sub>/(EA<sub>g</sub>); backbone buckles at P<sub>CE</sub>; IO / LS / CP on the plastic deformation; work-point elastic part subtracted, plastic allowances not scaled by L/L<sub>c</sub>; `Pcr_expected_factor` removed (ignored, flagged) | `brace_axial.acceptance_measure = total` (measure only; the Δ basis has no switch) |
 
+## Workflow rules (user decision 2026-12-12; RF-5, RF-8, RF-9)
+
+Through Admin, the user approved RF-4 to RF-10 and made one rule: the workflow never stops to ask the user a question.
+Any query is a workflow failure. It is reported with a recommended fix.
+
+| Rule | Default now |
+|---|---|
+| RF-5 NSP vs NLRHA | `snl run` always runs the NLRHA, whatever the NSP did; an NSP failure never skips it. Where the NLRHA governs and fails, an NSP that did not complete is reported as **"not completed, superseded by the NLRHA failure"**. This status appears in `snl_run.json` (`steps.pushover.superseded`), `snl_summary.json` (`pushover.status`) and the four-analyses tile, and the step is not counted as a failed step. The NLRHA governs when the NSP is not permitted alone (ASCE 41 7.3.2.1: `nsp_status` not_permitted / permitted_with_LDP, or a higher-mode ratio above 1.30). An NSP counts as not completed if it stopped short of its target (time limit, stall, a direction pending, or a non-zero exit). A completed NSP keeps its own verdict, and an NSP that the NLRHA does not govern is judged as before. |
+| RF-4 (b) aggregation route | `--agg-route auto` (or env `SNL_AGG_ROUTE`): the aggregation runs here when free memory ≥ 2.8 GB (`SNL_AGG_FLOOR_GB`) + the estimate (README_nlrha, "Aggregation"); otherwise on a tier-1 offload VM with `NLRHA_RESUME_ONLY=1`. |
+| RF-4 (c) aggregation only | `snl run --aggregate-only` / `nlrha run --resume-only` set `NLRHA_RESUME_ONLY=1`; nothing is recomputed. |
+| RF-8 HR scope | Admin decides changes to the HR design scope that a redesign loop needs (members to resize, groups to split, a system change inside the user's brief) as workflow decisions, and records each one in the job's final report. Promotion to the design of record still needs the user's decision through Admin. |
+| RF-9 no user stops | Where a packaged instruction or skill says "ask the user" or "stop for consent", the agent applies the documented default, logs the point as a workflow failure with a recommended fix (in the run log and the final report), and continues. If no safe default exists, it reports the bound it has (for example the NSP lower bound) and stops only that step, not the job. |
+
 ## Explicitly not product defaults
 
 - ConcentratedPlasticity FBC auto-ladder (L1/L2/L3 PERFORM-like climb)

@@ -59,6 +59,8 @@ def rebuild_sheet(job: pathlib.Path, echo=print) -> dict:
     ok = cp.returncode == 0
     echo("[offload] comparison sheet rebuilt on this computer with the pushover/DDM outputs (snl report): %s" % ("ok" if ok else "FAILED rc %s" % cp.returncode))
     return {"ok": ok, "rc": cp.returncode, "detail": ((cp.stdout or "") + (cp.stderr or "")).strip()[-300:], "code": code}
+# RF-4 (b): an offload VM aggregates where it runs (high-mem shape) -- it never hands the aggregation over again
+VM_ENV = {"SNL_AGG_ROUTE": "local"}
 RUN_OUTPUT_INPUTS = ("nlrha/records/", "nlrha/gm_scaling.json")   # uploaded for --resume, rewritten by the run: merged as outputs
 
 
@@ -471,8 +473,9 @@ def run(job, opts, client_factory=None, echo=print) -> int:
     steps = plan["steps"]
     n_members = _count_members(job)
     tier = opts.tier
+    resume_only = bool(getattr(opts, "resume_only", False))       # RF-10: tier-1 aggregation only
     if tier == "auto":
-        tier = "2" if ("nlrha" in steps and n_members >= opts.tier2_member_threshold) else "1"
+        tier = "1" if resume_only else ("2" if ("nlrha" in steps and n_members >= opts.tier2_member_threshold) else "1")
     run_id = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
     slug = "".join(c if c.isalnum() else "-" for c in job.name.lower()).strip("-")[:14] or "job"
     base_cli = client_factory(config=None)
@@ -484,7 +487,11 @@ def run(job, opts, client_factory=None, echo=print) -> int:
     try:
         if tier == "1":
             argv = _snl_argv(plan, steps, resume)
-            rep = run_slice(ctx, "single", "snl-%s-%s" % (slug, run_id[-4:]), tar_path, uploaded, argv, {}, run_id)
+            env1 = dict(VM_ENV, **({"NLRHA_RESUME_ONLY": "1"} if resume_only else {}))
+            if resume_only:
+                echo("[offload] --resume-only: the VM assembles the NLRHA suite from the uploaded records (NLRHA_RESUME_ONLY=1); nothing is recomputed")
+            rep = run_slice(ctx, "single", "snl-%s-%s" % (slug, run_id[-4:]), tar_path, uploaded, argv, env1, run_id)
+            rep["resume_only"] = resume_only
             res = pathlib.Path(rep["sdir"]) / "results"
             rep["merged"] = _merge_into_job(job, res)
             rep["changed_inputs"] = merge_changed_inputs(job, res, plan, echo)
@@ -495,10 +502,10 @@ def run(job, opts, client_factory=None, echo=print) -> int:
             jobs = []
             other = [s for s in steps if s != "nlrha"]
             if other:
-                jobs.append(("po", "snl-%s-po-%s" % (slug, run_id[-4:]), _snl_argv(plan, other, resume), {}))
+                jobs.append(("po", "snl-%s-po-%s" % (slug, run_id[-4:]), _snl_argv(plan, other, resume), dict(VM_ENV)))
             for role, recs in shards:
                 if recs:
-                    jobs.append((role, "snl-%s-%s-%s" % (slug, role, run_id[-4:]), _snl_argv(plan, ["nlrha"], resume), {"SNL_NLRHA_ONLY_RECORDS": recs}))
+                    jobs.append((role, "snl-%s-%s-%s" % (slug, role, run_id[-4:]), _snl_argv(plan, ["nlrha"], resume), dict(VM_ENV, SNL_NLRHA_ONLY_RECORDS=recs)))
             # ex8fix2 (2): the aggregation VM starts as soon as BOTH NLRHA shards have finished, without waiting for the "po"
             # VM (pushover / DDM). On Ex8 a stuck pushover tail held a finished NLRHA suite unmerged for hours. When "po" is
             # already done the flow is the earlier one (po merged first, its derived files go to the aggregation, which
@@ -555,7 +562,7 @@ def run(job, opts, client_factory=None, echo=print) -> int:
                                         if k in members or k.startswith("nlrha/records/")}
                         argv = _snl_argv(plan, ["nlrha"], True)
                         try:
-                            agg = run_slice(ctx, "agg", "snl-%s-agg-%s" % (slug, run_id[-4:]), agg_tar, agg_uploaded, argv, {"NLRHA_RESUME_ONLY": "1"}, run_id)
+                            agg = run_slice(ctx, "agg", "snl-%s-agg-%s" % (slug, run_id[-4:]), agg_tar, agg_uploaded, argv, dict(VM_ENV, NLRHA_RESUME_ONLY="1"), run_id)
                         except Exception:                        # noqa: BLE001 -- recorded in ctx.reports; the po VM still finishes below
                             agg = next((s for s in slices if s.get("role") == "agg"), None)
                         if agg is not None:
@@ -626,7 +633,7 @@ def run(job, opts, client_factory=None, echo=print) -> int:
             not any(s.get("stop_confirmed") is False for s in slices)
         record = {
             "schema": "snl-offload-run-1", "run_id": run_id, "completed": S.utc_now(), "status": status, "job": str(job),
-            "tier": tier, "member_count": n_members, "steps": steps, "bundle_sha256": plan["bundle_sha256"],
+            "tier": tier, "resume_only": resume_only, "member_count": n_members, "steps": steps, "bundle_sha256": plan["bundle_sha256"],
             "pins": plan["pins"], "constraints_sha256": plan["constraints"]["sha256"],
             "overlays": plan["overlays"], "upload_scan": plan.get("upload_scan", "none"),
             "remote_args": plan["remote_args"], "wall_s": round(time.time() - t0, 1),

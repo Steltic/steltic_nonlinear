@@ -392,7 +392,7 @@ def _evaluate_placements(runs, tplan, pkg, ch16, prm, PG, split, PG_nl, split_nl
     """B8: evaluate the suite of every mass placement (16.4 with the 16.3.2 no-live case), pick the governing placement
     and attach the per-placement statistics. Returns (acc of the governing placement, its results)."""
     from . import acceptance as AC
-    per = []; res_of = {}
+    per = []; res_of = {}; extra = []
     for pl, r in runs.items():
         a = AC.evaluate(r["results"], pkg, ch16, PG, split, SMS, Ie=Ie, rc=rc, prm=prm, planned=planned, suite_size=suite_size,
                         early_abort=r.get("early"), fc_class=fcc, gm=gm)
@@ -400,17 +400,41 @@ def _evaluate_placements(runs, tplan, pkg, ch16, prm, PG, split, PG_nl, split_nl
         if r.get("results_no_live") is not None:
             a_nl = AC.evaluate(r["results_no_live"], pkg, ch16, PG_nl, split_nl, SMS, Ie=Ie, rc=rc, prm=prm, planned=planned, suite_size=suite_size,
                                early_abort=r.get("early_no_live"), fc_class=fcc, gm=gm)
+        if a_nl is not None:
+            extra.append(("%s no-live" % pl, a_nl, r["results_no_live"]))          # RF-6: its failures are targets too
         AC.combine_no_live(a, a_nl, required)
         a.setdefault("meta", {})["n_nc"] = sum(1 for x in r["results"] if AC.record_status(x) == "nonconvergence")
         a["meta"]["n_incomplete"] = sum(1 for x in r["results"] if AC.record_status(x) == "incomplete")
         per.append((pl, a)); res_of[pl] = r["results"]
     gov_pl, acc = AC.governing_placement(per) if len(per) > 1 else per[0]
     AC.apply_torsion(acc, tplan, per)
+    from . import redesign as RD                                  # RF-6: the redesign-target list for HR Steel
+    try:
+        runs_t = [(pl, a, res_of[pl]) for pl, a in per] + extra
+        acc["redesign_targets"] = RD.package(acc, RD.targets(runs_t, pkg), [x[0] for x in runs_t], gov_pl)
+    except Exception as ex:                                         # noqa: BLE001 -- never lose the verdict over the list
+        acc["redesign_targets"] = dict(schema=RD.SCHEMA, error="%s: %s" % (type(ex).__name__, ex))
+    for _, a in per:
+        a.pop("_fc_record_hits", None)
+    for _, a, _r in extra:
+        a.pop("_fc_record_hits", None)
+    _print_targets(acc.get("redesign_targets"))
     if len(per) > 1:
         print("[16.3.4] per placement: " + "; ".join("%s %s (unacceptable %s, mean drift max %s, FC D/C %s)" % (
             p, a["verdict"]["status"], a["verdict"]["n_unacceptable"], _fmt_pct(a["verdict"].get("mean_drift_max")),
             "%.2f" % a["verdict"]["worst_FC_DC"] if a["verdict"].get("worst_FC_DC") is not None else "-") for p, a in per) + " -> governing " + gov_pl)
     return acc, res_of[gov_pl]
+
+
+def _print_targets(rt):
+    """RF-6: one console line per item with targets."""
+    if not rt:
+        return
+    if rt.get("error"):
+        print("[16.4] redesign targets NOT computed: %s" % rt["error"]); return
+    c = rt.get("counts") or {}
+    if any(c.values()):
+        print("[16.4] redesign targets: " + ", ".join("%s %d" % (k, n) for k, n in c.items() if n) + " (nlrha_package.json redesign_targets)")
 
 
 def _print_verdict(acc):
@@ -481,17 +505,25 @@ def _run_suite(jobs, labels, early_nc, allowed, parallel, tag="", rec_dir=None, 
     idx = list(idx) if idx is not None else list(range(1, len(jobs) + 1))
     keys = list(keys) if keys is not None else [None] * len(jobs)
     done = {}
+    from . import streaming as ST                                  # RF-4 (a): hold slim records, frames stay in the files
+
+    def keep(k, result):
+        if not rec_dir:
+            return result
+        path = _record_file(rec_dir, idx[k], suffix)
+        return ST.slim(result, os.path.relpath(path, os.path.dirname(os.path.abspath(rec_dir))), keys[k])
     if resume and rec_dir:
         for k in range(len(jobs)):
             r = _load_record(_record_file(rec_dir, idx[k], suffix), keys[k])
             if r is not None:
-                done[k] = r
+                done[k] = keep(k, r)
+                del r
         print("[nlrha]%s resume: %d of %d record(s) loaded from %s; %d to run" % (tag, len(done), len(jobs), rec_dir, len(jobs) - len(done)), flush=True)
     thr = max(int(early_nc), int(allowed) + 1) if early_nc and early_nc > 0 else 0
     def finished(k, out):
-        done[k] = out
         if rec_dir:
             _save_record(_record_file(rec_dir, idx[k], suffix), keys[k], out)
+        done[k] = keep(k, out)
     def check():
         n_nc = sum(1 for r in done.values() if AC.record_status(r) == "nonconvergence")
         if thr and n_nc >= thr and len(done) < len(jobs):
@@ -587,6 +619,14 @@ def cmd_run(args):
     # records in flight); --resume loads those whose inputs match and runs the rest. raw_results.pkl and the report as before.
     out = args.out or os.path.join(str(pkg.root), "nlrha"); os.makedirs(out, exist_ok=True)
     rec_dir = os.path.join(out, "records"); resume = bool(getattr(args, "resume", False))
+    if getattr(args, "resume_only", False):                       # RF-4 (c): an aggregation-only run never computes a record
+        os.environ["NLRHA_RESUME_ONLY"] = "1"; resume = True
+        print("[nlrha] --resume-only: the suite is assembled from the saved records only (NLRHA_RESUME_ONLY=1)", flush=True)
+    from . import streaming as ST
+    try:
+        agg_route = ST.route_arg(getattr(args, "agg_route", None))
+    except ValueError as ex:
+        sys.exit(str(ex))
     keys = [_record_key(args, chosen[i - 1]) for i in sel]
     # B8 (16.3.4; grounded: plan nlfix-nlrha-001 q10): the suite runs once per mass placement -- the centre only, or the
     # centre and the centre of mass shifted +-5 % of the plan dimension in X and in Y (one at a time, not simultaneously)
@@ -610,6 +650,14 @@ def cmd_run(args):
             res_nl, early_pnl = _run_suite(jobs_nl, labels, early_nc, allowed, args.parallel, tag=" [no-live]" + ptag, rec_dir=rec_dir, idx=list(sel),
                                            keys=[dict(k, gravity="no_live") for k in keys_p], resume=resume, suffix="_nolive" + sfx)
         runs[pl] = dict(results=res_p, early=early_p, results_no_live=res_nl, early_no_live=early_pnl)
+    # RF-4 (b): every record is saved; before the aggregation, check the free memory (route auto) or hand the aggregation
+    # over (route offload) -- `snl run` then runs it on an offload VM with NLRHA_RESUME_ONLY=1 (exit code AGG_ROUTE_RC)
+    files = []
+    for pl in tplan["placements"]:
+        sfx0 = _placement_suffix(pl)
+        for sfx in [sfx0] + (["_nolive" + sfx0] if run_nl else []):
+            files += [_record_file(rec_dir, i, sfx) for i in sel]
+    _agg_gate(out, rec_dir, agg_route, "aggregation", files=files)
     r0 = runs[tplan["placements"][0]]
     results, early, results_nl, early_nl = r0["results"], r0["early"], r0["results_no_live"], r0["early_no_live"]
     meta = dict(planned=planned, suite_size=len(chosen), early_abort=early, fc_class=fc_class_arg(getattr(args, "fc_class", None)), early_abort_no_live=early_nl, early_aborted=any(bool(r["early"] or r["early_no_live"]) for r in runs.values()),
@@ -634,6 +682,25 @@ def cmd_run(args):
     _viewer(out, pkg, prm, ch16, gm, results, acc, modal, args.xi, pp)
 
 
+def _agg_gate(out, rec_dir, route, stage, files=None):
+    """RF-4 (b): the free-memory preflight of the aggregation (nlrha.streaming.preflight). Writes <out>/agg_route.json;
+    returns the decision dict when the aggregation runs here, else exits with streaming.AGG_ROUTE_RC (every record is
+    saved; `snl run` hands the aggregation to an offload VM)."""
+    import glob
+    from . import streaming as ST
+    if files is None:
+        files = glob.glob(os.path.join(rec_dir, "*.pkl"))
+    sizes = [os.path.getsize(f) for f in files if os.path.isfile(f)]
+    d = ST.preflight(route, sizes, stage=stage)
+    ST.record_route(out, d)
+    print("[nlrha] aggregation route %s -> %s: %s (estimate %.2f GB over %d record file(s), %.2f GB on disk)"
+          % (route, d["decision"].upper(), d["reason"], d["estimate_gb"], d["n_files"], d["files_gb"]), flush=True)
+    if d["decision"] == "offload":
+        print("[nlrha] AGG_ROUTE_OFFLOAD: every record is saved in %s; the aggregation is handed over (exit %d)" % (rec_dir, ST.AGG_ROUTE_RC), flush=True)
+        raise SystemExit(ST.AGG_ROUTE_RC)
+    return d
+
+
 def _record_key(args, rec):
     """NL-R2-26: what a saved record result depends on; a saved file with another key is not reused by --resume."""
     import hashlib
@@ -648,10 +715,29 @@ def _record_key(args, rec):
     pkg_hash = md5(*(os.path.join(root, f) for f in ("model_opensees.py", "cfg.py")))
     w = rec.get("window") or {}
     from . import code_fingerprint as CF                           # offload item 7: never merge records of another code / openseespy build
+    extra = {}
+    blc = _brace_lc_hash(root)                                     # RF-7: the HR brace Lc export enters the model -> the key
+    if blc:
+        extra["brace_lc"] = blc
     return dict(record=rec["id"], sf=round(float(rec["sf"]), 6), x_comp=rec.get("x_comp"), dt=args.dt, integrator=args.integrator, xi=args.xi,
                 free_vib=args.free_vib, window=(round(float(w.get("t_start", 0.0)), 4), round(float(w.get("t_end_rel", 0.0)), 4)) if w else None,
                 plasticity=getattr(args, "plasticity", None), member_nseg=getattr(args, "member_nseg", None), params=prm_hash, package=pkg_hash,
-                code=CF.fingerprint(), opensees=CF.opensees_version())
+                code=CF.fingerprint(), opensees=CF.opensees_version(), **extra)
+
+
+def _brace_lc_hash(root):
+    """RF-7: md5 of design/calc_package.json["brace_effective_length"] (canonical JSON), or None when the package has no
+    export -- records saved before the export existed keep their key (the model then used the fallback length)."""
+    import hashlib
+    p = os.path.join(str(root), "design", "calc_package.json")
+    try:
+        with open(p, encoding="utf-8") as f:
+            blk = (json.load(f) or {}).get("brace_effective_length")
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not blk:
+        return None
+    return hashlib.md5(json.dumps(blk, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def _viewer(out, pkg, prm, ch16, gm, results, acc, modal, xi, pp):
@@ -799,6 +885,12 @@ def main(argv=None):
             p.add_argument("--step-budget", type=float, default=40.0, help="analyze-call budget per record, as a multiple of its nominal step count (0 = none)")
             p.add_argument("--resume", action="store_true", help="NL-R2-26: reuse the per-record results already saved in <out>/records/r<i>.pkl (each record "
                            "is saved as soon as it finishes) when their inputs match, and run only the missing records -- after a restart of the machine")
+            p.add_argument("--resume-only", action="store_true", help="RF-4 (c): aggregation only -- assemble the suite from the saved records "
+                           "(implies --resume, sets NLRHA_RESUME_ONLY=1): a missing or stale record stops the run, nothing is computed")
+            p.add_argument("--agg-route", choices=["auto", "local", "offload"], default=None,
+                           help="RF-4 (b): where the aggregation runs once every record is saved -- auto (default; SNL_AGG_ROUTE): here when the free "
+                                "memory >= SNL_AGG_FLOOR_GB (2.8) + the estimate, else exit 75 for `snl run` to aggregate on an offload VM; local: "
+                                "here, no check; offload: always exit 75 after the records")
     lib = sub.add_parser("library", help="index a folder of PEER .AT2 / CSV record pairs (writes index.json; reads PEER _SearchResults.csv metadata when present)")
     lib.add_argument("folder")
     cr = sub.add_parser("criteria", help="draft the 16.1.4 design criteria document (docx + html) from the package and whatever analyses exist")
