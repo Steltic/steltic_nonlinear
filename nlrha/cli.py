@@ -494,6 +494,11 @@ def _run_suite(jobs, labels, early_nc, allowed, parallel, tag="", rec_dir=None, 
         return None
     early = check()
     pending = [k for k in range(len(jobs)) if k not in done]
+    if pending and resume and os.environ.get("NLRHA_RESUME_ONLY", "").strip().lower() in ("1", "true", "yes", "on"):
+        # offload item 7 (tier-2 aggregation): assemble the suite from saved records only -- a missing or stale record
+        # stops the run instead of being computed here without anyone asking for it
+        raise SystemExit("[nlrha]%s NLRHA_RESUME_ONLY: %d of %d record(s) missing or saved with other inputs/code (suite indices %s); "
+                         "nothing was computed" % (tag, len(pending), len(jobs), ",".join(str(idx[k]) for k in pending)))
     if pending and not early:
         if parallel > 1:
             import multiprocessing as mp
@@ -635,9 +640,11 @@ def _record_key(args, rec):
     root = args.package if os.path.isdir(str(args.package)) else os.path.dirname(str(args.package))
     pkg_hash = md5(*(os.path.join(root, f) for f in ("model_opensees.py", "cfg.py")))
     w = rec.get("window") or {}
+    from . import code_fingerprint as CF                           # offload item 7: never merge records of another code / openseespy build
     return dict(record=rec["id"], sf=round(float(rec["sf"]), 6), x_comp=rec.get("x_comp"), dt=args.dt, integrator=args.integrator, xi=args.xi,
                 free_vib=args.free_vib, window=(round(float(w.get("t_start", 0.0)), 4), round(float(w.get("t_end_rel", 0.0)), 4)) if w else None,
-                plasticity=getattr(args, "plasticity", None), member_nseg=getattr(args, "member_nseg", None), params=prm_hash, package=pkg_hash)
+                plasticity=getattr(args, "plasticity", None), member_nseg=getattr(args, "member_nseg", None), params=prm_hash, package=pkg_hash,
+                code=CF.fingerprint(), opensees=CF.opensees_version())
 
 
 def _viewer(out, pkg, prm, ch16, gm, results, acc, modal, xi, pp):
