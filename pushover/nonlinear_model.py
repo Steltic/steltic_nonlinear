@@ -39,6 +39,7 @@ The push re-issues analysis objects only when they change (StaticAnalysis, NL-11
 from __future__ import annotations
 import math, time
 import openseespy.opensees as ops
+from . import material_map as MM
 from . import hinge_models as HM
 from . import sections_db as SDB
 from . import rbs_remesh as RBS
@@ -616,7 +617,7 @@ def build_brace(pkg, e, sec, prm, mat, hinges, stats, ctx):
     if ebf_brace_force_controlled(pkg, ctx, prm, e):             # NL-R2-22: EBF brace = force-controlled, elastic
         return _build_ebf_brace(pkg, e, sec, prm, mat, stats, ctx, p1, p2, L)
     Lc, lc_src = brace_Lc(pkg, ctx, prm, e, L)                   # NL-R2-19: the design's buckling length
-    spec = HM.brace_spec(sec, L, prm, Lc_in=Lc)
+    spec = HM.brace_spec(sec, L, prm, Lc_in=Lc, tag=e["tag"])                # B5: per-member material
     _note(stats, "buckling braces: buckling length from %s" % lc_src.split(" x ")[0] if " x " in lc_src else "buckling braces: " + lc_src)
     if HM.brace_element_form(prm) == "physical_theory":
         if str(sec).upper().startswith("HSS") and HM._hss_outside_and_tdes(sec)[0]:
@@ -945,7 +946,7 @@ def build_link_imk(pkg, e, sec, prm, mat, hinges, stats, ctx, beam_side=None):
     registered as kind 'beam' with section '<sec> link'."""
     m = pkg.model
     tag = e["tag"]; p1, p2 = m.nodes[e["n1"]], m.nodes[e["n2"]]; _, L = _dir_vec(p1, p2)
-    shear, flex, info = HM.link_specs(sec, L, prm)
+    shear, flex, info = HM.link_specs(sec, L, prm, tag=e["tag"])
     sn = HN_BASE + tag * 10 + LINK_END
     ops.node(sn, *p1)
     mat += 1; HM.make_link_shear_material(mat, shear, prm)
@@ -992,7 +993,7 @@ def link_shear_spring(e, p1, p2, sec, prm, mat, hinges, stats, tiny=None):
     the fibre chain from s to n2 (flexural yielding is distributed in the fibres)."""
     tag = e["tag"]
     L = math.dist(p1, p2)
-    shear, flex, info = HM.link_specs(sec, L, prm)
+    shear, flex, info = HM.link_specs(sec, L, prm, tag=e["tag"])
     sn = HN_BASE + tag * 10 + LINK_END
     ops.node(sn, *p1)
     if tiny:
@@ -1090,6 +1091,9 @@ def fibre_strength_loss_sources(stats, n_buckling=None):
 
 def finish_stats(stats, ctx, prm, plasticity):
     """Census + degradation disclosure common to both builders (NL-02 / NL-03 / NL-10)."""
+    for w in MM.disclosure_lines(prm):   # B5: per-section material census
+        _note(stats, w)
+    stats["materials"] = MM.census(prm)
     links = ctx.get("links") or {}
     stats["link_census"] = HM.link_census_summary(links)
     for n in ctx.get("link_notes") or []:                       # NL-R2-13: brace-point beam segments kept as beams
@@ -1158,6 +1162,7 @@ def build_nonlinear(pkg, prm, PG, verbose=True, member_nseg=None, plasticity=Non
     if why:
         raise HM.UnsupportedSystem("NOT EVALUATED -- " + why)
     prm.setdefault("_system", getattr(pkg.basis, "system", None) or "")   # web case of AISC 341-22 Table D1.1b (params_schema)
+    MM.attach(prm, pkg)                                          # B5: grades the HR package records (cfg['materials'])
     num = prm.get("numerics") or {}
     if plasticity is None:
         # CLI/env overrides hinge_params numerics (product ladder may force imk).
@@ -1267,10 +1272,10 @@ def build_nonlinear(pkg, prm, PG, verbose=True, member_nseg=None, plasticity=Non
         hinge_i = relz not in (1, 3); hinge_j = relz not in (2, 3)
         prm_m = prm
         if kind == "col":
-            spec = HM.column_hinge(sec, L, PG.get(e["tag"], 0.0), prm)
+            spec = HM.column_hinge(sec, L, PG.get(e["tag"], 0.0), prm, tag=e["tag"])      # B5: per-member material
         else:                                               # per-beam RBS cut and Lb from the package (NL-07)
             prm_m, binfo = beam_params_for(pkg, prm, sec, fr=any(fr_column_ends(pkg, e)))
-            spec = HM.beam_hinge(sec, L, prm_m)
+            spec = HM.beam_hinge(sec, L, prm_m, tag=e["tag"])
             for note in binfo.get("notes", ()):
                 if note not in stats.setdefault("beam_detail_notes", []):
                     stats["beam_detail_notes"].append(note)
@@ -1289,7 +1294,7 @@ def build_nonlinear(pkg, prm, PG, verbose=True, member_nseg=None, plasticity=Non
         # (-releasey); a minor-axis release at an end means no minor spring there.
         spec_mn, mn_i, mn_j, mslot = None, False, False, None
         if kind == "col" and not spec.force_controlled:
-            spec_mn = HM.column_hinge_minor(sec, L, PG.get(e["tag"], 0.0), prm, major=spec)
+            spec_mn = HM.column_hinge_minor(sec, L, PG.get(e["tag"], 0.0), prm, major=spec, tag=e["tag"])
             if spec_mn is not None:
                 mslot = "Iy" if slot == "Iz" else "Iz"
                 mflag = "-releasey" if mslot == "Iy" else "-releasez"

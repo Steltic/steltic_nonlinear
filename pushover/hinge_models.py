@@ -24,6 +24,7 @@ import json, math, os
 from dataclasses import dataclass, asdict
 from . import sections_db as SDB
 from . import params_schema as PS
+from . import material_map as MM
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 E_KSI = 29000.0
@@ -141,10 +142,12 @@ def _ductility_class(p: dict, Fye: float, prm: dict, Ca: float = 0.0) -> tuple:
     return cls, el["flange"][1] if cls == "highly" else el["flange"][2], el["web"][1] if cls == "highly" else el["web"][2]
 
 
-def beam_hinge(section: str, L_in: float, prm: dict) -> HingeSpec:
-    p = SDB.props(section); bp = prm["beam_flexure"]; mt = prm["material"]
-    Fye = mt["Fy_ksi"] * mt["Ry_expected"]
-    flags = []
+def beam_hinge(section: str, L_in: float, prm: dict, tag=None) -> HingeSpec:
+    """tag (B5): element tag for the per-section material map (pushover.material_map); None = by section label."""
+    p = SDB.props(section); bp = prm["beam_flexure"]
+    Fy_m, Ry_m, msrc = MM.w_material(prm, section, tag)           # B5: mapped grade, else hinge_params material
+    Fye = Fy_m * Ry_m
+    flags = [] if msrc == "hinge_params material" else ["material: Fye = %.1f x %.2f = %.1f ksi (%s)" % (Fy_m, Ry_m, Fye, msrc)]
     duct, lam_f, lam_w = _ductility_class(p, Fye, prm)
     compact = duct == "highly"
     if p.get("h_tw_approx"):
@@ -264,7 +267,7 @@ def _hss_row_from_library(cp: dict, tmpl_group: dict):
     return g, "column_flexure.other_lines.rect_HSS_builtup_box (verified library row)"
 
 
-def _hss_column_hinge(section: str, p: dict, L_in: float, PG_kip: float, prm: dict) -> HingeSpec:
+def _hss_column_hinge(section: str, p: dict, L_in: float, PG_kip: float, prm: dict, tag=None) -> HingeSpec:
     """NL-R2-28: HSS column flexural hinge.
 
     Rectangular HSS: AISC 342-22 Table C3.6 line 4 ("Rectangular HSS and built-up box shapes", columns in
@@ -292,8 +295,14 @@ def _hss_column_hinge(section: str, p: dict, L_in: float, PG_kip: float, prm: di
         Fy, Ry = float(prm["brace_axial"]["Fy_ksi"]), float(prm["brace_axial"].get("Ry_expected", 1.0)); src = "brace_axial (HSS)"
     else:
         Fy, Ry = float(mt["Fy_ksi"]), float(mt["Ry_expected"]); src = "material (W-shape values)"
-    hm = SDB.hss_material(section)
-    if hm and hm.get("built_up"):                        # NL-R2-37: built-up box -- A572 Gr. 50 plates (Ry 1.1)
+    hm = SDB.hss_material(section, prm=prm, tag=tag)     # B5: the per-section material map first (material_map)
+    if hm and hm.get("mapped"):
+        Fy, Ry, src = hm["Fy"], hm["Ry"], hm["spec"]
+        if hm.get("built_up"):
+            flags[0] = "built-up box column: AISC 342-22 Table C3.6 line 4 (rectangular HSS and built-up box shapes)%s" % (
+                " -- column_flexure_hss not in the parameter file: repository TEMPLATE values" if tmpl else
+                (" -- from the parameter file's %s" % lib) if lib else "")
+    elif hm and hm.get("built_up"):                      # NL-R2-37: built-up box not in the map -- A572 Gr. 50 plates (Ry 1.1)
         Fy, Ry, src = hm["Fy"], hm["Ry"], hm["spec"]
         flags[0] = "built-up box column: AISC 342-22 Table C3.6 line 4 (rectangular HSS and built-up box shapes)%s" % (
             " -- column_flexure_hss not in the parameter file: repository TEMPLATE values" if tmpl else
@@ -353,14 +362,16 @@ def _hss_column_hinge(section: str, p: dict, L_in: float, PG_kip: float, prm: di
                      flags=tuple(flags), Lambda=lam_c, c_det=cdet)
 
 
-def column_hinge(section: str, L_in: float, PG_kip: float, prm: dict) -> HingeSpec:
-    p = SDB.props(section); cp = prm["column_flexure"]; mt = prm["material"]
+def column_hinge(section: str, L_in: float, PG_kip: float, prm: dict, tag=None) -> HingeSpec:
+    """tag (B5): element tag for the per-section material map (pushover.material_map); None = by section label."""
+    p = SDB.props(section); cp = prm["column_flexure"]
     if p.get("hss"):                                     # NL-R2-28: HSS / pipe -- no W-shape fields (d, tf, tw, bf)
-        return _hss_column_hinge(section, p, L_in, PG_kip, prm)
-    Fye = mt["Fy_ksi"] * mt["Ry_expected"]
+        return _hss_column_hinge(section, p, L_in, PG_kip, prm, tag=tag)
+    Fy_m, Ry_m, msrc = MM.w_material(prm, section, tag)           # B5: mapped grade, else hinge_params material
+    Fye = Fy_m * Ry_m
     Pye = p["A"] * Fye
     r = max(0.0, PG_kip) / Pye
-    flags = []
+    flags = [] if msrc == "hinge_params material" else ["material: Fye = %.1f x %.2f = %.1f ksi (%s)" % (Fy_m, Ry_m, Fye, msrc)]
     env = dict(PG=max(0.0, PG_kip), Pye=Pye, L=L_in, ry=p["ry"], h=p["d"] - 2 * p["tf"], tw=p["tw"],
                bf=p["bf"], tf=p["tf"], d=p["d"], math=math)
     if r >= cp["force_controlled_above_P_over_Pye"]:
@@ -405,7 +416,7 @@ def minor_axis_hinge_on(prm: dict) -> bool:
     return bool(v)
 
 
-def column_hinge_minor(section: str, L_in: float, PG_kip: float, prm: dict, major: HingeSpec = None):
+def column_hinge_minor(section: str, L_in: float, PG_kip: float, prm: dict, major: HingeSpec = None, tag=None):
     """NL-R2-32: the minor-axis (y-axis) flexural hinge of a column, or None (switched off, or the column's flexure
     is force-controlled / has no Table C3.6 row -- then neither axis gets a hinge).
 
@@ -418,7 +429,7 @@ def column_hinge_minor(section: str, L_in: float, PG_kip: float, prm: dict, majo
     and theta_y by Eq. C3-15 with Iy. `column_flexure.Mpce_axial_reduction_minor` overrides the W-shape reduction."""
     if not minor_axis_hinge_on(prm):
         return None
-    maj = major if major is not None else column_hinge(section, L_in, PG_kip, prm)
+    maj = major if major is not None else column_hinge(section, L_in, PG_kip, prm, tag=tag)
     if maj.force_controlled:
         return None
     p = SDB.props(section); cp = prm["column_flexure"]
@@ -525,14 +536,17 @@ def _hss_outside_and_tdes(section: str):
     return max(g["B"], g["H"]), g["t_des"]
 
 
-def brace_spec(section: str, L_in: float, prm: dict, Lc_in: float = None) -> BraceSpec:
+def brace_spec(section: str, L_in: float, prm: dict, Lc_in: float = None, tag=None) -> BraceSpec:
     """Lc_in (NL-R2-19): the buckling length the HR design used (brace_length / brace_length_factor, X crossing);
     default K_effective x L_in. L_in (work-point length) still sets the axial stiffness."""
     p = SDB.props(section); bp = prm["brace_axial"]
     Fye = bp["Fy_ksi"] * bp["Ry_expected"]
-    hm = SDB.hss_material(section)
-    if hm and hm["kind"] != "rect":                      # review D3: round HSS A500 Gr. C 46 / pipe A53 Gr. B 35 ksi
+    hm = SDB.hss_material(section, prm=prm, tag=tag)     # B5: the per-section material map first (material_map)
+    if hm and (hm.get("mapped") or hm["kind"] != "rect"):   # review D3: round HSS A500 Gr. C 46 / pipe A53 Gr. B 35 ksi
         Fye = hm["Fye"]
+    elif not hm:                                         # B5: W / other braces take their mapped grade (e.g. A992 Ry 1.1)
+        Fy_b, Ry_b, _src = MM.resolve(prm, section, tag, float(bp["Fy_ksi"]), float(bp["Ry_expected"]), "brace_axial")
+        Fye = Fy_b * Ry_b
     A, r = p["A"], min(p["rx"], p["ry"])
     KLr = (Lc_in if Lc_in else bp["K_effective"] * L_in) / r
     Fe = math.pi ** 2 * E_KSI / KLr ** 2
@@ -672,7 +686,7 @@ def panel_zone_props(col_section: str, beam_sections: list, prm: dict) -> dict:
     tp = float(cp["tw"]) + doubler
     dbs = [float(SDB.props(s)["d"]) for s in beam_sections if s]
     db = sum(dbs) / len(dbs) if dbs else dc
-    Fy = float((prm.get("material") or {}).get("Fy_ksi", 50.0))
+    Fy = float(MM.resolve(prm, col_section, None, float((prm.get("material") or {}).get("Fy_ksi", 50.0)), 1.0)[0])   # B5
     K_override = pz.get("K_theta")
     if K_override is not None:
         K_theta = float(K_override)
@@ -1025,7 +1039,7 @@ def _interp_factors(rho: float, g: dict):
     return 1.0 - f_flex, f_flex
 
 
-def link_specs(section: str, e_in: float, prm: dict):
+def link_specs(section: str, e_in: float, prm: dict, tag=None):
     """(LinkShearSpec, HingeSpec for the two flexural end springs, info dict) for an EBF link of length e.
 
     Expected strengths (C2.3a): Fye = Ry*Fy (hinge_params material); V_CE = 0.6 Fye Alw (Alw = (d-2tf) tw), M_CE = Zx Fye.
@@ -1040,8 +1054,8 @@ def link_specs(section: str, e_in: float, prm: dict):
     so the spring stays numerically regular."""
     g, tmpl = param_group(prm, "ebf_link")
     PS.mark_used(prm, "ebf_link", from_template=tmpl); PS.mark_used(prm, "material")
-    mt = prm.get("material") or {}
-    Fye = float(mt.get("Fy_ksi", 50.0)) * float(mt.get("Ry_expected", 1.1))
+    Fy_l, Ry_l, _src = MM.w_material(prm, section, tag)           # B5: mapped grade, else hinge_params material
+    Fye = Fy_l * Ry_l
     lp = SDB.link_shear_props(section, Fye)
     p = SDB.props(section)
     Vp, Mp = lp["Vp"], lp["Mp"]

@@ -199,8 +199,10 @@ class FiberSectionBuilder:
         return tag
 
     # ---- W-shape ---------------------------------------------------------------------------
-    def w_shape(self, secTag, label, axis="y", nf_flange=(8, 2), nf_web=(12, 1), residual=None):
-        """Fibre W-section. axis="y": depth along local y (Steltic column); "z": depth along local z (beam)."""
+    def w_shape(self, secTag, label, axis="y", nf_flange=(8, 2), nf_web=(12, 1), residual=None, Fy=None, material=None):
+        """Fibre W-section. axis="y": depth along local y (Steltic column); "z": depth along local z (beam).
+        Fy (B5): a yield stress other than the builder's (per-section material map); material: explicit fibre material
+        spec (_mat_spec; NLRHA physical-theory W brace) -- residual stresses are then not applied."""
         r = shape(label)
         d, tw, bf, tf = (_f(r["d"]), _f(r["tw"]), _f(r["bf"]), _f(r["tf"]))
         if None in (d, tw, bf, tf):
@@ -228,7 +230,7 @@ class FiberSectionBuilder:
         nfib = 0
         for i in range(nb):
             zc = -bf / 2 + (i + 0.5) * dz
-            m = self._mat(sig_fl(abs(zc) / (bf / 2)))
+            m = self._mat_spec(material) if material else self._mat(sig_fl(abs(zc) / (bf / 2)), Fy)
             for j in range(nt):
                 for sgn in (+1, -1):
                     yc = sgn * (d / 2 - (j + 0.5) * tf / nt)
@@ -241,7 +243,7 @@ class FiberSectionBuilder:
         dy = hw / nwy; dzw = tw / nwz
         for j in range(nwy):
             yc = -hw / 2 + (j + 0.5) * dy
-            m = self._mat(sig_web(abs(yc) / (hw / 2)) if callable(sig_web) else sig_web)
+            m = self._mat_spec(material) if material else self._mat(sig_web(abs(yc) / (hw / 2)) if callable(sig_web) else sig_web, Fy)
             for q in range(nwz):
                 zc = -tw / 2 + (q + 0.5) * dzw
                 if axis == "y":
@@ -397,7 +399,9 @@ class FiberSectionBuilder:
                              A, Ix, Iy, d, bf, t, n_ply, axis, scale)))
         return dict(A=A, H=d, B=bf, t=t, nfib=nfib, Ix=Ix, Iy=Iy, J=J)
 
-    def build(self, secTag, label, kind, axis=None):
+    def build(self, secTag, label, kind, axis=None, Fy=None):
+        """Fy (B5): the member's nominal yield stress from the per-section material map (pushover.material_map); None =
+        the defaults below (W: the builder's Fy; HSS / pipe / box: their shape-type material)."""
         lab = str(label).upper()
         # review D3: HSS / pipe take the NOMINAL Fy of their own material (A500 Gr. C 50 rectangular / 46 round, A53 Gr. B
         # 35 pipe -- pushover.sections_db.HSS_MATERIALS), never the frame's W-shape Fy
@@ -405,15 +409,15 @@ class FiberSectionBuilder:
         hm = hss_material(lab)
         if lab.startswith("BOX") and hm and hm.get("built_up"):
             # NL-R2-37: welded built-up box -- four plates at their full thickness, no cold-forming residual pattern
-            return self.hss_rect(secTag, lab, t_design_factor=1.0, residual="none", Fy=hm["Fy"])
+            return self.hss_rect(secTag, lab, t_design_factor=1.0, residual="none", Fy=(Fy if Fy is not None else hm["Fy"]))
         if lab.startswith("HSS") and hss_dims(lab):
             return self.hss_rect(secTag, lab, residual=("none" if self.residual == "none" else "cf_hss_membrane"),
-                                 Fy=(hm["Fy"] if hm else None))
+                                 Fy=(Fy if Fy is not None else (hm["Fy"] if hm else None)))
         if lab.startswith(("HSS", "PIPE")) and round_hss_dims(lab):
-            return self.hss_round(secTag, lab, Fy=(hm["Fy"] if hm else None))
+            return self.hss_round(secTag, lab, Fy=(Fy if Fy is not None else (hm["Fy"] if hm else None)))
         from pushover import builtup_box as BB
         if (lab.startswith(("W", "HP", "M", "S")) and not lab.startswith("MC")) or BB.i_section(lab):   # NL-R2-38
-            return self.w_shape(secTag, lab, axis=(axis or ("y" if kind == "col" else "z")))
+            return self.w_shape(secTag, lab, axis=(axis or ("y" if kind == "col" else "z")), Fy=Fy)
         props = cfs_section_props(label)
         if props:
             return self.cfs_equiv_rect(secTag, lab, props, residual="none", axis=(axis or ("y" if kind == "col" else "z")))

@@ -81,7 +81,7 @@ def _sweep_one(args):
     g = GMNIAModel(nm, cfg, nsub=tuple(opts["nsub"]), residual=opts["residual"], Fy=opts.get("Fy"),
                    hardening=opts["hardening"], fast=opts["fast"], nip=opts["nip"],
                    out_of_plumb=(imp["dir"], imp["psi"]), bow=opts["bow"], bow_sign=imp["bow_sign"], brace_bow=opts["bow"],
-                   rigid_end_offset=opts.get("rigid_end_offset", False))
+                   rigid_end_offset=opts.get("rigid_end_offset", False), material_map=opts.get("material_map"))
     buf = io.StringIO()
     with contextlib.redirect_stderr(buf):
         res = solver.sweep(g, combo, pres, dlam=opts["dlam"], max_steps=opts["max_steps"], verbose=True, time_limit=opts["time_limit"])
@@ -114,6 +114,19 @@ def _sweep_one(args):
                                 mem={str(m): [round(r, 2), round(fr, 2)] for m, (r, fr) in f["mem"].items()},
                                 buckled=[int(t) for t in f["buckled"]]) for f in res.get("frames", [])]
     return dict(label=combo_label, imp=imp["tag"], res=res_small, cls=cls, state=state, section_log=g.builder.log)
+
+
+def _material_map_arg(args):
+    """B5: material_map of the --params file (None when absent). Only Fy is used by the DDM (nominal strength)."""
+    p = getattr(args, "params", None)
+    if not p:
+        return None
+    with open(p, encoding="utf-8") as f:
+        mm = (json.load(f) or {}).get("material_map")
+    if mm:
+        print(">> material map from %s: %d by_section, %d by_tag entr(ies) (nominal Fy; Ry not applied)"
+              % (p, len(mm.get("by_section") or {}), len(mm.get("by_tag") or {})))
+    return mm
 
 
 def run(args):
@@ -181,9 +194,10 @@ def run(args):
     if not gate["ok"] and not args.force:
         print("!! transfer gate FAILED --", gate["hint"]); sys.exit(2)
 
+    material_map = _material_map_arg(args)                        # B5: per-section nominal Fy (--params material_map)
     opts = dict(nsub=list(args.nsub), residual=args.residual, Fy=args.fy, hardening=args.hardening, fast=args.fast, nip=args.nip,
                 bow=args.bow, psi=args.psi, dlam=args.dlam, max_steps=args.max_steps, time_limit=args.time_limit,
-                rigid_end_offset=rigid_off, wind_G=wind_G)
+                rigid_end_offset=rigid_off, wind_G=wind_G, material_map=material_map)
     # task list: (combo, imperfection case)
     tasks = []
     for c in kept:
@@ -291,7 +305,7 @@ def run(args):
     # model export (nominal, +X lean)
     try:
         g = GMNIAModel(nm, cfg, nsub=tuple(args.nsub), residual=args.residual, out_of_plumb=("X", args.psi), bow=args.bow, brace_bow=args.bow, fast=args.fast,
-                       rigid_end_offset=rigid_off)
+                       rigid_end_offset=rigid_off, material_map=material_map)
         g.export_py(os.path.join(out_dir, "model_gmnia.py"), header="%s (out-of-plumb +X H/%d, L/%d bows, %s residual)" % (nm.name, round(1 / args.psi), round(1 / args.bow), args.residual))
     except Exception as ex:
         print("   model export skipped:", ex)
@@ -446,6 +460,8 @@ def main(argv=None):
                    help="HR DDM: rigid beam end offset fraction of L (default 0.05 for HR; off for CFS portal)")
     r.add_argument("--no-rigid-end-offset", action="store_true", help="disable rigid end offsets (Liu continuity stubs)")
     r.add_argument("--no-block", action="store_true", help="do not write ddm_analysis into calc_package.json")
+    r.add_argument("--params", default=None, help="job hinge-parameter file: only its material_map is read (per-section "
+                                                  "nominal Fy, B5); the grades the HR package records apply without it")
     v = sub.add_parser("viewer", help="rebuild ddm_viewer_3d.html from ddm_results.json")
     v.add_argument("job_dir"); v.add_argument("--out", default=None); v.add_argument("--steltic-engine", default=None)
     p = sub.add_parser("report", help="rebuild ddm_report.html, the ddm_analysis block and the viewer from ddm_results.json with the current phi_s policy (no re-analysis)")

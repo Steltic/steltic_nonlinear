@@ -68,8 +68,14 @@ K_ROT = 1.0e10       # kip-in/rad
 class GMNIAModel:
     def __init__(self, nm, cfg, nsub=(4, 4, 6), residual="lehigh", Fy=None, hardening=0.002,
                  elastic=False, fast=False, out_of_plumb=(None, 0.0), bow=1 / 1000.0, bow_sign=+1,
-                 brace_bow=1 / 1000.0, nip=5, brace_pins=True, rigid_end_offset=False):
+                 brace_bow=1 / 1000.0, nip=5, brace_pins=True, rigid_end_offset=False, material_map=None):
         self.nm, self.cfg = nm, cfg
+        # B5 (scope fix 2026-12): per-section NOMINAL Fy (Ry not applied -- the DDM checks nominal strength) from the
+        # parameter file's material_map (by tag / label) and the grades the HR package records (cfg['materials']);
+        # an explicit Fy (--fy) replaces the package's W-shape class record, never a by-label / by-tag entry.
+        self.material_map = dict(material_map or {})
+        self._fy_explicit = Fy is not None
+        self._mm = None
         self.nsub_col, self.nsub_beam, self.nsub_brace = nsub
         self.residual = residual
         self.Fy = Fy if Fy is not None else float(cfg.get("Fy", 50.0))
@@ -176,6 +182,7 @@ class GMNIAModel:
         ops.uniaxialMaterial("Elastic", 2, K_ROT)
         self.builder = FiberSectionBuilder(ops, Fy=self.Fy, hardening=self.hardening,
                                            residual=self.residual, elastic=self.elastic, mat_tag0=1000)
+        self._material_prm()
         self.nonbuckling, self.special_log, self._spring_mat = set(), [], SPRING_MAT0
         self.braced, self._nbrace, self._brace_slaves = {}, 0, {}
         self._lb_group_used = {}
@@ -213,6 +220,10 @@ class GMNIAModel:
         if self.col_braced or self._col_brace_skips:
             self.special_log.extend(self._col_brace_notes())         # NL-R2-33
         self._tie_x_crossings()                                    # NL-R2-28 (DDM)
+        if self._mm is not None and not self.elastic:              # B5: per-section material census
+            from pushover import material_map as MM
+            for w in MM.disclosure_lines(self._mm):
+                self.special_log.append("DDM nominal Fy (Ry not applied): " + w)
         for note in self.special_log:
             self.builder.log.append((0, "special", "note", 0, note))
         for master, slaves in nm.diaphragms.items():
@@ -245,12 +256,36 @@ class GMNIAModel:
                 return True
         return False
 
+    def _material_prm(self):
+        """B5: the material-map context (pushover.material_map) of this model, nominal Fy (Ry = 1)."""
+        from pushover import material_map as MM
+        prm = {"material": {"Fy_ksi": self.Fy, "Ry_expected": 1.0}, "material_map": self.material_map}
+        try:
+            MM.attach(prm, cfg=self.cfg if isinstance(self.cfg, dict) else None)
+        except Exception as ex:                                   # noqa: BLE001 -- never silent
+            prm["_material_pkg"] = dict(by_section={}, by_class={}, conflicts=[], notes=["package materials not read (%s)" % ex], n_rows=0)
+        if self._fy_explicit:
+            (prm["_material_pkg"].get("by_class") or {}).pop("W", None)
+        self._mm = prm
+        return prm
+
+    def _member_fy(self, m):
+        """Nominal Fy of member m from the material map, or None (the builder's defaults)."""
+        if self._mm is None:
+            return None
+        from pushover import material_map as MM
+        try:
+            return MM.nominal_fy(self._mm, m.section, getattr(m, "tag", None))
+        except Exception:                                         # noqa: BLE001
+            return None
+
     def _section(self, m):
         axis = "y" if m.kind == "col" else "z"
-        key = (m.section.upper(), m.kind, axis)
+        fy_m = self._member_fy(m)                                  # B5: per-section nominal Fy
+        key = (m.section.upper(), m.kind, axis) if fy_m is None else (m.section.upper(), m.kind, axis, round(fy_m, 4))
         if key not in self.secs:
             tag = len(self.secs) + 1
-            props = self.builder.build(tag, m.section, m.kind, axis=axis)
+            props = self.builder.build(tag, m.section, m.kind, axis=axis, Fy=fy_m)
             ops.beamIntegration("Lobatto", tag, tag, self.nip)
             self.secs[key] = tag
             self.sec_props[tag] = dict(label=m.section, kind=m.kind, **props)
@@ -869,7 +904,8 @@ class GMNIAModel:
     def _add_link_spring(self, m, end1, p1):
         """NL-03: zeroLength shear spring end1 -> new node; returns the new node (start of the fibre chain)."""
         from pushover import sections_db as SDB
-        lp = SDB.link_shear_props(m.section, self.Fy)
+        fy_l = self._member_fy(m)                                  # B5
+        lp = SDB.link_shear_props(m.section, self.Fy if fy_l is None else fy_l)
         e = math.dist(self._coord(m.n1), self._coord(m.n2))
         Ks = 11200.0 * lp["As"] / e
         Vn = lp["Vp"]                                             # 0.6 Fy Alw with the nominal Fy (AISC 341-22 F3.5b.2)

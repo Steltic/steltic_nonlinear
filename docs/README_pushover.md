@@ -102,6 +102,16 @@ in the job copy. The schema (`"schema": "ASCE41-23/AISC342-22"`, see the file's 
   `n_expr` in `lam_ratio` (λ/λ<sub>hd</sub>) and `slend` ((L<sub>c</sub>/r)/√(E/F<sub>ye</sub>)), `f`, `IO`, `LS`, `CP`
   (printed), `tension_only` (note [d]). The old stocky/slender ASCE 41-17 form is still read but always reported
   UNVERIFIED. Buckling-restrained braces: `brb_axial` (Table C3.3; acceptance as TOTAL axial deformation Δy + plastic).
+- **Per-section material (`material_map`, scope fix B5).** F<sub>y</sub> and R<sub>y</sub> are resolved per member, in
+  this order: `material_map.by_tag` (element tag), `material_map.by_section` (label), the grade the HR package records
+  for that label in `cfg.py` `materials`, the package's class rows (wide-flange shapes, rectangular / round HSS, pipe,
+  built-up box), and last the previous defaults (`material`; the HSS groups / A500 / A53; built-up box A572 Gr. 50, which
+  is then flagged). F<sub>y</sub> comes from the package text or the entry (ASTM minimums are not tabulated here);
+  R<sub>y</sub> from the entry, else AISC 341-22 Table A3.2 by grade and product (shape / HSS / plate). A label the
+  package records with two grades is not mapped and is reported (give `by_tag`). An entry without a `source` raises
+  the UNVERIFIED banner; `package_defaults: false` ignores the package records. The NSP, the NLRHA (hinges, fibres,
+  force-controlled capacities) and the DDM (nominal F<sub>y</sub> only, `steltic_ddm run --params`) use the same map;
+  the census is in the model warnings.
 - **Groups supplied manually (not collected).** `brb_axial` (BRBs, Table C3.3), `ebf_link` (EBF links, Tables C2.4 / C2.2),
   `cyclic_deterioration` (literature IMK Λ for the NLRHA) and `brace_axial.physical_theory` (NLRHA brace fatigue). A file
   without them uses the template block and the run is reported UNVERIFIED naming the group.

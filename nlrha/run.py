@@ -116,6 +116,9 @@ def _column_info(pkg, hinges, stats, PG=None, prm=None):
     how it is CLASSIFIED (AISC 342-22 C3.4 / ASCE 41-23 7.5): flexure is deformation-controlled for
     P_G/P_ye <= 0.6 and force-controlled above (such columns get no hinge, pushover.hinge_models.column_hinge)."""
     from pushover import hinge_models as HM
+    if prm is not None:
+        from pushover import material_map as MM
+        MM.attach(prm, pkg)                                         # B5: the per-section material of the model
     try:
         tags = set(ops.getEleTags())
     except Exception:                                               # noqa: BLE001
@@ -140,7 +143,7 @@ def _column_info(pkg, hinges, stats, PG=None, prm=None):
         if sec and prm is not None:
             try:
                 L = math.dist(pkg.model.nodes[e["n1"]], pkg.model.nodes[e["n2"]])
-                fc_col = bool(HM.column_hinge(sec, L, (PG or {}).get(c, 0.0), prm).force_controlled)
+                fc_col = bool(HM.column_hinge(sec, L, (PG or {}).get(c, 0.0), prm, tag=c).force_controlled)   # B5: member material
             except Exception:                                       # noqa: BLE001
                 fc_col = False
         cls = "force" if fc_col else "deformation"

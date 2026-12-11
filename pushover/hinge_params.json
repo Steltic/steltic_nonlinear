@@ -21,6 +21,12 @@
     ],
     "note": "A992 W-shapes: Fye = Ry Fy, AISC 342-22 Section A5.2 / Table A5.2 -> AISC 341-22 Table A3.2 (A992: Ry = 1.1). Confirm the expected-to-specified factors for the project materials."
   },
+  "material_map": {
+    "package_defaults": true,
+    "by_section": {},
+    "by_tag": {},
+    "note": "B5 per-section material (NSP, NLRHA; the DDM reads Fy only). Order: by_tag (element tag) > by_section (label) > the grade the HR package records for the label (cfg.py materials rows naming it) > the package's class rows (Wide-flange shapes, Rectangular / square HSS, Round HSS, Pipe, Built-up box) > the previous defaults (material above; HSS groups / A500 / A53; built-up box A572 Gr. 50). Entry: {\"grade\": \"A588\", \"Fy_ksi\": 42, \"Ry\": 1.1 (optional; default from AISC 341-22 Table A3.2 by grade and product), \"source\": \"...\"}. An entry without a source raises the UNVERIFIED banner. package_defaults=false ignores the package records."
+  },
   "beam_flexure": {
     "mode": "member",
     "table": "AISC 342-22 Table C2.2 (beams subjected to flexure)",
