@@ -58,3 +58,21 @@ def test_c1_22_dc_rule_option():
 def test_c1_21_bpon_scope_note():
     from pushover import report_supplement as RS
     assert "structural performance levels" in RS.BPON_SCOPE_NOTE and "nonstructural" in RS.BPON_SCOPE_NOTE
+
+
+def test_c1_24_ebf_brace_lower_gamma_chi_governs_when_seismic_unloads():
+    """ASCE 41-23 7.5.3.2.3: gravity compression 300 kip, seismic action reducing it to 100 kip -> gamma chi = 1.0
+    gives the larger compression (100) than gamma chi 1.3 (40)."""
+    from pushover import postprocess as PP, hinge_models as HM
+    from nlrha import acceptance as AC
+    prm = HM.load_params(); prm.setdefault("brace_axial", {})["Fy_ksi"] = 50.0
+    run = dict(ebf_brace_tags=[6], ebf_braces={6: dict(section="HSS8X8X1/2", Lc_in=220.0, z=144.0)},
+               rec=dict(ebf_N=[[-300.0], [-100.0]]))
+    f = PP.ebf_brace_fc_nsp(run, 1, prm)
+    Pn = AC.column_Pn("HSS8X8X1/2", 220.0, Fy=50.0)[0]
+    assert f["worst_DC"]["CP"] == pytest.approx(100.0 / Pn)
+    assert f["rows"][0]["gamma_chi_governing"]["CP"] == 1.0 and "C1-24" in f["basis"]
+    # seismic increasing the compression: the factored gamma chi still governs
+    run["rec"]["ebf_N"] = [[-10.0], [-400.0]]
+    g = PP.ebf_brace_fc_nsp(run, 1, prm)
+    assert g["worst_DC"]["CP"] == pytest.approx((1.3 * 390.0 + 10.0) / Pn) and g["rows"][0]["gamma_chi_governing"]["CP"] == pytest.approx(1.3)

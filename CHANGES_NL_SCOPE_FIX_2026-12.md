@@ -464,3 +464,9 @@ earlier plans named per item. Spec text is paraphrased only. C1-20 is done by th
   braces). Validated (B25), recorded in each acceptance block (`dc_rule`) and stated in the report for RC III. The
   module docstring (C1-20) is the integrator's F9 and is not edited here. Effect: none at the default; "a_point" is
   less conservative where a > (IO+LS)/2. RC III only (none of HR13 / Ex20 / Ex24).
+- **C1-24 (ASCE 41-23 7.5.3.2.3 lower gamma-chi; grounded: plans c1-SNL-001b q52, nlfix-nsp-001 q13/q14).** Default
+  ON (spec requirement). Reduced to the NSP EBF-brace check (`ebf_brace_fc_nsp`): the Eq. 7-41 check is repeated with
+  gamma chi = 1.0 and the larger D/C kept (`gamma_chi_governing` per performance level). The column half was already
+  in `pushover/column_fc.py` on this base (check repeated with gamma chi = 1.0, larger D/C kept); since the D/C is
+  affine in gamma chi, the two ends bound it. Effect: EBF braces only; D/C can only rise, where the seismic action
+  reduces the brace's gravity force.

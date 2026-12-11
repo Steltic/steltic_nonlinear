@@ -780,15 +780,24 @@ def ebf_brace_fc_nsp(run, i, prm=None):
         from . import sections_db as SDB
         Tn = Fy * SDB.props(m["section"])["A"]
         QG, QUF = N[0][j], N[i][j]
-        dc = {}
+        dc, gov = {}, {}
         for perf, chi in (("CP", 1.0), ("LS", 1.3), ("IO", 1.3)):
             gc = min(EBF_GAMMA_CRITICAL * chi, 1.5)
-            Q = gc * (QUF - QG) + QG                              # + tension
-            dc[perf] = (-Q / Pn) if Q < 0 else (Q / Tn)
-        rows.append(dict(ele=t, section=m["section"], z_in=m["z"], N_kip=QUF, N_gravity_kip=QG, QCL_comp=Pn, QCL_tens=Tn, KLr=KLr, DC=dc))
+            # C1-24 (ASCE 41-23 7.5.3.2.3, grounded: plan c1-SNL-001b q52; nlfix-nsp-001 q13/q14): the check is repeated
+            # with gamma chi = 1.0 where that gives the larger D/C (the seismic action reducing the gravity action);
+            # the D/C is affine in gamma chi, so the two ends bound it
+            best = None
+            for g_ in sorted({gc, 1.0}):
+                Q = g_ * (QUF - QG) + QG                          # + tension
+                d_ = (-Q / Pn) if Q < 0 else (Q / Tn)
+                if best is None or d_ > best[0]:
+                    best = (d_, g_)
+            dc[perf], gov[perf] = best
+        rows.append(dict(ele=t, section=m["section"], z_in=m["z"], N_kip=QUF, N_gravity_kip=QG, QCL_comp=Pn, QCL_tens=Tn, KLr=KLr, DC=dc,
+                         gamma_chi_governing=gov))
     worst = {p: max(r["DC"][p] for r in rows) for p in ("CP", "LS", "IO")}
     return dict(rows=sorted(rows, key=lambda r: -r["DC"]["CP"])[:20], worst_DC=worst, n=len(rows),
-                basis="ASCE 41-23 Eq. (7-41), gamma 1.3 (Table 7-8 critical), chi 1.0 CP / 1.3 LS-IO, gamma chi <= 1.5; "
+                basis="ASCE 41-23 Eq. (7-41), gamma 1.3 (Table 7-8 critical), chi 1.0 CP / 1.3 LS-IO, gamma chi <= 1.5, repeated with gamma chi = 1.0 where more severe (7.5.3.2.3; C1-24); "
                       "Q_CL per AISC 342-22 B2.3b (AISC 360-22 E3 / D2, Fy nominal)")
 
 
