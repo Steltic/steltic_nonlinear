@@ -170,13 +170,27 @@ def _material(prm, section=None, tag=None, pkg=None):
     return float(Fy2), float(Ry2)
 
 
-INTERACTION_MODES = ("informative", "verdict")
+INTERACTION_MODES = ("ruling7", "informative", "verdict")
+DEFAULT_INTERACTION = "ruling7"
+# Final 2026-12-11 (item A, user decision "keep ruling 7 and remove ruling B"): AISC 342-22 C3.4a.2.b Eqs. C3-9, C3-10
+# and C3-11 (grounded: hr20-r12-HR-C39-w1 q1-q6, pdf 74, printed 42; C3-5 / C3-6 hr20-r12-HR-C39-w2 q3, SNL-hr20-D-002
+# q2-q5) are a COUNTED verdict check for columns whose flexure is deformation-controlled: MCx = min(Mpcex at PUF by
+# C3-5 / C3-6, C3-12 / C3-13 on MCxLTB / MCxLB where those limit states apply), MCy = Mpcey at PUF (C3-7 / C3-8 for
+# wide-flange shapes, C3-12 / C3-13 on MCyLB for a noncompact flange), mx = my = 1, kappa = 1; PUF = the Eq. (16.4-1)
+# compression. Interpretive step (disclosed): the major-axis strength "at PUF" with "MCx = MCEx" is read as the axial-
+# reduced Mpcex. Judged on the 16.4 suite mean (16.4.2: Qu = the suite mean) at the B29 precision (2 dp default).
+# Runs at 60c97e20 and c86cb29 scored C3-9 as INFORMATIVE ('informative', the then default). 'verdict' = the a73832b
+# H1-1 form (MCx = MCEx with an axial term) -- kept as an explicit option, as is 'informative'.
+RULING7_BASIS = ("AISC 342-22 C3.4a.2.b ruling 7: C3-9 MUx/MCx + MUy/MCy <= 1 (mx = my = 1) with MCx = min(Mpcex at PUF "
+                 "C3-5/C3-6, C3-12/C3-13 on MCxLTB / MCxLB where applicable) and MCy = Mpcey at PUF; C3-10 |PUF|/Pye <= 0.75; "
+                 "C3-11 |PUF|/PCL <= 1; PUF = the Eq. (16.4-1) compression; interpretive step: 'MCx at PUF' read as Mpcex")
 
 
 def interaction_mode(ch16):
-    """NL-R2-16 (round 4, Ch. 16 column check): force_controlled.column_flexure_interaction -- 'informative' (default)
-    or 'verdict'."""
-    m = str(((ch16 or {}).get("force_controlled") or {}).get("column_flexure_interaction", "informative")).strip().lower()
+    """force_controlled.column_flexure_interaction -- 'ruling7' (default since the final 2026-12-11 fix: AISC 342-22
+    C3-9 / C3-10 / C3-11 counted on the suite mean), 'informative' (the NL-R2-16 round-4 default, 60c97e20 / c86cb29)
+    or 'verdict' (the a73832b H1-1 form)."""
+    m = str(((ch16 or {}).get("force_controlled") or {}).get("column_flexure_interaction", DEFAULT_INTERACTION)).strip().lower()
     if m not in INTERACTION_MODES:
         raise ValueError("ch16_params force_controlled.column_flexure_interaction must be one of %s, not %r" % (INTERACTION_MODES, m))
     return m
@@ -262,7 +276,30 @@ def fc_B_mode(ch16):
     return m
 
 
-def _fc_column_check(Q, Qns, cap, flex, frac_D, SMS, Ie, gamma, mode="informative"):
+def _ruling7(Puf, Mux, Muy, cap, flex):
+    """AISC 342-22 C3.4a.2.b at one instant (item A, ruling 7): dict(C3_9, C3_10, C3_11, MCx, MCy, basis, DC) for a
+    column in compression (Puf > 0), else None. Strengths from pushover.column_fc.member_strengths on cap['r7']
+    (expected strengths for a deformation-controlled axis, lower-bound for a force-controlled one); kappa = 1; both
+    C3-9 terms kept (the 0.15 out-of-plane permission is not applied in the NLRHA)."""
+    r7 = (cap or {}).get("r7")
+    if r7 is None or Mux is None or Muy is None or not (Puf > 0.0):
+        return None
+    from pushover import column_fc as CFC
+    MCxE, MCyE, bE = CFC.member_strengths(dict(r7, force_controlled_flexure=False), Puf, 1.0)
+    if "force" in (flex.get("major"), flex.get("minor")):
+        MCxL, MCyL, bL = CFC.member_strengths(dict(r7, force_controlled_flexure=True), Puf, 1.0)
+    else:
+        MCxL, MCyL, bL = MCxE, MCyE, bE
+    MCx, bx = (MCxE, bE[0]) if flex.get("major") == "deformation" else (MCxL, bL[0] + " (lower bound, force-controlled)")
+    MCy, by = (MCyE, bE[1]) if flex.get("minor") == "deformation" else (MCyL, bL[1] + " (lower bound, force-controlled)")
+    c39 = abs(Mux) / MCx + abs(Muy) / MCy
+    c310 = Puf / (0.75 * r7["Pye"]) if r7.get("Pye") else None
+    c311 = Puf / r7["PCL"] if r7.get("PCL") else None
+    return dict(PUF=Puf, Mux=abs(Mux), Muy=abs(Muy), MCx=MCx, MCy=MCy, basis=[bx, by], C3_9=c39, C3_10=c310, C3_11=c311,
+                DC=max(v for v in (c39, c310, c311) if v is not None))
+
+
+def _fc_column_check(Q, Qns, cap, flex, frac_D, SMS, Ie, gamma, mode="informative"):     # callers pass interaction_mode(ch16) (default ruling7)
     """16.4.2.1 for one column with concurrent flexure (NL-18).
 
     Q   : dict(Pc, Pt, Mmaj, Mmin) -- mean (suite) or record peak demands; Pc compression +, Pt most tensile (signed)
@@ -285,6 +322,9 @@ def _fc_column_check(Q, Qns, cap, flex, frac_D, SMS, Ie, gamma, mode="informativ
     Eqs. C3-9, C3-10 and C3-11 when in compression, with mx and my taken as 1) is reported as INFORMATIVE: DC_C3_9_info = the 16.4-1 compression with the analysed
     moment over M_CE (MCx = MCEx, C3-9 with C3-12 / C3-13 = H1-1 form), DC_C3_10_info = |P| / (0.75 Pye); in tension the
     moment is not combined (NL-R2-30). mode = "verdict": those two enter the verdict (the a73832b behaviour).
+    mode = "ruling7" (DEFAULT since the final 2026-12-11 fix, see RULING7_BASIS): the axial checks above PLUS AISC 342-22
+    C3-9 / C3-10 / C3-11 by the ruling-7 reading (_ruling7) at the Eq. (16.4-1) compression, all counted; the H1-1-form
+    value (MCx = MCEx with an axial term, ruling B) is returned as DC_H1_info, informative only, not counted.
     A deformation-controlled axis MODELLED elastic (e.g. the minor axis of concentrated-hinge columns) whose demand
     exceeds M_CE is flagged: yielding the model cannot represent (16.3.1)."""
     k1 = 1.2 + 0.12 * SMS; k2 = 0.9 - 0.12 * SMS
@@ -330,9 +370,32 @@ def _fc_column_check(Q, Qns, cap, flex, frac_D, SMS, Ie, gamma, mode="informativ
     dc_t = h1(-Pr2, cap["phiTn"], mx2, my2) if Pr2 < 0 else None
     dc_310 = (max(Pr1, 0.0) / (0.75 * cap["Pye"])) if (flex["major"] == "deformation" or flex["minor"] == "deformation") else None
     deform = "deformation" in (flex["major"], flex["minor"])
-    axial_only = deform and mode != "verdict"                     # NL-R2-16 (round 4, Ch. 16 column check)
+    axial_only = deform and mode == "informative"                # NL-R2-16 (round 4, Ch. 16 column check)
     t_lbl = ("H1-1 tension, Eq. (0.9-0.12SMS)D+1.3Ie(Qu-Qns)" if (mx2 or my2) else
              "axial tension, Eq. (0.9-0.12SMS)D+1.3Ie(Qu-Qns)" + (" (deformation-controlled flexure not combined in tension)" if deform else ""))
+    if deform and mode == "ruling7":                             # final 2026-12-11, item A: ruling 7 counted
+        r7 = _ruling7(max(Pr1, 0.0), mx1, my1, cap, flex)
+        force_axis = "force" in (flex["major"], flex["minor"])
+        cands = [(dc_axial, "axial compression, Eq. (1.2+0.12SMS)D+0.5L+1.3Ie(Qu-Qns) <= phi Pn"),
+                 (dc_t, t_lbl if dc_t is not None else None)]
+        if force_axis:
+            cands.append((dc_c, "H1-1 compression (force-controlled axis), Eq. (1.2+0.12SMS)D+0.5L+1.3Ie(Qu-Qns)"))
+        if r7:
+            cands += [(r7["C3_9"], "AISC 342 C3-9 ruling 7 (%s; %s) at PUF = Eq. (16.4-1) compression" % tuple(r7["basis"])),
+                      (r7["C3_10"], "AISC 342 C3-10 |PUF|/Pye <= 0.75"), (r7["C3_11"], "AISC 342 C3-11 |PUF|/PCL <= 1")]
+        cands = [c for c in cands if c[0] is not None]
+        rec_m = mx1 is not None and my1 is not None
+        if cands and rec_m:
+            DC, gov = max(cands, key=lambda c: c[0])
+        else:
+            DC, gov = dc_axial, "axial only (column moments not recorded by this run: C3-9 not evaluated)"
+        return dict(demand=Pr1, demand_tension=(-Pr2 if Pr2 < 0 else 0.0), Mr_maj=mx1, Mr_min=my1, DC=DC, DC_axial=dc_axial,
+                    DC_H1_comp=dc_c, DC_H1_tens=dc_t, DC_C3_10=(r7 or {}).get("C3_10", dc_310), DC_C3_11=(r7 or {}).get("C3_11"),
+                    DC_C3_9=(r7 or {}).get("C3_9"), C3_9_strengths=(dict(MCx=r7["MCx"], MCy=r7["MCy"], basis=r7["basis"], PUF=r7["PUF"]) if r7 else None),
+                    governing=gov, moments_recorded=rec_m, moments_needed=True, flags=flags,
+                    DC_C3_9_info=None, DC_C3_10_info=None, DC_H1_info=(dc_c if not force_axis else None),
+                    DC_H1_info_label="H1-1 form (MCx = MCEx with an axial term, ruling B) -- informative only, not counted",
+                    interaction=mode, C3_9_in_verdict=True)
     if axial_only:
         dc_ta = (-Pr2 / cap["phiTn"]) if Pr2 < 0 else None
         cands = [(dc_axial, "axial compression, Eq. (1.2+0.12SMS)D+0.5L+1.3Ie(Qu-Qns) <= phi Pn (flexure deformation-controlled: 16.4.2.2)"),
@@ -352,7 +415,7 @@ def _fc_column_check(Q, Qns, cap, flex, frac_D, SMS, Ie, gamma, mode="informativ
                 C3_9_in_verdict=bool(deform and not axial_only))
 
 
-def _record_column_dcs(ev, Qns, cap, flex, frac_D, SMS, Ie, gamma, mode="informative"):
+def _record_column_dcs(ev, Qns, cap, flex, frac_D, SMS, Ie, gamma, mode="informative"):     # callers pass interaction_mode(ch16) (default ruling7)
     """One record, one column: dict(DC = the verdict D/C, C3_9 = AISC 342 C3-9 at the concurrent compression instant
     (deformation-controlled flexure; None otherwise), C3_10). The 16.4.2.1 interaction at the most utilised CONCURRENT
     (P, Mmaj, Mmin) instants (compression and tension) and the pure-axial checks at the record's axial peaks; for a
@@ -362,6 +425,26 @@ def _record_column_dcs(ev, Qns, cap, flex, frac_D, SMS, Ie, gamma, mode="informa
         return None
     cc = ev["conc_c"]; ct = ev.get("conc_t")
     deform = "deformation" in (flex["major"], flex["minor"])
+    if deform and mode == "ruling7":
+        # Final 2026-12-11 (item A): ruling-7 C3-9 / C3-10 / C3-11 at each recorded concurrent compression instant
+        # (conc_c: most utilised; conc_m: largest concurrent moment pair while in compression) -- the worst of them --
+        # plus the axial checks at the record's axial peaks (C3-10 / C3-11 there too).
+        insts = [t for t in (cc, ev.get("conc_m")) if t is not None]
+        cks = [_fc_column_check(dict(Pc=t[0], Pt=None, Mmaj=t[1], Mmin=t[2]), Qns, cap, flex, frac_D, SMS, Ie, gamma, mode) for t in insts]
+        c3 = _fc_column_check(dict(Pc=ev.get("Pc"), Pt=ev.get("Pt"), Mmaj=0.0, Mmin=0.0), Qns, cap, flex, frac_D, SMS, Ie, gamma, mode)
+        w = max(cks, key=lambda c: c["DC"]) if cks else None
+        out = [c["DC"] for c in cks] + [c3["DC_axial"], c3["DC_H1_tens"], c3.get("DC_C3_10"), c3.get("DC_C3_11")]
+        if ct is not None and "force" in (flex["major"], flex["minor"]):
+            out.append(_fc_column_check(dict(Pc=None, Pt=ct[0], Mmaj=ct[1], Mmin=ct[2]), Qns, cap, flex, frac_D, SMS, Ie, gamma, mode)["DC_H1_tens"])
+        vals = [v for v in out if v is not None]
+        c39 = [c["DC_C3_9"] for c in cks if c.get("DC_C3_9") is not None]
+        c310 = [v for v in [c.get("DC_C3_10") for c in cks] + [c3.get("DC_C3_10")] if v is not None]
+        c311 = [v for v in [c.get("DC_C3_11") for c in cks] + [c3.get("DC_C3_11")] if v is not None]
+        h1 = [c["DC_H1_info"] for c in cks if c.get("DC_H1_info") is not None]
+        return dict(DC=(max(vals) if vals else None), C3_9=(max(c39) if c39 else None), C3_10=(max(c310) if c310 else None),
+                    C3_11=(max(c311) if c311 else None), H1_info=(max(h1) if h1 else None),
+                    screen_DC=max([v for v in (c3["DC_axial"], c3["DC_H1_tens"]) if v is not None] or [0.0]),
+                    governing=(w["governing"] if w else None))
     c1 = _fc_column_check(dict(Pc=cc[0], Pt=None, Mmaj=cc[1], Mmin=cc[2]), Qns, cap, flex, frac_D, SMS, Ie, gamma, mode)
     c3 = _fc_column_check(dict(Pc=ev.get("Pc"), Pt=ev.get("Pt"), Mmaj=0.0, Mmin=0.0), Qns, cap, flex, frac_D, SMS, Ie, gamma, mode)
     if deform and mode != "verdict":
@@ -376,10 +459,20 @@ def _record_column_dcs(ev, Qns, cap, flex, frac_D, SMS, Ie, gamma, mode="informa
     return dict(DC=(max(vals) if vals else None), C3_9=(c1["DC_H1_comp"] if deform else None), C3_10=(c3["DC_C3_10"] if deform else None))
 
 
-def _record_column_dc(ev, Qns, cap, flex, frac_D, SMS, Ie, gamma, mode="informative"):
+def _record_column_dc(ev, Qns, cap, flex, frac_D, SMS, Ie, gamma, mode="informative"):     # callers pass interaction_mode(ch16) (default ruling7)
     """The verdict D/C of _record_column_dcs (None for an older build)."""
     r = _record_column_dcs(ev, Qns, cap, flex, frac_D, SMS, Ie, gamma, mode)
     return r["DC"] if r else None
+
+
+def screen_mode(mode):
+    """The interaction setting of the per-record 16.4.1.1 item 3 screen (force-controlled actions only). Final
+    2026-12-11 (item A): with 'ruling7' the AISC 342-22 C3-9 / C3-10 / C3-11 of a column whose flexure is
+    deformation-controlled is a requirement on the suite mean (16.4.2: Qu = the suite mean; user: "Mean governs") and is
+    not a force-controlled action of 16.4.1.1 item 3 (grounded nlfix-nlrha-001 q15: item 3 names Critical / Ordinary
+    force-controlled elements), so the per-record screen keeps the axial checks of 'informative'; single-record C3-9
+    values are disclosed (per_record_fc), not counted."""
+    return "informative" if mode == "ruling7" else mode
 
 
 def _len(v):
@@ -471,7 +564,16 @@ def _column_caps(pkg, c, prm, phi_col, B):
         notes.append("%s: B = 0.9 Rne/Rn (Fye = Ry Fy): %.2f compression, %.2f tension, %.2f / %.2f flexure" % (sec, BP, BT, BMx, BMy))
     else:
         BP = BT = BMx = BMy = float(B)
-    return sec, e, L, KLr, notes, dict(phiPn=phi_col * BP * Pn, phiTn=phi_col * BT * Fy * A, phiMnx=phi_col * BMx * Mnx, phiMny=phi_col * BMy * Mny, phi=phi_col,
+    # Final 2026-12-11 (item A, ruling 7): the AISC 342-22 C3.4a.2.b strengths at PUF, shared with the NSP check
+    # (pushover.column_fc.strength_table). FyL = the member's Fy (AISC 342-22 A5.2 Exception for a Table A5.2
+    # specification, grounded nlfix-nsp-002 q02) unless material.FyL_ksi is given for the global material.
+    from pushover import column_fc as _CFC
+    mt = (prm or {}).get("material") or {}
+    FyL = float(mt["FyL_ksi"]) if (mt.get("FyL_ksi") is not None and abs(float(mt.get("Fy_ksi", 50.0)) - Fy) < 1e-9) else Fy
+    PCL = Pn if FyL == Fy else column_Pn(sec, L, Fy=FyL, **({"Lcx": dl["Lcx"], "Lcy": dl["Lcy"]} if dl else {}))[0]
+    r7 = _CFC.strength_table(sec, Fy=Fy, FyL=FyL, Fye=Ry * Fy, Lb=Lb, PCL=PCL, KLr=KLr,
+                             length_source=(dl or {}).get("source", "member length, K = 1 (no per-axis bracing in the package)"))
+    return sec, e, L, KLr, notes, dict(r7=r7, phiPn=phi_col * BP * Pn, phiTn=phi_col * BT * Fy * A, phiMnx=phi_col * BMx * Mnx, phiMny=phi_col * BMy * Mny, phi=phi_col,
                                        B=(B if B == "expected" else float(B)),
                                        MCEx=Mcx, MCEy=Mcy, Pye=Ry * Fy * A, Pn=Pn, Fy=Fy,
                                        Lcx=(dl or {}).get("Lcx", L), Lcy=(dl or {}).get("Lcy", L), Lb=Lb,
@@ -593,7 +695,9 @@ def mechanism_axial_bounds(pkg, hinges_meta, specs, prm, plasticity=None):
                 if hasattr(s, "omega"):                              # BRB: AISC 342 C3.3 adjusted strengths
                     Nt = s.omega * s.Pye_kip; Nc = s.beta * s.omega * s.Pye_kip
                 else:                                                # AISC 341-22 F2.3 (a) expected / (b) post-buckling
-                    Nt = h_t * s.Pye_kip; Nc = s.Pcre_kip * (0.3 if analysis == "b" else 1.0)
+                    # final 2026-12-11: the F2.3 expected compression min(Ry Fy Ag, Fne Ag / 0.877) (hr-ex30-n1-HR-W1 q97,
+                    # pdf 123), no longer the backbone buckling force (now P_CE = Fcre Ag, AISC 342-22 C3.3a.1)
+                    Nt = h_t * s.Pye_kip; Nc = (getattr(s, "Pc_cl_kip", 0.0) or s.Pcre_kip) * (0.3 if analysis == "b" else 1.0)
                 dz = (pn[2] - pm[2]) / L
                 out.append((t, (lambda d, Nt=Nt, Nc=Nc, p=p_bt, dz=dz:
                                 (Nt if (p[0] * d[0] + p[1] * d[1]) > 1e-9 else (-Nc if (p[0] * d[0] + p[1] * d[1]) < -1e-9 else 0.0)) * dz)))
@@ -643,7 +747,7 @@ def _c3_9(Pr, Pc, m):
     return r + 8.0 / 9.0 * m if r >= 0.2 else r / 2.0 + m
 
 
-def _exc2_column_check(Emc_c, Emc_t, Qns, cap, frac_D, SMS, S_kip=0.0, moments=None, stat=None, mode="informative"):
+def _exc2_column_check(Emc_c, Emc_t, Qns, cap, frac_D, SMS, S_kip=0.0, moments=None, stat=None, mode="informative"):     # callers pass interaction_mode(ch16)
     """16.4.2.1 Exception 2 for a column axial force limited by a yield mechanism (NL-R2-16):
     Eq. (16.4-3): (1.2 + 0.12 SMS) D + 0.5 L + 0.2 S + Emc <= phi B Rn   (compression, Rn = Pn of AISC 360 E3)
     Eq. (16.4-4): (0.9 - 0.12 SMS) D + Emc <= phi B Rn                   (Emc counteracting gravity: net tension vs
@@ -664,7 +768,10 @@ def _exc2_column_check(Emc_c, Emc_t, Qns, cap, frac_D, SMS, S_kip=0.0, moments=N
     over them, then `stat` (the 16.4
     suite statistic) over the records. The axial force of those instants is replaced by the Eq. (16.4-3) demand.
     In net tension (Eq. 16.4-4) the deformation-controlled moment is not combined (C3.4a.2b: compression only;
-    NL-R2-30), as in the default check. moments=None: no moment terms (DC_C3_9 = None, moments_recorded False)."""
+    NL-R2-30), as in the default check. moments=None: no moment terms (DC_C3_9 = None, moments_recorded False).
+    mode 'ruling7' (default, final 2026-12-11 item A): C3-9 by the ruling-7 reading (_ruling7, PUF = the Eq. (16.4-3)
+    compression, the analysed concurrent moments of a qualifying column -- whose flexure is deformation-controlled),
+    C3-10 and C3-11 on the Eq. (16.4-3) compression, all counted; the H1-1-form value is DC_H1_info (not counted)."""
     k1 = 1.2 + 0.12 * SMS; k2 = 0.9 - 0.12 * SMS
     Pns = Qns.get("P", 0.0) or 0.0
     D = Pns * frac_D; hL = Pns - D
@@ -674,6 +781,35 @@ def _exc2_column_check(Emc_c, Emc_t, Qns, cap, frac_D, SMS, S_kip=0.0, moments=N
     dc4 = (-Pr4 / cap["phiTn"]) if Pr4 < 0 else None
     dc310 = max(Pr3, 0.0) / (0.75 * cap["Pye"])
     dc39, per_rec, Mx, My = None, None, None, None
+    dc311, h1_info = None, None
+    if mode == "ruling7":
+        r7c = (cap or {}).get("r7") or {}
+        dc311 = (max(Pr3, 0.0) / r7c["PCL"]) if r7c.get("PCL") else None
+        if moments is not None and all(m for m in moments):
+            per_rec, h1v = [], []
+            flex_d = dict(major="deformation", minor="deformation")
+            for trips in moments:
+                rr = [(_ruling7(max(Pr3, 0.0), tr[1], tr[2], cap, flex_d), tr) for tr in trips]
+                rr = [(r, tr) for r, tr in rr if r is not None]
+                if not rr:
+                    continue
+                r, tr = max(rr, key=lambda x: x[0]["C3_9"])
+                per_rec.append((r["C3_9"], tr[1], tr[2]))
+                h1v.append(max(_c3_9(max(Pr3, 0.0), cap["phiPn"], t[1] / cap["MCEx"] + t[2] / cap["MCEy"]) for t in trips))
+            if per_rec:
+                vals = np.array([v[0] for v in per_rec])
+                dc39 = float(stat(vals)) if stat is not None else float(vals.mean())
+                h1_info = float(stat(np.array(h1v))) if stat is not None else float(np.mean(h1v))
+                worst = max(per_rec, key=lambda v: v[0]); Mx, My = worst[1], worst[2]
+        cands = [(dc39, "16.4.2.1 Exception 2: Eq. (16.4-3) compression as PUF with the analysed concurrent moments, AISC 342 C3-9 ruling 7 (MCx = min(Mpcex, C3-12/C3-13), MCy = Mpcey)"),
+                 (dc3, "16.4.2.1 Exception 2, Eq. (16.4-3) (1.2+0.12SMS)D+0.5L+0.2S+Emc <= phi B Pn"),
+                 (dc4, "16.4.2.1 Exception 2, Eq. (16.4-4) (0.9-0.12SMS)D+Emc (net tension) <= phi B Tn"),
+                 (dc310, "AISC 342 C3-10 |P|/Pye <= 0.75 on the Eq. (16.4-3) compression"),
+                 (dc311, "AISC 342 C3-11 |P|/PCL <= 1 on the Eq. (16.4-3) compression")]
+        DC, gov = max([c for c in cands if c[0] is not None], key=lambda c: c[0])
+        return dict(Pr_16_4_3=Pr3, Tr_16_4_4=(-Pr4 if Pr4 < 0 else 0.0), DC_16_4_3=dc3, DC_16_4_4=dc4, DC_C3_10=dc310, DC_C3_11=dc311,
+                    DC_C3_9=dc39, DC_H1_info=h1_info, Mu_maj_C3_9=Mx, Mu_min_C3_9=My, moments_recorded=dc39 is not None,
+                    C3_9_in_verdict=True, interaction=mode, DC=DC, governing=gov, Emc_c=Emc_c, Emc_t=Emc_t, S_kip=S_kip or 0.0)
     if moments is not None and all(m for m in moments):
         per_rec = []
         for trips in moments:
@@ -1147,17 +1283,31 @@ def _evaluate_core(results, pkg, ch16, PG16, grav_split, SMS, Ie=1.0, phi_col=No
         if rd and all(v is not None and v["DC"] is not None for v in rd):
             dc_conc = _f(suite_stat(np.array([v["DC"] for v in rd])))
             env_info = dict(DC_envelope=chk["DC"], governing_envelope=chk["governing"])
+            r7m = mode == "ruling7" and chk.get("C3_9_in_verdict")
             chk = dict(chk, DC=dc_conc, governing=("16.4 mean of the per-record axial peaks (both 16.4.2.1 equations; flexure deformation-controlled -> 16.4.2.2); "
                                                    if axial_only else
-                                                   "16.4 mean of the per-record interaction at concurrent (P, M) instants (both 16.4.2.1 equations, H1-1); ")
-                       + "non-concurrent envelope of mean peaks: %.2f (%s)" % (env_info["DC_envelope"], env_info["governing_envelope"]), **env_info)
-            if all(v["C3_9"] is not None for v in rd):           # informative C3-9 at the concurrent instants
-                chk["DC_C3_9_info"] = _f(suite_stat(np.array([v["C3_9"] for v in rd])))
-            if all(v["C3_10"] is not None for v in rd):
-                chk["DC_C3_10_info"] = _f(suite_stat(np.array([v["C3_10"] for v in rd])))
+                                                   ("16.4 mean of the per-record AISC 342 C3-9 / C3-10 / C3-11 (ruling 7) and axial checks at concurrent (P, M) instants -- Mean governs; "
+                                                    if r7m else
+                                                    "16.4 mean of the per-record interaction at concurrent (P, M) instants (both 16.4.2.1 equations, H1-1); "))
+                       + "non-concurrent envelope of mean peaks: %.2f (%s)%s" % (env_info["DC_envelope"], env_info["governing_envelope"],
+                                                                                 " -- informative only, not counted" if r7m else ""), **env_info)
+            if r7m:                                               # final 2026-12-11, item A: the counted ruling-7 terms
+                for key, src in (("DC_C3_9", "C3_9"), ("DC_C3_10", "C3_10"), ("DC_C3_11", "C3_11")):
+                    if all(v.get(src) is not None for v in rd):
+                        chk[key] = _f(suite_stat(np.array([v[src] for v in rd])))
+                if all(v.get("H1_info") is not None for v in rd):
+                    chk["DC_H1_info"] = _f(suite_stat(np.array([v["H1_info"] for v in rd])))
+                chk["C3_9_per_record"] = [(_f(v["C3_9"]) if v.get("C3_9") is not None else None) for v in rd]   # disclosed, not counted
+                chk["envelope_counted"] = False
+            else:
+                if all(v["C3_9"] is not None for v in rd):           # informative C3-9 at the concurrent instants
+                    chk["DC_C3_9_info"] = _f(suite_stat(np.array([v["C3_9"] for v in rd])))
+                if all(v["C3_10"] is not None for v in rd):
+                    chk["DC_C3_10_info"] = _f(suite_stat(np.array([v["C3_10"] for v in rd])))
         chk = dict(chk, DC_default=chk["DC"], governing_default=chk["governing"],
                    fc_basis="16.4.2.1 Eqs. (16.4-1)/(16.4-2)" + (" axial (flexure deformation-controlled, 16.4.2.2)" if axial_only else
-                                                                 (" with AISC 342 C3-9/C3-10 (column_flexure_interaction = verdict)" if chk["C3_9_in_verdict"] else " with H1-1")))
+                                                                 ((" with AISC 342 C3-9/C3-10/C3-11 by ruling 7 (column_flexure_interaction = ruling7, counted on the suite mean)" if mode == "ruling7" else
+                                                                   " with AISC 342 C3-9/C3-10 (column_flexure_interaction = verdict)") if chk["C3_9_in_verdict"] else " with H1-1")))
         if ex2_on:
             eb = ex2.get(c) or dict(qualifies=False, reason=ex2_note or "no mechanism bound for this column")
             info = dict(qualifies=bool(eb.get("qualifies")), reason=eb.get("reason"))
@@ -1185,14 +1335,17 @@ def _evaluate_core(results, pkg, ch16, PG16, grav_split, SMS, Ie=1.0, phi_col=No
                 # lower D/C; where the full-mechanism E_mc exceeds the analysed demand (e.g. braces far from their capacity in
                 # a low-seismic building) the default check governs and Exception 2 is reported for information.
                 # NL-R2-16 (round 4): with column_flexure_interaction = verdict never without the C3-9 moment terms
-                need_m = mode == "verdict"
+                need_m = mode in ("verdict", "ruling7")
                 info["used"] = bool((x["moments_recorded"] or not need_m) and x["DC"] < chk["DC_default"])
                 if info["used"]:
                     chk = dict(chk, DC=x["DC"], governing=x["governing"] + " [default 16.4-1/16.4-2: %.2f]" % chk["DC_default"],
-                               fc_basis="16.4.2.1 Exception 2, Eqs. (16.4-3)/(16.4-4)" + (" with AISC 342 C3-9/C3-10" if need_m else " axial"))
-                    if x.get("DC_C3_9") is not None:              # informative C3-9 of the basis used (E_mc pairing)
-                        chk["DC_C3_9_info"] = x["DC_C3_9"]
-                    chk["DC_C3_10_info"] = x.get("DC_C3_10")
+                               fc_basis="16.4.2.1 Exception 2, Eqs. (16.4-3)/(16.4-4)" + ((" with AISC 342 C3-9/C3-10/C3-11 (ruling 7)" if mode == "ruling7" else " with AISC 342 C3-9/C3-10") if need_m else " axial"))
+                    if mode == "ruling7":                         # counted terms of the basis used (E_mc pairing)
+                        chk.update(DC_C3_9=x.get("DC_C3_9"), DC_C3_10=x.get("DC_C3_10"), DC_C3_11=x.get("DC_C3_11"))
+                    else:
+                        if x.get("DC_C3_9") is not None:          # informative C3-9 of the basis used (E_mc pairing)
+                            chk["DC_C3_9_info"] = x["DC_C3_9"]
+                        chk["DC_C3_10_info"] = x.get("DC_C3_10")
                 elif need_m and not x["moments_recorded"]:
                     chk = dict(chk, governing=chk["governing"] + " [Exception 2 not used: concurrent moments not recorded by this run, C3-9 cannot be evaluated]")
                 else:
@@ -1218,15 +1371,23 @@ def _evaluate_core(results, pkg, ch16, PG16, grav_split, SMS, Ie=1.0, phi_col=No
         if k not in best or r["DC"] > best[k]["DC"]:
             best[k] = r
         dflt[k] = max(dflt.get(k, 0.0), r.get("DC_default", r["DC"]))
-    info39 = {}
+    info39, cnt39, h1i = {}, {}, {}
     for r in col_rows:
+        k = (r["section"], round(r["z_in"]))
         if r.get("DC_C3_9_info") is not None:
-            k = (r["section"], round(r["z_in"]))
             info39[k] = max(info39.get(k, 0.0), r["DC_C3_9_info"])
+        if mode == "ruling7" and r.get("DC_C3_9") is not None:
+            cnt39[k] = max(cnt39.get(k, 0.0), r["DC_C3_9"])
+        if r.get("DC_H1_info") is not None:
+            h1i[k] = max(h1i.get(k, 0.0), r["DC_H1_info"])
     for k, r in best.items():
         r["DC_default_group_max"] = dflt[k]                        # NL-R2-16: worst default-check D/C of the group
         if k in info39:
             r["DC_C3_9_info_group_max"] = info39[k]                # NL-R2-16 (round 4): informative AISC 342 C3-9
+        if k in cnt39:
+            r["DC_C3_9_group_max"] = cnt39[k]                      # final 2026-12-11 item A: counted ruling-7 C3-9
+        if k in h1i:
+            r["DC_H1_info_group_max"] = h1i[k]                     # H1-1 form (ruling B): informative only, not counted
     col_table = sorted(best.values(), key=lambda r: (r["z_in"], r["section"]))
     per_record_fc, governing_fc_records = _per_record_fc_and_governing(
         results, per, col_table, grav_split, SMS, Ie, ch16, caps=caps, mode=mode)
@@ -1299,6 +1460,14 @@ def _evaluate_core(results, pkg, ch16, PG16, grav_split, SMS, Ie=1.0, phi_col=No
         FC_exception_2=_exc2_summary(col_table, ex2_on, ex2_note, snow_basis),
         # NL-R2-16 (round 4, Ch. 16 column check): AISC 342-22 C3.4a.2b (C3-9, m = 1) -- informative unless the switch says verdict
         column_flexure_interaction=mode,
+        column_flexure_interaction_basis=(RULING7_BASIS + "; counted on the 16.4 suite mean at the B29 precision; per-record values "
+                                          "disclosed, not counted (16.4.1.1 item 3 names force-controlled actions only); the H1-1-form "
+                                          "envelope is informative only, not counted. Runs at 60c97e20 / c86cb29 scored C3-9 as informative."
+                                          if mode == "ruling7" else None),
+        worst_C3_9=(max((r.get("DC_C3_9_group_max") for r in col_table if r.get("DC_C3_9_group_max") is not None), default=None)),
+        worst_C3_9_column=(lambda rr: ("%s @ z %.0f in" % (rr["section"], rr["z_in"])) if rr else None)(
+            max((r for r in col_table if r.get("DC_C3_9_group_max") is not None), key=lambda r: r["DC_C3_9_group_max"], default=None)),
+        worst_H1_info=(max((r.get("DC_H1_info_group_max") for r in col_table if r.get("DC_H1_info_group_max") is not None), default=None)),
         worst_C3_9_info=(max((r.get("DC_C3_9_info_group_max") for r in col_table if r.get("DC_C3_9_info_group_max") is not None), default=None)),
         worst_C3_9_info_column=(lambda rr: ("%s @ z %.0f in" % (rr["section"], rr["z_in"])) if rr else None)(
             max((r for r in col_table if r.get("DC_C3_9_info_group_max") is not None), key=lambda r: r["DC_C3_9_info_group_max"], default=None)),
@@ -1458,7 +1627,7 @@ def _per_record_fc_flags(results, fc_all, frac_D, SMS, Ie, gamma, mode, ch16, pr
             if f["cls"] == "noncritical" or f["exempt"]:
                 continue
             c = f["ele"]; Qns = grav.get(c) or f["Qns"]; cap = f["cap"]
-            dc = _record_column_dc(env.get(c), Qns, cap, f["flex"], frac_D, SMS, Ie, gamma, mode)
+            dc = _record_column_dc(env.get(c), Qns, cap, f["flex"], frac_D, SMS, Ie, gamma, screen_mode(mode))
             if dc is None and peak.get(c) is not None:                  # older build: axial peak only
                 pns = Qns.get("P", 0.0) or 0.0; D = pns * frac_D
                 dc = (k1 * D + (pns - D) + gamma * Ie * max(float(peak[c]) - pns, 0.0)) / cap["phiPn"]
@@ -1471,7 +1640,7 @@ def _per_record_fc_flags(results, fc_all, frac_D, SMS, Ie, gamma, mode, ch16, pr
                 a_c = max((ev.get("Pc") if ev.get("Pc") is not None else (peak.get(c) or pns)) - pns, 0.0)
                 a_t = max(pns - (ev.get("Pt") if ev.get("Pt") is not None else pns), 0.0)
                 xr = _exc2_column_check(max(x2.get("Emc_mech_c") or 0.0, a_c), max(x2.get("Emc_mech_t") or 0.0, a_t), Qns, cap, frac_D, SMS,
-                                        (snow_col or {}).get(c, 0.0), moments=None, stat=None, mode=mode)
+                                        (snow_col or {}).get(c, 0.0), moments=None, stat=None, mode=screen_mode(mode))
                 dc = min(dc, xr["DC"])
             if not _AR.dc_ok(dc):                                       # follow-up 2026-12-11: B29 basis (2 dp default)
                 hits.append((dc, "force-controlled %s action exceeds capacity: column %s @ z %.0f in, D/C %s with this record's peak demand (16.4.1.1 item 3)"

@@ -194,10 +194,10 @@ def _rec(i, status="completed", drift=0.01, P=300.0, Mx=2000.0, My=200.0):
     return r
 
 
-def _eval(results, planned=None, rc="I_II", suite_size=11, early=None):
+def _eval(results, planned=None, rc="I_II", suite_size=11, early=None, ch16=None):
     from nlrha import acceptance as AC
     split = dict(sum_D=1000.0, sum_Lexp=200.0, no_live_case_needed=False)
-    return AC.evaluate(results, _col_pkg(), _ch16(), {7: 200.0}, split, 1.5, Ie=1.0, rc=rc, prm={"material": {"Fy_ksi": 50.0, "Ry_expected": 1.1}},
+    return AC.evaluate(results, _col_pkg(), ch16 or _ch16(), {7: 200.0}, split, 1.5, Ie=1.0, rc=rc, prm={"material": {"Fy_ksi": 50.0, "Ry_expected": 1.1}},
                        planned=planned, suite_size=suite_size, early_abort=early)
 
 
@@ -244,7 +244,8 @@ def test_flexure_makes_fc_check_stricter_than_axial_only():
     row = acc["force_controlled_columns"][0]
     assert row["DC"] > row["DC_axial"] * 1.5 and row["DC_envelope"] >= row["DC"] - 1e-12
     assert acc["verdict"]["status"] in ("ACCEPTABLE", "NOT ACCEPTABLE")
-    acc = _eval([_rec(i) for i in range(11)], planned=[dict(record="R%d" % i) for i in range(11)])
+    chi = _ch16(); chi["force_controlled"]["column_flexure_interaction"] = "informative"     # explicit option since 2026-12-11
+    acc = _eval([_rec(i) for i in range(11)], planned=[dict(record="R%d" % i) for i in range(11)], ch16=chi)
     ri = acc["force_controlled_columns"][0]
     assert ri["DC"] == pytest.approx(ri["DC_axial"]) and ri["DC_C3_9_info"] == pytest.approx(row["DC"])
     assert acc["verdict"]["column_flexure_interaction"] == "informative"

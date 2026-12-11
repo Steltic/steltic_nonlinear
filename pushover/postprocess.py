@@ -666,6 +666,8 @@ def _census_drifts(run, hinges, i):
         mon = h.get("form") or ("axial" if h["kind"] == "brace" else "zeroLength")
         if brb:
             mon = "axial, TOTAL deformation (Table C3.3 limits = (1 + n) x Delta_y)"
+        elif h["kind"] == "brace" and getattr(s, "acceptance_measure", "total") == "plastic":     # final 2026-12-11, item B
+            mon = "axial, TOTAL deformation (Table C3.4 IO/LS/CP = Delta_y + plastic limit, C3.4a.1.b; range d total)"
         elif h["kind"] == "link":
             mon = "link shear spring, plastic deformation gamma_p x e (in; Table C2.4 limits x e)"
         g = groups.setdefault(key, dict(kind=h["kind"], section=h["section"], z_in=round(h["z"]), n=0, n_yielded=0,
@@ -772,6 +774,9 @@ def acceptance(run, hinges, disp, level_name, prm=None):
     fcb = ebf_brace_fc_nsp(run, i, prm)                              # NL-R2-22
     if fcb:
         out["ebf_brace_fc"] = fcb
+    brg = brace_range_nsp(run, hinges, i, prm)                       # final 2026-12-11, item B
+    if brg:
+        out["brace_range"] = brg
     out.update(status=EVALUATED, evaluated=True, acceptable=None,
                note="%d monitored components (%s) at roof u = %.2f in >= delta_t %.2f in"
                     % (sum(kinds.values()), ", ".join("%d %s" % (v, k) for k, v in sorted(kinds.items())), out["roof_disp_in"], disp))
@@ -779,6 +784,40 @@ def acceptance(run, hinges, disp, level_name, prm=None):
 
 
 EBF_GAMMA_CRITICAL = 1.3        # ASCE 41-23 Table 7-8: critical force-controlled action
+
+
+def brace_range_nsp(run, hinges, i, prm=None):
+    """Final 2026-12-11 (item B): buckling braces judged on the PLASTIC axial deformation (AISC 342-22 C3.4a.1.b, Table
+    C3.4 IO / LS / CP; hinge_models.brace_spec acceptance_measure = plastic) are also checked against the modelling range
+    d = n Delta (Table C3.4, TOTAL axial deformation; grounded nlfinal-002 q1) at delta_t: total / b_c (shortening) or
+    total / b_t (elongation). Before this fix the CP check compared the TOTAL deformation with n Delta, which is this
+    range check; keeping it in the BPON verdict keeps the NSP at least as strict as before (nsp.brace_range_check, default
+    true; false reports it only). Deformation beyond the modelling range is outside the backbone the analysis rests on.
+    None when no brace uses the plastic measure."""
+    tags = run.get("hinge_tags") or []
+    try:
+        pl = run["rec"]["hinge_pl"][i]
+    except (KeyError, IndexError, TypeError):
+        return None
+    rows = []
+    for j, t in enumerate(tags):
+        h = hinges.get(t) or {}
+        s = h.get("spec")
+        if h.get("kind") != "brace" or h.get("brb") or getattr(s, "acceptance_measure", "total") != "plastic":
+            continue
+        d = float(pl[j]); b = s.b_t if d > 0 else s.b_c
+        if not b or b <= 0:
+            continue
+        rows.append(dict(tag=t, section=h.get("section"), z_in=round(h.get("z", 0.0)), deformation_in=d, b_in=b,
+                         sense="elongation" if d > 0 else "shortening", DC=abs(d) / b))
+    if not rows:
+        return None
+    on = bool(((prm or {}).get("nsp") or {}).get("brace_range_check", True))
+    gov = max(rows, key=lambda r: r["DC"])
+    return dict(n=len(rows), worst=gov["DC"], governing=gov, rows=sorted(rows, key=lambda r: -r["DC"])[:20], in_verdict=on,
+                basis=("AISC 342-22 Table C3.4 modelling range d = n Delta (total axial deformation) at delta_t; IO / LS / CP on "
+                       "the plastic axial deformation (C3.4a.1.b); %s" % ("in the BPON verdict (nsp.brace_range_check)" if on
+                                                                         else "reported only (nsp.brace_range_check = false)")))
 
 
 def ebf_brace_fc_nsp(run, i, prm=None):
@@ -840,6 +879,9 @@ def level_verdict(acc, perf):
         from . import column_fc as CFC
         if CFC.fails(cf):
             return False
+    brg = acc.get("brace_range")                                    # final 2026-12-11 item B: Table C3.4 range d
+    if brg and brg.get("in_verdict") and brg.get("worst") is not None and not AR.dc_ok(brg["worst"]):
+        return False
     fcb = acc.get("ebf_brace_fc")                                   # NL-R2-22: force-controlled EBF braces
     if fcb and not AR.dc_ok((fcb.get("worst_DC") or {}).get(perf if perf in ("CP", "LS", "IO") else "LS", 0.0)):
         return False

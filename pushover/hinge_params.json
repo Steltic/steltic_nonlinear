@@ -122,7 +122,6 @@
     "Fy_ksi": 50.0,
     "Ry_expected": 1.3,
     "K_effective": 1.0,
-    "Pcr_expected_factor": 1.14,
     "lambda_hd_coef": 0.65,
     "tension_only": false,
     "compression": {

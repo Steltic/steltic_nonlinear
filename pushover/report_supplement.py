@@ -386,6 +386,15 @@ def write(outdir, pkg, prm, runs, results, gravity_table, hinge_stats, elapsed_s
                             g["DC_IO"], g["DC_LS"], g["DC_CP"], g.get("DC_" + perf) or 0.0))
             H.append("</table>")
             H.append(_column_fc_html(acc.get("column_fc"), lvl))                      # B7
+            brg = acc.get("brace_range")                                               # final 2026-12-11, item B
+            if brg:
+                gv = brg["governing"]
+                H.append('<p class="note"><b>Buckling braces, Table C3.4 modelling range d at %s:</b> worst total / d %s (%s @ z %d in, %s %.3f in vs d %.3f in; %d braces). '
+                         'IO / LS / CP above are judged on the plastic axial deformation, total minus &Delta;<sub>y</sub> (AISC 342-22 C3.4a.1.b, Eqs. C3-1 / C3-2); '
+                         'the limits shown are &Delta;<sub>y</sub> + the Table C3.4 value because the monitor records the total deformation; &Delta; = P<sub>CE</sub>L<sub>c</sub>/(EA<sub>g</sub>) (Eq. C3-2, user decision 2026-12-11), '
+                         'the elastic part over a longer work-point element subtracted, plastic allowances not scaled by L/L<sub>c</sub>. %s.</p>'
+                         % (lvl, _tag(_AR.dc_ok(brg["worst"]), "%.2f" % brg["worst"], "%.2f — beyond d" % brg["worst"]), gv["section"], gv["z_in"], gv["sense"],
+                            abs(gv["deformation_in"]), gv["b_in"], brg["n"], brg["basis"]))
             H.append('<figure><img src="%s"><figcaption>Mechanism census at %s — a beam-hinging (strong-column) mechanism shows blue bars at every level and red '
                      'only at the base; red bars mid-height indicate column hinging (story mechanism) and must be reconciled with the AISC 341 SCWB check in the '
                      'main report.</figcaption></figure>' % (fig_hinges(run, R["hinges"], acc, lvl), lvl))
@@ -515,7 +524,7 @@ def _column_fc_html(cf, lvl):
             "%d columns, %d in tension not checked). %s. %s.%s</p>"
             "<table><tr><th>col</th><th>section</th><th>z (in)</th><th>end</th><th>P<sub>UF</sub> (kip)</th><th>M<sub>Ux</sub> · M<sub>Uy</sub> (k-in)</th>"
             "<th>M<sub>Cx</sub> · M<sub>Cy</sub> (k-in)</th><th>γχ</th><th>C3-9 without / with 0.15 permission</th><th>C3-10</th><th>C3-11</th><th>D/C</th><th>demand</th></tr>%s</table>"
-            % (lvl, cf["perf"], "in the verdict" if cf["mode"] == "verdict" else "INFORMATIVE (nsp.column_fc_check)",
+            % (lvl, cf["perf"], "in the verdict, counted (ruling 7)" if cf["mode"] == "verdict" else "INFORMATIVE (nsp.column_fc_check)",
                _tag(_AR.dc_ok(w["DC"]), "%.2f" % w["DC"], "%.2f — NG" % w["DC"]), w["C3_9"], w["C3_10"], w["C3_11"], cf["n"], cf.get("n_tension", 0),
                cf["basis"], cf["permission"],
                (" Orthogonal 30%% forces added (7.2.6.1): %s." % ", ".join(cf["companions"])) if cf.get("companions") else "", rows))

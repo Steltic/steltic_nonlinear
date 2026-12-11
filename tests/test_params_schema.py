@@ -140,12 +140,16 @@ def test_template_brace_is_table_C3_4_and_printed_cells_are_used():
     prm["brace_axial"]["tension"]["n_expr"] = "8.0"
     b = HM.brace_spec("HSS8X8X1/2", 200.0, prm)
     assert b.slenderness_class == "C3.4_rect_HSS"
-    assert b.IO == pytest.approx(1.5 * b.dc) and b.LS == pytest.approx(0.7 * 6 * b.dc) and b.CP == pytest.approx(6 * b.dc)
-    assert b.IO_t == pytest.approx(1.5 * b.dT) and b.LS_t == pytest.approx(0.7 * 8 * b.dT) and b.CP_t == pytest.approx(8 * b.dT)
+    # final 2026-12-11 (item B): IO / LS / CP are PLASTIC axial deformations (Table C3.4, C3.4a.1.b), stored as
+    # Delta_y + the printed cell because the monitors record the total deformation (tests/test_final_brace_measure.py)
+    yc, yt = b.dy_c_acc, b.dy_t_acc
+    assert b.IO - yc == pytest.approx(1.5 * b.dc) and b.LS - yc == pytest.approx(0.7 * 6 * b.dc) and b.CP - yc == pytest.approx(6 * b.dc)
+    assert b.IO_t - yt == pytest.approx(1.5 * b.dT) and b.LS_t - yt == pytest.approx(0.7 * 8 * b.dT) and b.CP_t - yt == pytest.approx(8 * b.dT)
+    assert b.b_c == pytest.approx(6 * b.dc) and b.b_t == pytest.approx(8 * b.dT)          # d = n Delta, total
     assert b.c_c == pytest.approx(0.2) and b.c_t == pytest.approx(1.0)
     prm["brace_axial"]["tension_only"] = True                     # Table C3.4 note [d]
     b2 = HM.brace_spec("HSS8X8X1/2", 200.0, prm)
-    assert b2.CP == pytest.approx(b.CP / 2)
+    assert b2.CP - yc == pytest.approx((b.CP - yc) / 2)
 
 
 def test_legacy_brace_form_is_never_verified():
