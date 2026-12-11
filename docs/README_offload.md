@@ -147,6 +147,17 @@ their session folders.
 **Status.** A run in which any VM errored or was stopped before it returned results is `incomplete` (exit 6), never
 `complete`. The steps that did finish on other VMs are still merged, and they carry the offload disclosure.
 
+**Colab slots (RF-17).** The account has a concurrent-session limit, and concurrent jobs share it through one slot
+queue: `$SNL_OFFLOAD_SLOTS`, else `$SNL_JOBS/_colab_offload/slots.json`, else `~/.steltic/colab_offload_slots.json`.
+- Each VM takes a slot before it is allocated and gives it back after its stop. Waiters are served in ticket order:
+  earlier runs first, then the NLRHA shards and `agg` ahead of `po`.
+- "Allocation refused (precondition failed)" records the limit, which is the number of active `colab sessions` at the
+  refusal; it is never hard-coded. The VM then waits with exponential backoff.
+- The slot wait and the retries share one cap per VM: `--alloc-wait-min`, default 360; 0 fails on the first refusal.
+- If tier 2 was chosen automatically and fewer than 2 slots are free, the run uses tier 1. An explicit `--tier 2`
+  queues its VMs, which then run one after another.
+- `snl offload slots` shows the queue. `--session-limit` or `$SNL_COLAB_SESSION_LIMIT` sets the limit explicitly.
+
 ## Results, merge and disclosure
 
 **Where results land.** Each VM's results land in `colab_offload/sessions/<session>/results/`.

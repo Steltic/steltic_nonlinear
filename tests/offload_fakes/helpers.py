@@ -24,8 +24,11 @@ def no_network(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def clean_offload_env(monkeypatch):
+def clean_offload_env(monkeypatch, tmp_path):
     monkeypatch.delenv("SNL_NLRHA_ONLY_RECORDS", raising=False)
+    # RF-17: every test gets its own account-wide slot registry (never the real $SNL_JOBS one)
+    monkeypatch.setenv("SNL_OFFLOAD_SLOTS", str(tmp_path / "_slots" / "slots.json"))
+    monkeypatch.delenv("SNL_COLAB_SESSION_LIMIT", raising=False)
     monkeypatch.delenv("NLRHA_RESUME_ONLY", raising=False)
 
 

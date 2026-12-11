@@ -31,6 +31,7 @@ from . import bundle as B
 from . import colab as C
 from . import remote as R
 from . import settings as S
+from . import slots as SL
 
 RC_OK, RC_ERROR, RC_REMOTE_FAILED, RC_STOP_UNCONFIRMED, RC_INCOMPLETE, RC_CANCELLED = 0, 1, 2, 4, 6, 130
 # noblocks (2026-12-12): exit codes 3 (no consent) and 5 (kill switch) are retired with the consent gate and the kill switch
@@ -174,8 +175,22 @@ class Ctx:
         self.echo = echo
         self.reports: list[dict] = []                          # every slice report, also of a slice that raised
         self.constraints_text = pathlib.Path(plan["constraints"]["path"]).read_text(encoding="utf-8")
+        # RF-17: the account-wide Colab slot queue (shared by every job on this computer) and the allocation wait cap
+        self.slots = SL.SlotRegistry(override_limit=int(getattr(opts, "session_limit", 0) or 0) or None)
+        self.run_epoch = time.time()                           # queue ticket: earlier runs first, then priority, then arrival
+        self.alloc_wait_s = 60.0 * float(getattr(opts, "alloc_wait_min", DEFAULT_ALLOC_WAIT_MIN) or 0)
+        self.alloc_backoff_s = float(getattr(opts, "alloc_backoff_s", DEFAULT_ALLOC_BACKOFF_S) or DEFAULT_ALLOC_BACKOFF_S)
+        self.alloc_backoff_max_s = float(getattr(opts, "alloc_backoff_max_s", DEFAULT_ALLOC_BACKOFF_MAX_S) or DEFAULT_ALLOC_BACKOFF_MAX_S)
+        self.slot_poll_s = float(getattr(opts, "slot_poll_s", DEFAULT_SLOT_POLL_S) or DEFAULT_SLOT_POLL_S)
 
 
+# RF-17 (Ex8 route C attempt 3, 2026-12-12): "Allocation refused (precondition failed)" while another job held the account's
+# concurrent-session limit. A refused allocation now waits (slot queue + exponential backoff) up to a configurable cap.
+DEFAULT_ALLOC_WAIT_MIN = 360.0      # cap on the wait for a slot / after refusals, per VM (0 = fail on the first refusal)
+DEFAULT_ALLOC_BACKOFF_S = 60.0
+DEFAULT_ALLOC_BACKOFF_MAX_S = 900.0
+DEFAULT_SLOT_POLL_S = 30.0
+SLICE_PRIORITY = {"n1": 0, "n2": 0, "agg": 0, "single": 0, "po": 1}   # with few slots the NLRHA shards go before "po"
 DEFAULT_UPLOAD_CHUNK_MB = 8.0      # RF-11: Ex8 loop 0 -- a 29.5 MB bundle failed `colab upload` three times (write timeout)
 
 
@@ -227,8 +242,43 @@ def run_slice(ctx: Ctx, role: str, session: str, tar_path, uploaded: dict, argv:
     ctx.reg.update(session, run_id=run_id, role=role, state="allocating", config=str(sdir / "colab_config.json"), argv=argv)
     allocated = False
     t0 = time.time()
+    slot_held = False
     try:
-        cp = cli.new(session, high_mem=not o.standard_shape)
+        # RF-17: queue for an account-wide slot, then allocate; a refusal ("precondition failed") records the detected
+        # session limit, gives the slot back and waits (exponential backoff, same ticket) up to --alloc-wait-min
+        deadline = t0 + ctx.alloc_wait_s
+        ticket = [ctx.run_epoch, SLICE_PRIORITY.get(role, 1), time.time()]
+        rep["slot"] = {"registry": str(ctx.slots.path), "wait_s": 0.0, "refusals": 0}
+        delay = ctx.alloc_backoff_s
+        while True:
+            ctx.reg.update(session, state="queued")
+            rep["slot"]["wait_s"] += ctx.slots.acquire(session, job=ctx.job.name, role=role, ticket=ticket, deadline=deadline,
+                                                       cancel=ctx.cancel, poll_s=ctx.slot_poll_s, echo=ctx.echo)
+            slot_held = True
+            ctx.reg.update(session, state="allocating")
+            cp = cli.new(session, high_mem=not o.standard_shape)
+            detail = ((cp.stdout or "") + (cp.stderr or "")).strip()[-400:]
+            if cp.returncode == 0 or not SL.is_refusal(detail):
+                break
+            listing = cli.assignments()
+            got = ctx.slots.record_refusal(session, None if listing is None else len(listing))
+            rep["slot"]["refusals"] += 1
+            rep["slot"]["limit_detected"] = got["limit"]
+            ctx.slots.release(session)
+            slot_held = False
+            if ctx.alloc_wait_s <= 0 or time.time() + delay > deadline:
+                raise C.ColabError("allocation of %s refused %d time(s) (account session limit %s; %s active) and the allocation "
+                                   "wait cap (--alloc-wait-min %.0f) is reached: %s"
+                                   % (session, rep["slot"]["refusals"], got["limit"], got["active"], ctx.alloc_wait_s / 60, detail))
+            ctx.echo("[offload] allocation of %s refused (account session limit now %s, %s active); retrying in %.0f s"
+                     % (session, got["limit"], got["active"], delay))
+            ctx.reg.update(session, state="refused_waiting")
+            w0 = time.time()
+            if ctx.cancel.wait(delay):
+                raise Cancelled("cancelled on this computer while %s waited after an allocation refusal" % session)
+            rep["slot"]["wait_s"] += round(time.time() - w0, 1)
+            delay = min(delay * 2, ctx.alloc_backoff_max_s)
+        rep["slot"]["wait_s"] = round(rep["slot"]["wait_s"], 1)
         shape = "standard" if o.standard_shape else "high-mem"
         if cp.returncode != 0:
             detail = ((cp.stdout or "") + (cp.stderr or "")).strip()[-400:]
@@ -242,6 +292,7 @@ def run_slice(ctx: Ctx, role: str, session: str, tar_path, uploaded: dict, argv:
                 raise C.ColabError("could not allocate a standard CPU VM for %s: %s" % (session, ((cp.stdout or "") + (cp.stderr or ""))[-400:]))
             shape = "standard (fallback)"
         allocated = True
+        ctx.slots.note_allocated(session)
         rep["shape"] = shape
         rep["endpoint"] = cli.endpoint(session)
         ctx.reg.update(session, state="allocated", endpoint=rep["endpoint"], shape=shape)
@@ -318,6 +369,8 @@ def run_slice(ctx: Ctx, role: str, session: str, tar_path, uploaded: dict, argv:
         if allocated:
             rep.update(stop_and_confirm(cli, session, rep.get("endpoint"), ctx.reg, ctx.echo))
             rep["timings"]["vm_s"] = round(time.time() - t0, 1)
+        if slot_held:
+            ctx.slots.release(session)
         rep["sdir"] = str(sdir)
         S.write_json(sdir / "slice_report.json", rep)
         ctx.reports.append(rep)
@@ -517,12 +570,29 @@ def run(job, opts, client_factory=None, echo=print) -> int:
     n_members = _count_members(job)
     tier = opts.tier
     resume_only = bool(getattr(opts, "resume_only", False))       # RF-10: tier-1 aggregation only
+    tier_reason = "--tier %s" % tier
     if tier == "auto":
         tier = "1" if resume_only else ("2" if ("nlrha" in steps and n_members >= opts.tier2_member_threshold) else "1")
+        tier_reason = "auto: " + ("--resume-only" if resume_only else "member count %d vs threshold %d" % (n_members, opts.tier2_member_threshold))
     run_id = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
     slug = "".join(c if c.isalnum() else "-" for c in job.name.lower()).strip("-")[:14] or "job"
     base_cli = client_factory(config=None)
     usage_before = base_cli.usage()
+    # RF-17: tier 2 needs two slots for the NLRHA shards to run side by side. With fewer free slots an automatic choice
+    # falls back to tier 1 (one VM); an explicit --tier 2 keeps its shards, which then queue and run one after another.
+    listing0 = base_cli.assignments()
+    free0 = ctx.slots.free_now(None if listing0 is None else len(listing0))
+    slots_info = dict(ctx.slots.snapshot(), free_at_start=free0)
+    if tier == "2" and free0 is not None and free0 < 2:
+        if opts.tier == "auto":
+            tier = "1"
+            tier_reason += "; tier 1 because only %d Colab slot(s) free of %s (RF-17)" % (free0, slots_info["limit"])
+            echo("[offload] only %d Colab slot(s) free (account limit %s): tier 1 instead of tier 2" % (free0, slots_info["limit"]))
+        else:
+            tier_reason += "; only %d slot(s) free of %s: the shards queue and run sequentially" % (free0, slots_info["limit"])
+            echo("[offload] only %d Colab slot(s) free (account limit %s): the tier-2 VMs queue for slots and run one after another"
+                 % (free0, slots_info["limit"]))
+    slots_info["tier_reason"] = tier_reason
     resume = not opts.no_resume
     t0 = time.time()
     slices, status, warnings = ctx.reports, "complete", []
@@ -685,7 +755,7 @@ def run(job, opts, client_factory=None, echo=print) -> int:
             not any(s.get("stop_confirmed") is False for s in slices)
         record = {
             "schema": "snl-offload-run-1", "run_id": run_id, "completed": S.utc_now(), "status": status, "job": str(job),
-            "tier": tier, "resume_only": resume_only, "member_count": n_members, "steps": steps, "bundle_sha256": plan["bundle_sha256"],
+            "tier": tier, "tier_reason": tier_reason, "slots": slots_info, "resume_only": resume_only, "member_count": n_members, "steps": steps, "bundle_sha256": plan["bundle_sha256"],
             "pins": plan["pins"], "constraints_sha256": plan["constraints"]["sha256"],
             "overlays": plan["overlays"], "upload_scan": plan.get("upload_scan", "none"),
             "remote_args": plan["remote_args"], "wall_s": round(time.time() - t0, 1),
