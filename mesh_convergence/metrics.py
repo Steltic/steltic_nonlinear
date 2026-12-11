@@ -9,8 +9,24 @@ def _load(path: str) -> Any:
         return json.load(f)
 
 
-def from_nsp(pushover_dir: str, direction: str = "X", hazard: str = "BSE-2N") -> dict:
-    """Primary NSP metrics from pushover_package.json."""
+def from_nsp(pushover_dir: str, direction: Optional[str] = None, hazard: str = "BSE-2N") -> dict:
+    """Primary NSP metrics from pushover_package.json.
+
+    B23: direction None (the ladder) -> BOTH directions, keys Te_X / Vy_X / Vpeak_X / delta_t_X and the same for Y. The
+    period is the NSP effective period Te (ASCE 41-23 7.4.3.2.4), labelled Te -- not the elastic T1. A direction given
+    -> that direction only, legacy keys (T1 = Te when the package gives Te) plus Te."""
+    if direction is None:
+        out = dict(hazard=hazard, directions=[])
+        for d in ("X", "Y"):
+            r = from_nsp(pushover_dir, d, hazard)
+            if r.get("error"):
+                return r
+            if all(r.get(k) is None for k in ("Te", "Vy", "Vpeak", "delta_t")):
+                continue
+            out["directions"].append(d)
+            for k in ("Te", "Vy", "Vpeak", "delta_t"):
+                out["%s_%s" % (k, d)] = r.get(k)
+        return out
     path = os.path.join(pushover_dir, "pushover_package.json")
     if not os.path.exists(path):
         return dict(error="missing pushover_package.json", path=path)
@@ -25,13 +41,14 @@ def from_nsp(pushover_dir: str, direction: str = "X", hazard: str = "BSE-2N") ->
         run = block or {}
         block = (pkg.get("results") or {}).get(direction) or block or {}
     nsp = (block.get("nsp") or {}).get(hazard) or (block.get("nsp") or {})
-    # T1 from modal / Te
-    T1 = nsp.get("Te") or nsp.get("T1") or (run.get("T1") if isinstance(run, dict) else None)
+    # the NSP effective period Te (B23: labelled Te; T1 kept as the legacy key)
+    Te = nsp.get("Te")
+    T1 = Te or nsp.get("T1") or (run.get("T1") if isinstance(run, dict) else None)
     Vy = nsp.get("Vy")
     p695 = block.get("p695") or {}
     Vpeak = p695.get("Vmax_kip") or nsp.get("Vd") or nsp.get("Vpeak")
     delta_t = nsp.get("target_disp_in") or nsp.get("delta_t")
-    return dict(T1=T1, Vy=Vy, Vpeak=Vpeak, delta_t=delta_t, direction=direction, hazard=hazard)
+    return dict(T1=T1, Te=T1, Te_source=("Te" if Te else "T1 (no Te in the package)"), Vy=Vy, Vpeak=Vpeak, delta_t=delta_t, direction=direction, hazard=hazard)
 
 
 def governing_fc_column(fc_rows) -> dict | None:
@@ -270,10 +287,20 @@ def from_nlrha(nlrha_dir: str) -> dict:
         n_un_i = int(n_un) if n_un is not None else None
     except (TypeError, ValueError):
         n_un_i = None
-    # Gate A helper: accepted = records - unacceptable when both known
+    # B15: Gate A counts -- accepted = completed AND acceptable; incomplete / not-run records are not accepted
+    per = acc.get("per_record") or pkg.get("per_record") or []
+    n_inc = v.get("n_incomplete")
+    if n_inc is None:
+        n_inc = sum(1 for p in per if p.get("status") == "incomplete")
+    n_suite = v.get("n_suite") or (len((acc.get("meta") or pkg.get("meta") or {}).get("planned") or []) or None)
+    n_not_run = v.get("n_not_run")
+    if n_not_run is None:
+        n_not_run = len(acc.get("records_not_run") or pkg.get("records_not_run") or [])
     n_accepted = None
-    if n_rec_i is not None and n_un_i is not None:
-        n_accepted = n_rec_i - n_un_i
+    if per:
+        n_accepted = sum(1 for p in per if p.get("status") == "completed" and not p.get("unacceptable"))
+    elif n_rec_i is not None and n_un_i is not None:
+        n_accepted = n_rec_i - n_un_i - int(n_inc or 0)
     n_fc = len(fc_rows)
     fc_ok = v.get("force_controlled_ok")
     # Vacuous True with empty FC columns / null DC is invalid for Gate B.
@@ -317,6 +344,13 @@ def from_nlrha(nlrha_dir: str) -> dict:
         n_records=n_rec_i,
         n_unacceptable=n_un_i,
         n_accepted=n_accepted,
+        n_incomplete=int(n_inc or 0),
+        n_not_run=int(n_not_run or 0),
+        n_suite=n_suite,
+        unacceptable_allowed=v.get("unacceptable_allowed"),
+        risk_category=(acc.get("limits") or pkg.get("limits") or {}).get("risk_category"),
+        n_nc=sum(1 for p in per if p.get("status") == "nonconvergence"),
+        status=v.get("status"),
         ACCEPTABLE=bool(v.get("overall")) if "overall" in v else v.get("ACCEPTABLE"),
         early_aborted=bool((acc.get("meta") or pkg.get("meta") or {}).get("early_aborted")),
         per_record_fc=(acc.get("per_record_fc") or pkg.get("per_record_fc") or []),
@@ -333,17 +367,21 @@ def from_ddm(ddm_dir: str) -> dict:
         return dict(error="missing ddm_results.json", path=path)
     d = _load(path)
     runs = d.get("runs") or []
+    # B23: each metric is its own minimum over the runs -- lambda_u over all runs, lambda_G over the gravity runs, and
+    # phi_s x lambda_u as the minimum PRODUCT (not the product of the minimum-lambda_u run)
     lambda_u = lambda_G = phi_s_lu = None
+    gov = dict(lambda_u=None, lambda_G=None, phi_s_lambda_u=None)
     for r in runs:
         kind = (r.get("kind") or "").lower()
-        lu = r.get("lambda_u") or r.get("lam_u")
+        lu = r.get("lambda_u") if r.get("lambda_u") is not None else r.get("lam_u")
         phi = (r.get("phi") or {}).get("phi_s")
         prod = (phi * lu) if (phi is not None and lu is not None) else r.get("phi_s_lambda_u")
-        if kind == "gravity" or "gravity" in (r.get("label") or "").lower():
-            if lambda_G is None:
-                lambda_G = lu
-        if lu is not None:
-            if lambda_u is None or lu < lambda_u:
-                lambda_u = lu
-                phi_s_lu = prod
-    return dict(lambda_u=lambda_u, lambda_G=lambda_G, phi_s_lambda_u=phi_s_lu)
+        lab = r.get("label") or r.get("combo") or r.get("id")
+        if (kind == "gravity" or "gravity" in str(r.get("label") or "").lower()) and lu is not None:
+            if lambda_G is None or lu < lambda_G:
+                lambda_G = lu; gov["lambda_G"] = lab
+        if lu is not None and (lambda_u is None or lu < lambda_u):
+            lambda_u = lu; gov["lambda_u"] = lab
+        if prod is not None and (phi_s_lu is None or prod < phi_s_lu):
+            phi_s_lu = prod; gov["phi_s_lambda_u"] = lab
+    return dict(lambda_u=lambda_u, lambda_G=lambda_G, phi_s_lambda_u=phi_s_lu, governing_runs=gov)

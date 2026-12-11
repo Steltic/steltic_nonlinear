@@ -55,7 +55,7 @@ def _dir_limit(lim, j, key="mean_limit"):
 
 
 def record_status(r):
-    """completed | nonconvergence | incomplete | not_run. Results written before NL-17 carry no `status`: a
+    """completed | nonconvergence | incomplete | collapse (B17 option) | not_run. Results written before NL-17 carry no `status`: a
     "crawl abort" there was a run of CONVERGED micro-steps cut short by a wall-time heuristic -> incomplete."""
     st = r.get("status")
     if st:
@@ -148,6 +148,59 @@ def interaction_mode(ch16):
     m = str(((ch16 or {}).get("force_controlled") or {}).get("column_flexure_interaction", "informative")).strip().lower()
     if m not in INTERACTION_MODES:
         raise ValueError("ch16_params force_controlled.column_flexure_interaction must be one of %s, not %r" % (INTERACTION_MODES, m))
+    return m
+
+
+FC_CLASSES = ("critical", "ordinary", "noncritical")
+
+
+def _sec_key(section):
+    return str(section or "").strip().upper().replace(" ", "")
+
+
+def fc_action_class(ch16, kind, section=None, z_in=None, override=None):
+    """B1: the action class (critical | ordinary | noncritical) of a force-controlled action -- ASCE 7-22 16.4.2 /
+    16.4.2.1 with the 11.2 definitions (grounded: plan nlfix-nlrha-001 q1, q9r1). The designation is the engineer's
+    (USER DECISION): ch16 force_controlled.action_class by_group {"SECTION@z": cls} > by_section {"SECTION": cls} >
+    the kind default ("columns", "ebf_braces"); `override` = the same mapping from --fc-class (wins). Defaults: columns
+    ordinary (the previous behaviour, phi 0.9), EBF braces critical (AISC 341-22 Table A-1.7.3)."""
+    ac = dict(((ch16 or {}).get("force_controlled") or {}).get("action_class") or {})
+    for k, v in (override or {}).items():
+        if k in ("by_group", "by_section"):
+            ac[k] = dict(ac.get(k) or {}, **v)
+        else:
+            ac[k] = v
+    cls = None
+    if section is not None:
+        sk = _sec_key(section)
+        grp = {_sec_key(k.split("@")[0]) + "@" + k.split("@")[1].strip(): v for k, v in (ac.get("by_group") or {}).items() if "@" in k}
+        if z_in is not None:
+            cls = grp.get("%s@%.0f" % (sk, z_in))
+        cls = cls or {_sec_key(k): v for k, v in (ac.get("by_section") or {}).items()}.get(sk)
+    cls = str(cls or ac.get(kind) or ("critical" if kind == "ebf_braces" else "ordinary")).strip().lower()
+    if cls not in FC_CLASSES:
+        raise ValueError("force-controlled action class %r for %s %s is not one of %s" % (cls, kind, section or "", FC_CLASSES))
+    return cls
+
+
+def fc_phi(ch16, cls):
+    """B1: phi of 16.4.2.1 for the action class (grounded: plan nlfix-nlrha-001 q1) -- Critical: the material
+    standard's phi (AISC 360-22 for steel, force_controlled.phi_material_standard); Ordinary 0.9; Noncritical 1.0."""
+    fc = (ch16 or {}).get("force_controlled") or {}
+    if cls == "critical":
+        return float(fc.get("phi_material_standard", 0.9))
+    if cls == "noncritical":
+        return float(fc.get("phi_noncritical", 1.0))
+    return float(fc.get("phi_ordinary", 0.9))
+
+
+def fc_B_mode(ch16):
+    """B1: '1.0' (default) or 'expected' (B = 0.9 Rne / Rn, Rne with Fye = Ry Fy) -- 16.4.2.1 permits both."""
+    m = str(((ch16 or {}).get("force_controlled") or {}).get("B_mode", "1.0")).strip().lower()
+    if m in ("1", "1.0", "one"):
+        return "1.0"
+    if m != "expected":
+        raise ValueError("ch16_params force_controlled.B_mode must be '1.0' or 'expected', not %r" % m)
     return m
 
 
@@ -354,7 +407,15 @@ def _column_caps(pkg, c, prm, phi_col, B):
     if dl:
         notes.append("%s: Lcx %.0f / Lcy %.0f / Lb %.0f in from the HR design (%s)" % (sec, dl["Lcx"], dl["Lcy"], dl["Lb"], dl["source"]))
     A = SDB.props(sec)["A"]
-    return sec, e, L, KLr, notes, dict(phiPn=phi_col * B * Pn, phiTn=phi_col * B * Fy * A, phiMnx=phi_col * B * Mnx, phiMny=phi_col * B * Mny,
+    if B == "expected":                                           # B1: B = 0.9 Rne / Rn, Rne with Fye = Ry Fy (16.4.2.1)
+        Pne = column_Pn(sec, L, Fy=Ry * Fy, **({"Lcx": dl["Lcx"], "Lcy": dl["Lcy"]} if dl else {}))[0]
+        BP, BT = 0.9 * Pne / Pn, 0.9 * Ry
+        BMx, BMy = (0.9 * Mcx / Mnx if Mnx else 0.9), (0.9 * Mcy / Mny if Mny else 0.9)
+        notes.append("%s: B = 0.9 Rne/Rn (Fye = Ry Fy): %.2f compression, %.2f tension, %.2f / %.2f flexure" % (sec, BP, BT, BMx, BMy))
+    else:
+        BP = BT = BMx = BMy = float(B)
+    return sec, e, L, KLr, notes, dict(phiPn=phi_col * BP * Pn, phiTn=phi_col * BT * Fy * A, phiMnx=phi_col * BMx * Mnx, phiMny=phi_col * BMy * Mny, phi=phi_col,
+                                       B=(B if B == "expected" else float(B)),
                                        MCEx=Mcx, MCEy=Mcy, Pye=Ry * Fy * A, Pn=Pn, Fy=Fy,
                                        Lcx=(dl or {}).get("Lcx", L), Lcy=(dl or {}).get("Lcy", L), Lb=Lb,
                                        length_source=(dl or {}).get("source", "member length, K = 1 (no per-axis bracing in the package)"))
@@ -663,9 +724,175 @@ def _per_record_fc_and_governing(results, per, col_table, grav_split, SMS, Ie, c
     return per_record_fc, candidates
 
 
-def evaluate(results, pkg, ch16, PG16, grav_split, SMS, Ie=1.0, phi_col=0.9, B=1.0, rc="I_II", prm=None, planned=None, suite_size=None,
-             early_abort=None, snow_col=None):
+def evaluate(results, pkg, ch16, PG16, grav_split, SMS, Ie=1.0, phi_col=None, B=None, rc="I_II", prm=None, planned=None, suite_size=None,
+             early_abort=None, snow_col=None, fc_class=None, gm=None):
+    """ASCE 7-22 16.4 scorecard of a suite (see _evaluate_core), with B1: a record whose demand on a Critical or Ordinary
+    force-controlled action exceeds its capacity is an unacceptable response (16.4.1.1 item 3; grounded: plan
+    nlfix-nlrha-001 q15). The per-record exceedances are found on the first evaluation; when force_controlled.
+    per_record_unacceptable.apply is true (default) and a record not already unacceptable exceeds, the suite is evaluated
+    again with those records flagged (the 16.4 statistic then becomes 120 % of the median of the acceptable records, not
+    less than their mean). apply=false keeps the earlier behaviour: the exceedances are reported, not counted.
+    phi_col / B: None = from the action class / B_mode of ch16 (B1); a number = that value for every column (legacy callers).
+    fc_class: --fc-class overrides of the action classes ({"columns": "critical", "by_section": {...}, ...})."""
+    kw = dict(Ie=Ie, phi_col=phi_col, B=B, rc=rc, prm=prm, planned=planned, suite_size=suite_size, early_abort=early_abort,
+              snow_col=snow_col, fc_class=fc_class, gm=gm)
+    acc = _evaluate_core(results, pkg, ch16, PG16, grav_split, SMS, fc_flags=None, **kw)
+    pr = ((ch16.get("force_controlled") or {}).get("per_record_unacceptable") or {})
+    apply = bool(pr.get("apply", True))
+    flags = acc.pop("_fc_record_flags", {}) or {}
+    already = {p["record"] for p in acc["per_record"] if p["unacceptable"]}
+    new = {k: v for k, v in flags.items() if k not in already}
+    if apply and new:
+        acc = _evaluate_core(results, pkg, ch16, PG16, grav_split, SMS, fc_flags=flags, **kw)
+        acc.pop("_fc_record_flags", None)
+    v = acc["verdict"]
+    v["fc_per_record"] = dict(apply=apply, basis=str(pr.get("basis", "equation")), clause="ASCE 7-22 16.4.1.1 item 3",
+                              n_records_exceeding=len(flags), records={str(k): f for k, f in flags.items()},
+                              counted=(apply and bool(flags)),
+                              note=("per-record force-controlled exceedances counted as unacceptable responses" if apply else
+                                    "force_controlled.per_record_unacceptable.apply = false: per-record exceedances REPORTED, NOT COUNTED (earlier behaviour)"))
+    for p in acc["per_record"]:
+        p["fc_exceedance"] = flags.get(p["record"])
+    gs = (ch16.get("gravity_system") or {})
+    if gs.get("check", True) and prm is not None:                  # B20: 16.4.2.3 (grounded: plan nlfix-nlrha-001 q2)
+        try:
+            g = gravity_system_check(results, pkg, ch16, prm, acc)
+        except Exception as ex:                                     # noqa: BLE001 -- a failed check is reported, never dropped
+            g = dict(ok=None, error="%s: %s" % (type(ex).__name__, ex), columns=[], beams=[], open_items=["16.4.2.3 gravity-system check failed to run: %s" % ex])
+        acc["gravity_system"] = g
+        v["gravity_system_ok"] = g.get("ok")
+        if g.get("ok") is False and v.get("status") == "ACCEPTABLE":
+            v["status"] = "NOT ACCEPTABLE"                         # same rule as the other criteria: decided once every record ran
+        elif g.get("ok") is False and v.get("status") == "INCOMPLETE":
+            v["not_evaluated"] = list(v.get("not_evaluated") or []) + ["on the records completed so far the 16.4.2.3 gravity-system check fails"]
+        elif g.get("ok") is None and g.get("error") and v.get("status") == "ACCEPTABLE":
+            v["status"] = "INCOMPLETE"; v["not_evaluated"] = list(v.get("not_evaluated") or []) + g["open_items"]
+        v["decided"] = v["status"] != "INCOMPLETE"; v["overall"] = v["status"] == "ACCEPTABLE"
+    return acc
+
+
+def gravity_system_columns(pkg):
+    """B20: column elements that are NOT part of the seismic force-resisting system: the column stack (same plan
+    position) has no moment-connected (FR) beam end and no brace at any of its nodes. Returns {tag: (x, y)}."""
+    from pushover import nonlinear_model as NM
+    nodes = pkg.model.nodes
+    cols = [e for e in pkg.model.elements if "etype" not in e and NM.member_kind(pkg, e) == "col"]
+    lateral_nodes = set()
+    for e in pkg.model.elements:
+        if "etype" in e:
+            if "truss" in str(e.get("etype", "")).lower():
+                lateral_nodes.update((e["n1"], e["n2"]))
+            continue
+        k = NM.member_kind(pkg, e)
+        if k == "brace":
+            lateral_nodes.update((e["n1"], e["n2"]))
+        elif k == "beam":
+            a, b = NM.fr_column_ends(pkg, e)
+            if a:
+                lateral_nodes.add(e["n1"])
+            if b:
+                lateral_nodes.add(e["n2"])
+    stack = {}
+    for e in cols:
+        xy = (round(nodes[e["n1"]][0], 1), round(nodes[e["n1"]][1], 1))
+        stack.setdefault(xy, []).append(e)
+    out = {}
+    for xy, es in stack.items():
+        if not any(e["n1"] in lateral_nodes or e["n2"] in lateral_nodes for e in es):
+            for e in es:
+                out[e["tag"]] = xy
+    return out
+
+
+def gravity_system_beams(pkg):
+    """B20: beams released about the major axis at both ends (simple-span gravity beams). {tag: level z of the beam}."""
+    from pushover import nonlinear_model as NM
+    out = {}
+    for e in pkg.model.elements:
+        if "etype" in e or NM.member_kind(pkg, e) != "beam" or not pkg.schedule.get(e["tag"], {}).get("section"):
+            continue
+        ri, rj = _released_major(pkg, e, NM.strong_I_slot(pkg, e, "beam"))
+        if ri and rj:
+            out[e["tag"]] = pkg.model.nodes[e["n1"]][2]
+    return out
+
+
+def _h1(Pr, Mrx, Mry, Pc, Mcx, Mcy):
+    """AISC 360-22 H1.1 (Eqs. H1-1a / H1-1b; grounded: plan nlfix-nlrha-002 q4)."""
+    p = Pr / Pc if Pc > 0 else float("inf")
+    m = (Mrx / Mcx if Mcx > 0 else 0.0) + (Mry / Mcy if Mcy > 0 else 0.0)
+    return p + 8.0 / 9.0 * m if p >= 0.2 else p / 2.0 + m
+
+
+def gravity_system_check(results, pkg, ch16, prm, acc):
+    """B20 -- ASCE 7-22 16.4.2.3 (grounded: plan nlfix-nlrha-001 q2): elements not in the seismic force-resisting system
+    must be shown to support the gravity loads at the mean building displacements of the suite.
+
+    Columns of the gravity system (gravity_system_columns): the MEAN over the acceptable records of the record's most
+    utilised concurrent compression state (P, Mmaj, Mmin) -- gravity axial force of the model (1.0D + 0.5L of 16.3.2)
+    plus the moments the record's displacements impose -- against the AISC 360-22 design strengths (phi 0.90, B = 1,
+    the design's unbraced lengths) by H1-1. The concurrent state at each record's peak is at least the state at the mean
+    displacements of that record, so the check is conservative. Gravity beams (released at both ends): the mean peak
+    storey drift of the storey below their level is reported as the shear-connection rotation demand; it is checked only
+    where gravity_system.connection_rotation_capacity_rad is supplied (USER DECISION; null -> open item, no verdict
+    effect). Returns dict(ok, columns, beams, open_items, note)."""
+    gs = ch16.get("gravity_system") or {}
+    phi = float((ch16.get("force_controlled") or {}).get("phi_material_standard", 0.9))
+    acc_recs = {p["record"] for p in acc["per_record"] if not p["unacceptable"] and p["status"] in ("completed",)}
+    runs = [r for r in results if r.get("record") in acc_recs]
+    gcols = gravity_system_columns(pkg)
+    rows = []; open_items = []
+    for c, xy in sorted(gcols.items()):
+        trips = [((r.get("col_env") or {}).get(c) or {}).get("conc_c") for r in runs]
+        trips = [t for t in trips if t is not None]
+        if not trips:
+            continue
+        P = float(np.mean([t[0] for t in trips])); Mx = float(np.mean([t[1] for t in trips])); My = float(np.mean([t[2] for t in trips]))
+        sec, e, L, KLr, notes, cap = _column_caps(pkg, c, prm, phi, 1.0)
+        dc = _h1(max(P, 0.0), Mx, My, cap["phiPn"], cap["phiMnx"], cap["phiMny"])
+        rows.append(dict(ele=c, section=sec, x_in=xy[0], y_in=xy[1], z_in=pkg.model.nodes[e["n1"]][2], n_records=len(trips),
+                         P_mean=P, Mmaj_mean=Mx, Mmin_mean=My, phiPn=cap["phiPn"], phiMnx=cap["phiMnx"], phiMny=cap["phiMny"],
+                         DC=_f(dc), ok=bool(dc <= 1.0 + 1e-9)))
+    if gcols and not rows:
+        open_items.append("16.4.2.3: %d gravity-system column element(s) found but no acceptable record recorded their forces" % len(gcols))
+    # gravity beams: mean peak storey drift (acceptable records) of the storey below the beam's level
+    beams = gravity_system_beams(pkg); brows = []
+    cap_rot = gs.get("connection_rotation_capacity_rad")
+    if beams and runs:
+        dr = np.mean([np.asarray(r["peak_story_drift"], float) for r in runs if r.get("peak_story_drift") is not None], axis=0)
+        hs = next((r.get("heights") for r in runs if r.get("heights")), None)
+        if hs:
+            zs = [float(x) for x in np.cumsum(hs)]
+        else:
+            from pushover import nonlinear_model as NM
+            zs = [z for k, z, m, sl in NM.levels(pkg)]
+        by_lvl = {}
+        for t, z in beams.items():
+            i = min(range(len(zs)), key=lambda j: abs(zs[j] - z))
+            by_lvl.setdefault(i, []).append(t)
+        for i, ts in sorted(by_lvl.items()):
+            dem = float(np.max(dr[i])) if i < len(dr) else None
+            brows.append(dict(story=i + 1, z_in=zs[i], n_beams=len(ts), rotation_demand_rad=_f(dem), capacity_rad=cap_rot,
+                              DC=(_f(dem / float(cap_rot)) if (cap_rot and dem is not None) else None),
+                              ok=(bool(dem <= float(cap_rot)) if (cap_rot and dem is not None) else None)))
+        if not cap_rot:
+            open_items.append("16.4.2.3: %d gravity beam(s) with shear connections -- mean storey drift up to %.2f%% reported as the connection rotation demand; "
+                              "no connection rotation capacity supplied (gravity_system.connection_rotation_capacity_rad) -- engineer to confirm (USER DECISION)"
+                              % (len(beams), 100 * max((b["rotation_demand_rad"] or 0.0) for b in brows) if brows else 0.0))
+    oks = [r["ok"] for r in rows] + [b["ok"] for b in brows if b["ok"] is not None]
+    ok = (all(oks) if oks else None)
+    return dict(ok=ok, clause="ASCE 7-22 16.4.2.3", grounded="plan nlfix-nlrha-001 q2", phi=phi, B=1.0,
+                n_gravity_columns=len(gcols), n_records=len(runs), columns=rows, worst_DC=_f(max((r["DC"] for r in rows), default=0.0)) if rows else None,
+                beams=brows, open_items=open_items,
+                note=("gravity-system columns (no FR beam end and no brace on their column line): mean over the acceptable records of the "
+                      "record-peak concurrent compression state (gravity axial + imposed moments), AISC 360-22 H1-1 with phi %.2f, B = 1; "
+                      "gravity beams: mean storey drift as connection rotation demand" % phi))
+
+
+def _evaluate_core(results, pkg, ch16, PG16, grav_split, SMS, Ie=1.0, phi_col=None, B=None, rc="I_II", prm=None, planned=None, suite_size=None,
+                   early_abort=None, snow_col=None, fc_class=None, fc_flags=None, gm=None):
     """results: list of run_record outputs. Returns the 16.4 scorecard.
+    fc_flags: {record: [flag, ...]} force-controlled exceedances to count as unacceptable (B1, second pass of evaluate()).
 
     planned    : the records the suite was meant to run (list of dicts with `record`/`id` and `label`); any not in
                  `results` are listed as not run (early abort) -- never silently dropped (NL-17).
@@ -690,11 +917,11 @@ def evaluate(results, pkg, ch16, PG16, grav_split, SMS, Ie=1.0, phi_col=0.9, B=1
     for r in results:
         st = record_status(r)
         flags = []
-        lower = st == "incomplete"
+        lower = st in ("incomplete", "collapse")
         has_peaks = "peak_story_drift" in r
         if st == "nonconvergence":
             flags.append("non-convergence (%s)" % r.get("reason"))
-        pk = _f(np.max(r["peak_story_drift"])) if (has_peaks and st in ("completed", "incomplete")) else None
+        pk = _f(np.max(r["peak_story_drift"])) if (has_peaks and st in ("completed", "incomplete", "collapse")) else None
         if pk is not None and not lim.get("by_dir") and pk > lim["unacceptable_peak"]:
             flags.append("peak story drift %.2f%% > 150%% of mean limit (%.2f%%)%s" % (100 * pk, 100 * lim["unacceptable_peak"], " -- lower bound, record incomplete" if lower else ""))
         elif pk is not None and lim.get("by_dir"):                  # NL-R2-17: each direction against its own limit
@@ -705,7 +932,7 @@ def evaluate(results, pkg, ch16, PG16, grav_split, SMS, Ie=1.0, phi_col=0.9, B=1
                     flags.append("peak story drift %.2f%% (%s, %s) > 150%% of mean limit (%.2f%%)%s" % (100 * pj, "XY"[j], lim["by_dir"]["XY"[j]].get("system"), 100 * uj,
                                                                                                " -- lower bound, record incomplete" if lower else ""))
         beyond = []
-        if st in ("completed", "incomplete") and r.get("peak_def"):
+        if st in ("completed", "incomplete", "collapse") and r.get("peak_def"):
             for t, v in r["peak_def"].items():
                 s = r["specs"][t]; meta = r["hinges_meta"][t]
                 p, n = r["signed_def"][t]
@@ -715,6 +942,9 @@ def evaluate(results, pkg, ch16, PG16, grav_split, SMS, Ie=1.0, phi_col=0.9, B=1
                     beyond.append(t)
         if beyond:
             flags.append("%d deformation-controlled elements beyond the valid modelling range (b)%s" % (len(beyond), " -- record incomplete" if lower else ""))
+        flags += list((fc_flags or {}).get(r["record"]) or [])         # B1: 16.4.1.1 item 3 (counted on the second pass)
+        if r.get("collapse_stop"):                                     # B17: optional drift-based collapse stop
+            flags.append("collapse: %s" % r["collapse_stop"].get("text"))
         res = r.get("residual_drift")
         per.append(dict(record=r["record"], label=r.get("label"), sf=r.get("sf"), converged=bool(r.get("converged")), status=st,
                         peak_drift=(pk if st == "completed" else None), peak_drift_lower_bound=(pk if lower else None),
@@ -832,8 +1062,15 @@ def evaluate(results, pkg, ch16, PG16, grav_split, SMS, Ie=1.0, phi_col=0.9, B=1
                 snow_col, snow_basis = {}, "S not computed (%s) -- taken as 0" % ex
         else:
             snow_basis = "S per column supplied by the caller"
+    B_used = B if B is not None else ("expected" if fc_B_mode(ch16) == "expected" else float(fc.get("B", 1.0)))
+    exc1 = bool(fc.get("noncritical_exception_1", False))
+    cls_of = {}
     for c, vals in colN.items():
-        sec, e, L, KLr, notes, cap = _column_caps(pkg, c, prm, phi_col, B)
+        e0 = next(e for e in pkg.model.elements if e["tag"] == c)
+        sec0 = pkg.schedule.get(c, {}).get("section")
+        cls = fc_action_class(ch16, "columns", sec0, pkg.model.nodes[e0["n1"]][2], override=fc_class)        # B1
+        cls_of[c] = cls
+        sec, e, L, KLr, notes, cap = _column_caps(pkg, c, prm, (phi_col if phi_col is not None else fc_phi(ch16, cls)), B_used)
         fc_notes.update(notes); caps[c] = cap
         evs = env_all.get(c) or []
         Qns = grav0.get(c) or dict(P=PG16.get(c, 0.0), Mmaj=0.0, Mmin=0.0)      # older runs: elastic-model PG, no moments
@@ -901,11 +1138,16 @@ def evaluate(results, pkg, ch16, PG16, grav_split, SMS, Ie=1.0, phi_col=0.9, B=1
         if chk["moments_needed"] and not chk["moments_recorded"]:  # NL-R2-16 (round 4): only where moments enter the verdict
             moments_missing = True
         col_rows.append(dict(ele=c, section=sec, z_in=pkg.model.nodes[e["n1"]][2], Qu=Q["Pc"], Qu_tension=Q["Pt"], Qns=Qns.get("P", 0.0),
+                             action_class=cls, phi=cap["phi"], B=cap["B"], exempt_exception_1=bool(exc1 and cls == "noncritical"),
                              Mu_maj=Q["Mmaj"], Mu_min=Q["Mmin"], Mns_maj=Qns.get("Mmaj"), Mns_min=Qns.get("Mmin"),
                              flexure_major=flex["major"], flexure_minor=flex["minor"], modelled=flex.get("modelled") or {}, phiBRn=cap["phiPn"], phiTn=cap["phiTn"],
                              phiMnx=cap["phiMnx"], phiMny=cap["phiMny"], MCEx=cap["MCEx"], MCEy=cap["MCEy"], Fy=cap["Fy"], KLr=KLr,
                              Lcx_in=cap["Lcx"], Lcy_in=cap["Lcy"], Lb_in=cap["Lb"], length_source=cap["length_source"],
                              _Qns=Qns, _flex=flex, **chk))
+    # B1: every column's per-record check data (before the grouping below drops the private keys)
+    fc_all = [dict(ele=r["ele"], section=r["section"], z_in=r["z_in"], cls=r["action_class"], Qns=r["_Qns"], flex=r["_flex"], cap=caps[r["ele"]],
+                   exempt=r["exempt_exception_1"], ex2=((r.get("exception_2") or {}) if (r.get("exception_2") or {}).get("used") else None))
+              for r in col_rows]
     # group the worst per (section, z)
     best = {}; dflt = {}
     for r in col_rows:
@@ -950,15 +1192,23 @@ def evaluate(results, pkg, ch16, PG16, grav_split, SMS, Ie=1.0, phi_col=0.9, B=1
         suite_gaps.append("suite of %d motions < %d required by 16.2.2" % (n_suite, ch16["n_motions"]["min"]))
     elif n_run + len(not_run) < n_suite:
         suite_gaps.append("only %d of the %d suite records were selected for this run" % (n_run + len(not_run), n_suite))
+    # B18 (grounded: plan nlfix-nlrha-001 q11 16.2.4; 16.2.3.2 plan nlms-ADM-001 q2): the suite must meet the 90 % floor
+    # and the +-10 % orientation condition; a suite that misses either cannot be ACCEPTABLE -> INCOMPLETE (re-select /
+    # re-orient). ch16 orientation.in_verdict = false reproduces earlier builds (reported only), disclosed.
+    gm_checks = suite_checks(gm, ch16)
     not_evaluated += suite_gaps
+    not_evaluated += [c["text"] for c in gm_checks if c["in_verdict"] and c["ok"] is False]   # a failed criterion still decides NOT ACCEPTABLE
     if not acc_runs:
         not_evaluated.append("no completed acceptable record: suite statistics (mean drift, element demands) not computed")
     if moments_missing and col_table:
         not_evaluated.append("column moments not recorded (results from an older build): 16.4.2.1 combined axial + flexure not evaluated -- re-run")
     mean_ok = all(s["ok"] for s in story_rows) if acc_runs else None
-    fc_ok = (bool(col_table) and all(_AR.dc_ok(r["DC"]) for r in col_table)) if acc_runs else None           # B29: unrounded by default
+    # B1: a Noncritical action modelled with its strength loss is exempt (16.4.2.1 Exception 1, only when declared); B29 rounding
+    fc_ok = (bool(col_table) and all(_AR.dc_ok(r["DC"]) for r in col_table if not r.get("exempt_exception_1"))) if acc_runs else None
     # NL-R2-22: EBF braces -- force-controlled, critical (AISC 341-22 Table A-1.7.3), modelled elastic
-    brace_fc, brace_fc_notes = ebf_brace_fc(acc_runs, results, frac_D, SMS, Ie, fc["gamma"], float(fc.get("B", B) or B), prm, suite_stat)
+    B_ebf = 1.0 if (B_used == "expected") else float(B_used)        # EBF braces: B = 1.0 unless a number is given
+    cls_ebf = fc_action_class(ch16, "ebf_braces", override=fc_class)                                   # B1
+    brace_fc, brace_fc_notes = ebf_brace_fc(acc_runs, results, frac_D, SMS, Ie, fc["gamma"], B_ebf, prm, suite_stat, phi=fc_phi(ch16, cls_ebf), action_class=cls_ebf)
     if brace_fc and fc_ok is not None:
         fc_ok = fc_ok and all(_AR.dc_ok(r["DC"]) for r in brace_fc)
     if fc_ok and moments_missing:
@@ -967,13 +1217,19 @@ def evaluate(results, pkg, ch16, PG16, grav_split, SMS, Ie=1.0, phi_col=0.9, B=1
         n_records=n_run, n_suite=n_suite, n_not_run=len(not_run), n_incomplete=n_incomplete, n_completed=sum(1 for p in per if p["status"] == "completed"),
         n_nonconvergence=sum(1 for p in per if p["status"] == "nonconvergence"),
         n_unacceptable=n_unacc, unacceptable_allowed=allowed, unacceptable_ok=(n_unacc <= allowed),
+        n_collapse=sum(1 for p in per if p["status"] == "collapse"),
+        n_fc_unacceptable=sum(1 for p in per if any("force-controlled" in f and "16.4.1.1 item 3" in f for f in p["flags"])),
         mean_drift_ok=mean_ok, mean_drift_max=(_f(np.nanmax(mean_drift)) if acc_runs else None),
         deformation_ok=(all(_AR.dc_ok(r["DC_CP"]) for r in rows) if acc_runs else None), valid_range_ok=(all(_AR.dc_ok(r["DC_valid"]) for r in rows) if acc_runs else None),
         worst_DC_CP=(max((r["DC_CP"] for r in rows), default=None) if acc_runs else None),
         worst_DC_valid=(max((r["DC_valid"] for r in rows), default=None) if acc_runs else None),
         acceptance_rounding=_AR.record(),                         # B29: the precision the checks above were judged at
         force_controlled_ok=fc_ok,
-        worst_FC_DC=(max((r["DC"] for r in col_table), default=None)),
+        worst_FC_DC=(max((r["DC"] for r in col_table if not r.get("exempt_exception_1")), default=None)),
+        fc_action_classes=dict(columns={k: sum(1 for v in cls_of.values() if v == k) for k in FC_CLASSES if any(v == k for v in cls_of.values())},
+                               ebf_braces=(cls_ebf if brace_fc else None), B_mode=("expected" if B_used == "expected" else B_used),
+                               noncritical_exception_1=exc1,
+                               source=("phi_col override %.2f" % phi_col) if phi_col is not None else "ch16 force_controlled.action_class" + (" + --fc-class" if fc_class else "")),
         worst_FC_DC_ebf_braces=(max((r["DC"] for r in brace_fc), default=None)),
         worst_FC_DC_default=(max((r.get("DC_default_group_max", r["DC"]) for r in col_table), default=None)),
         FC_exception_2=_exc2_summary(col_table, ex2_on, ex2_note, snow_basis),
@@ -995,14 +1251,94 @@ def evaluate(results, pkg, ch16, PG16, grav_split, SMS, Ie=1.0, phi_col=0.9, B=1
     else:
         status = "ACCEPTABLE"
     verdict["status"] = status
+    verdict["suite_checks"] = gm_checks
     verdict["not_evaluated"] = not_evaluated
     verdict["decided"] = status != "INCOMPLETE"
     verdict["overall"] = status == "ACCEPTABLE"
-    return dict(limits=lim, per_record=per, story=story_rows, mean_residual=(mean_resid.tolist() if mean_resid is not None else None),
+    rec_flags = _per_record_fc_flags(results, fc_all, frac_D, SMS, Ie, fc["gamma"], mode, ch16, prm, B_ebf, cls_ebf, snow_col)
+    return dict(_fc_record_flags=rec_flags, limits=lim, per_record=per, story=story_rows, mean_residual=(mean_resid.tolist() if mean_resid is not None else None),
                 deformation_groups=rows, force_controlled_columns=col_table, verdict=verdict, hn_in=hn,
                 force_controlled_ebf_braces=brace_fc,
                 per_record_fc=per_record_fc, governing_fc_records=governing_fc_records, records_not_run=not_run,
                 fc_notes=sorted(fc_notes | set(brace_fc_notes)), drift_method=("aligned_points" if all(r.get("drift_method") == "aligned_points" for r in results if record_status(r) == "completed") else "legacy_corner_nodes"))
+
+
+def suite_checks(gm, ch16):
+    """B18: the ground-motion suite conditions of the verdict -- 16.2.3.2 (suite mean of the maximum-direction spectra not
+    below 90 % of the target in the period range) and 16.2.4 (mean component spectrum applied in each direction within
+    +-10 % of the mean of all components). [] when the scaling record is not available (older callers)."""
+    if not gm:
+        return []
+    o = (ch16 or {}).get("orientation") or {}
+    tol = float(o.get("tol", 0.10)); inv = bool(o.get("in_verdict", True))
+    out = []
+    if gm.get("passes_90pct") is not None:
+        ok = bool(gm["passes_90pct"])
+        out.append(dict(check="scaling_90pct", clause="16.2.3.2", ok=ok, in_verdict=True,
+                        text=("16.2.3.2: suite mean / target minimum %.3f %s 0.90 over the period range" % (gm.get("min_ratio_in_range") or float("nan"), ">=" if ok else "<"))))
+    if gm.get("orientation_ok") is not None:
+        ok = bool(gm["orientation_ok"])
+        out.append(dict(check="orientation", clause="16.2.4", ok=ok, in_verdict=inv,
+                        text=("16.2.4 orientation: mean component spectrum per direction deviates X %.1f%% / Y %.1f%% from the mean of all components (limit %.0f%%)%s"
+                              % (100 * (gm.get("orientation_dev_x") or 0), 100 * (gm.get("orientation_dev_y") or 0), 100 * tol,
+                                 "" if ok else (" -- NOT MET: re-orient or re-select the suite" if inv else " -- NOT MET (reported only: orientation.in_verdict = false)")))))
+    return out
+
+
+def _per_record_fc_flags(results, fc_all, frac_D, SMS, Ie, gamma, mode, ch16, prm, B_ebf, cls_ebf, snow_col=None):
+    """B1 / ASCE 7-22 16.4.1.1 item 3 (grounded: plan nlfix-nlrha-001 q15): per record, the Critical and Ordinary
+    force-controlled actions whose demand exceeds the capacity. Basis 'equation' (ch16 force_controlled.
+    per_record_unacceptable.basis): the 16.4.2.1 check of the suite (Eqs. 16.4-1 / 16.4-2 with the same phi B Rn and the
+    same interaction setting) with the record's own peak demands in place of the suite mean; a column accepted under
+    Exception 2 takes the lower of that and Eqs. 16.4-3 / 16.4-4 with E_mc = max(mechanism statics, the record's
+    analysed peak). Noncritical actions are never counted (item 3 names Critical and Ordinary only). Records that did
+    not complete or failed to converge are skipped (incomplete records: their lower-bound peaks count when they
+    already exceed). Returns {record: [flag, ...]}."""
+    pr = ((ch16.get("force_controlled") or {}).get("per_record_unacceptable") or {})
+    basis = str(pr.get("basis", "equation")).lower()
+    if basis != "equation":
+        raise ValueError("force_controlled.per_record_unacceptable.basis must be 'equation', not %r" % basis)
+    k1 = 1.2 + 0.12 * SMS
+    out = {}
+    for r in results:
+        if record_status(r) not in ("completed", "incomplete", "collapse"):
+            continue
+        env = r.get("col_env") or {}; peak = r.get("peak_colN") or {}; grav = r.get("col_grav") or {}
+        hits = []
+        for f in fc_all:
+            if f["cls"] == "noncritical" or f["exempt"]:
+                continue
+            c = f["ele"]; Qns = grav.get(c) or f["Qns"]; cap = f["cap"]
+            dc = _record_column_dc(env.get(c), Qns, cap, f["flex"], frac_D, SMS, Ie, gamma, mode)
+            if dc is None and peak.get(c) is not None:                  # older build: axial peak only
+                pns = Qns.get("P", 0.0) or 0.0; D = pns * frac_D
+                dc = (k1 * D + (pns - D) + gamma * Ie * max(float(peak[c]) - pns, 0.0)) / cap["phiPn"]
+            if dc is None:
+                continue
+            x2 = f.get("ex2")
+            if x2:
+                ev = env.get(c) or {}
+                pns = Qns.get("P", 0.0) or 0.0
+                a_c = max((ev.get("Pc") if ev.get("Pc") is not None else (peak.get(c) or pns)) - pns, 0.0)
+                a_t = max(pns - (ev.get("Pt") if ev.get("Pt") is not None else pns), 0.0)
+                xr = _exc2_column_check(max(x2.get("Emc_mech_c") or 0.0, a_c), max(x2.get("Emc_mech_t") or 0.0, a_t), Qns, cap, frac_D, SMS,
+                                        (snow_col or {}).get(c, 0.0), moments=None, stat=None, mode=mode)
+                dc = min(dc, xr["DC"])
+            if dc > 1.0:
+                hits.append((dc, "force-controlled %s action exceeds capacity: column %s @ z %.0f in, D/C %.2f with this record's peak demand (16.4.1.1 item 3)"
+                             % (f["cls"], f["section"], f["z_in"], dc)))
+        if cls_ebf != "noncritical" and (r.get("ebf_brace_env") or {}):
+            rows, _ = ebf_brace_fc([r], results, frac_D, SMS, Ie, gamma, B_ebf, prm, lambda v: np.asarray(v, float).mean(axis=0),
+                                   phi=fc_phi(ch16, cls_ebf), action_class=cls_ebf)
+            for b in rows:
+                if b["DC"] > 1.0:
+                    hits.append((b["DC"], "force-controlled %s action exceeds capacity: EBF brace %s @ z %.0f in, D/C %.2f with this record's peak demand (16.4.1.1 item 3)"
+                                 % (cls_ebf, b["section"], b["z_in"], b["DC"])))
+        if hits:
+            hits.sort(key=lambda h: -h[0])
+            txt = [h[1] for h in hits[:3]] + (["... and %d more force-controlled exceedance(s)" % (len(hits) - 3)] if len(hits) > 3 else [])
+            out[r["record"]] = txt
+    return out
 
 
 def ebf_brace_capacity(section, Lc_in, prm, phi=0.9, B=1.0):
@@ -1029,7 +1365,7 @@ def ebf_brace_capacity(section, Lc_in, prm, phi=0.9, B=1.0):
     return dict(phiPn=phi * B * Pn, phiTn=phi * B * Fy * A, Pn=Pn, Tn=Fy * A, KLr=KLr, Lc_in=Lc_in, Fy=Fy, notes=notes)
 
 
-def ebf_brace_fc(runs, all_results, frac_D, SMS, Ie, gamma, B, prm, suite_stat):
+def ebf_brace_fc(runs, all_results, frac_D, SMS, Ie, gamma, B, prm, suite_stat, phi=0.9, action_class="critical"):
     """NL-R2-22: ASCE 7-22 16.4.2.1 for the axial force of the EBF braces (AISC 341-22 Table A-1.7.3: Brace / Axial =
     Force-controlled, Critical; AISC 342-22 E2.4a(b)), modelled elastic by nonlinear_model.ebf_brace_force_controlled.
     Qu = suite statistic (16.4: mean, or max(1.2 median, mean) with an unacceptable record) of the record peaks, per
@@ -1049,7 +1385,7 @@ def ebf_brace_fc(runs, all_results, frac_D, SMS, Ie, gamma, B, prm, suite_stat):
             continue
         key = (m["section"], round(m["Lc_in"], 1))
         if key not in caps:
-            caps[key] = ebf_brace_capacity(m["section"], m["Lc_in"], prm, B=B)
+            caps[key] = ebf_brace_capacity(m["section"], m["Lc_in"], prm, phi=phi, B=B)
         cap = caps[key]; notes.update(cap["notes"])
         Pns = -float(envs[0]["Pg"])                                   # compression + (gravity state of this model)
         D = Pns * frac_D; hL = Pns - D
@@ -1064,7 +1400,7 @@ def ebf_brace_fc(runs, all_results, frac_D, SMS, Ie, gamma, B, prm, suite_stat):
                          phiPn=cap["phiPn"], phiTn=cap["phiTn"], DC_comp=dc_c, DC_tens=dc_t, DC=max(dc_c, dc_t),
                          governing=("compression, Eq. (1.2+0.12SMS)D+0.5L+1.3Ie(Qu-Qns) <= phi Pn (AISC 360-22 E3)" if dc_c >= dc_t else
                                     "tension, Eq. (0.9-0.12SMS)D+1.3Ie(Qu-Qns) <= phi Fy Ag (AISC 360-22 D2)"),
-                         criticality="critical (AISC 341-22 Table A-1.7.3)"))
+                         criticality=("%s (AISC 341-22 Table A-1.7.3 gives critical)" % action_class), action_class=action_class, phi=phi))
     best = {}
     for r in rows:
         k = (r["section"], round(r["z_in"]))
@@ -1114,4 +1450,50 @@ def combine_no_live(acc, acc_nl, required):
     v["overall"] = v["status"] == "ACCEPTABLE"
     v["no_live_case"] = dict(required=info["required"], run=info["run"], status=(info.get("verdict") or {}).get("status"))
     acc["no_live_case"] = info
+    return acc
+
+
+# --------------------------------------------------------------------------- B8: accidental torsion (16.3.4)
+_STATUS_RANK = {"NOT ACCEPTABLE": 2, "INCOMPLETE": 1, "ACCEPTABLE": 0}
+
+
+def placement_summary(placement, acc):
+    """B8: the suite statistics of one mass placement (for the per-placement table)."""
+    v = acc["verdict"]
+    return dict(placement=placement, status=v.get("status"), n_unacceptable=v.get("n_unacceptable"), n_records=v.get("n_records"),
+                mean_drift_max=v.get("mean_drift_max"), worst_FC_DC=v.get("worst_FC_DC"), deformation_ok=v.get("deformation_ok"),
+                force_controlled_ok=v.get("force_controlled_ok"), suite_stat=v.get("suite_stat"))
+
+
+def governing_placement(per):
+    """B8: the governing placement -- the worst verdict (NOT ACCEPTABLE > INCOMPLETE > ACCEPTABLE), then the most
+    unacceptable responses, then the largest mean drift, then the largest force-controlled D/C. `per` = [(placement, acc)]."""
+    def key(pa):
+        v = pa[1]["verdict"]
+        return (_STATUS_RANK.get(v.get("status"), 1), v.get("n_unacceptable") or 0, v.get("mean_drift_max") or 0.0, v.get("worst_FC_DC") or 0.0)
+    return max(per, key=key)
+
+
+def apply_torsion(acc, plan, per=None):
+    """B8 (16.3.4; grounded: plan nlfix-nlrha-001 q10): attach the accidental-torsion record to the governing evaluation
+    `acc` and withhold ACCEPTABLE (INCOMPLETE) where 16.3.4 requires the eccentricity but only the centre placement was
+    run (mode off), or where the package does not establish whether a Type 1 irregularity exists and only the centre was
+    run in mode auto -- that last case is disclosed but does not change the verdict (the HR package normally carries the
+    screen). `per` = [(placement, acc)] of every placement run."""
+    v = acc["verdict"]
+    ran = [p for p, _ in (per or [])] or ["centre"]
+    info = dict(mode=plan.get("mode"), required=bool(plan.get("required")), screen=plan.get("screen"), note=plan.get("note"),
+                eccentricity_ratio=plan.get("ratio"), placements_run=ran,
+                per_placement=[placement_summary(p, a) for p, a in (per or [])], governing=(ran[0] if len(ran) == 1 else None))
+    if per and len(per) > 1:
+        info["governing"] = governing_placement(per)[0]
+    if info["required"] and len(ran) == 1:
+        v["not_evaluated"] = list(v.get("not_evaluated") or []) + [
+            "16.3.4 accidental torsion is required (Type 1 torsional irregularity declared) but only the centre-of-mass placement was run (accidental torsion mode %s)" % plan.get("mode")]
+        if v.get("status") == "ACCEPTABLE":
+            v["status"] = "INCOMPLETE"
+    v["decided"] = v.get("status") != "INCOMPLETE"
+    v["overall"] = v.get("status") == "ACCEPTABLE"
+    v["accidental_torsion"] = dict(required=info["required"], placements=ran, governing=info["governing"])
+    acc["accidental_torsion"] = info
     return acc

@@ -13,7 +13,7 @@ and the 16.4 global / element acceptance. Writes `nlrha_report.html` + `nlrha_pa
 ```
 Steltic package + pushover/  ─►  nlrha/ground_motions  library, RotD100, target, period range, select + scale
                                  nlrha/model           steltic_pushover hinge model + Ch.16 gravity + damping + modal
-                                 nlrha/run             per-record Newmark run, peaks (drift at edges, hinge/brace def, column P)
+                                 nlrha/run             per-record HHT run (alpha 0.9; --integrator newmark: gamma 0.5, beta 0.25), peaks (drift at aligned points, hinge/brace def, column P)
                                  nlrha/acceptance      16.4.1.1 unacceptable, 16.4.1.2 drift, 16.4.2.1 force-, 16.4.2.2 deformation-controlled
                                  nlrha/report          nlrha_report.html + nlrha_package.json
                                  nlrha/viewer3d        nlrha_viewer_3d.html (Steltic viewer bundle)
@@ -28,7 +28,7 @@ python -m nlrha scale examples/Ex18_R3            # selection + scaling only (~1
 python -m nlrha run   examples/Ex18_R3 --parallel 2   # full suite (20-40 min)
 python -m nlrha run <pkg> [--n 11] [--dt 0.02] [--xi 0.025] [--records 1-3] [--records-set DIR] [--out DIR] [--pushover-dir DIR]
                           [--risk-category IV]   # default: read from cfg.py ('Risk Category IV'), else from Ie (1.25 -> III, 1.5 -> IV)
-                          [--integrator hht|newmark]   # HHT alpha = 0.9 (default) damps the spurious high modes of the stiff hinge springs; the time step is adaptive (halved on failure down to dt/64, regrown after 8 clean steps)
+                          [--integrator hht|newmark]   # HHT alpha = 0.9 (default) damps the spurious high modes of the stiff hinge springs. Solver: Newton only, NormDispIncr 1e-5 / 30; a failed step is retried at a halved step down to dt/32 (regrown after clean steps); > 12 consecutive failures = non-convergence; a failed record is re-run once at dt/2; numerics.nlrha_fallback = legacy restores the old algorithm cascade
 ```
 
 ## 3-D viewer (nlrha_viewer_3d.html)
@@ -104,7 +104,7 @@ disaggregation it was ranked against.
 
 ## Limitations (roadmap)
 
-- Cyclic deterioration off (Λ = 0); braces: with `brace_axial.nlrha_element = physical_theory`, rectangular HSS braces are cambered fibre braces with Steel02 + Fatigue (buckling, cyclic degradation, fracture; Hsiao et al. 2012 ε<sub>0</sub>); round HSS / pipe and W braces get the same element only when the parameter file supplies their Fatigue ε<sub>0</sub> and m (`physical_theory.round_hss` / `.w_shape`, no literature default) and otherwise stay phenomenological trusses (no cyclic degradation, no fracture; named in the model warnings); gusset out-of-plane rotational springs are an option (`physical_theory.gusset.mode = springs`, default off: ends pinned); panel zones default rigid (opt-in `panel_zones.mode=scissors` in the shared hinge_params — same builder as pushover); bare frame.
+- Cyclic deterioration from the Lignos regressions by default (`cyclic_deterioration.mode = expressions`, Λ cap 3.0; `mode none` gives Λ = 0) — confirm the expressions against the sources; braces: with `brace_axial.nlrha_element = physical_theory`, rectangular HSS braces are cambered fibre braces with Steel02 + Fatigue (buckling, cyclic degradation, fracture; Hsiao et al. 2012 ε<sub>0</sub>); round HSS / pipe and W braces get the same element only when the parameter file supplies their Fatigue ε<sub>0</sub> and m (`physical_theory.round_hss` / `.w_shape`, no literature default) and otherwise stay phenomenological trusses (no cyclic degradation, no fracture; named in the model warnings); gusset out-of-plane rotational springs are an option (`physical_theory.gusset.mode = springs`, default off: ends pinned); panel zones default rigid (opt-in `panel_zones.mode=scissors` in the shared hinge_params — same builder as pushover); bare frame.
 - Without `nlrha hazard`, selection is by spectral shape against the code spectrum; with it, M / R consistency is a
   soft ranking against the disaggregation mean and the pulse share rests on the library's metadata — the tectonic
   regime and pulse classification of user records are not verified by the tool.
