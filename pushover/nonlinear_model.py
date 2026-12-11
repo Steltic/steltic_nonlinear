@@ -525,14 +525,25 @@ def build_elastic(pkg):
 
 
 def _equal_dofs(m, stats=None):
-    """NL-R2-36: replay the recorded equalDOF ties (pushover.constraints) after the rigid diaphragms."""
+    """NL-R2-36: replay the recorded equalDOF ties (pushover.constraints) after the rigid diaphragms.
+    B10 (scope fix 2026-12): then the recorded rigidLink constraints (a link whose constrained node is already
+    constrained becomes a stiff element, reported), and every model command of model_opensees.py that no rebuild
+    replays is reported as an ERROR in the model warnings (package_reader.unreplayed_errors)."""
     from . import constraints as CN
+    from . import package_reader as PR
     rd = [s for _, _, sl in m.diaphragms for s in sl]
     n, skipped = CN.apply(ops, getattr(m, "equal_dofs", None), rd)
+    cons = set(rd) | {slv for _mst, slv, _d in CN.normalise(getattr(m, "equal_dofs", None))}
+    n_rl, n_conv, rl_msgs = CN.apply_rigid_links(ops, getattr(m, "rigid_links", None), cons, {mst for _, mst, _ in m.diaphragms})
+    errs = PR.unreplayed_errors(m)
     if stats is not None:
         stats["equal_dofs"] = n
-        if skipped:
-            stats.setdefault("model_warnings", []).extend(skipped)
+        stats["rigid_links"] = dict(constraints=n_rl, converted=n_conv)
+        if skipped or rl_msgs or errs:
+            stats.setdefault("model_warnings", []).extend(list(skipped) + list(rl_msgs) + errs)
+    elif errs or rl_msgs:
+        for w in errs + rl_msgs:
+            print("  !! " + w)
     return n, skipped
 
 
