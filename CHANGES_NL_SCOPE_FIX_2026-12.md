@@ -977,3 +977,55 @@ Findings of the first real Colab offload (job ex8-nl-r1, tier 2, 906 members).
     outside).
   - The fake VM stub gains `STUB_SLEEP_PUSHOVER_S`, `STUB_SLEEP_NLRHA_S` and `STUB_FAIL_PUSHOVER`. The existing
     tier-2 test pins the order "po first".
+
+## timelimit
+
+User decisions 2026-12-11 (relayed by Admin): "time limit for a run = 2 hours"; "if it gets stuck the value it has at
+the time limit is its value - that value either passes or fails, move on accordingly"; "per record". A run is one
+analysis: one pushover direction, one NLRHA record, one DDM sweep. Never a suite.
+
+- **(1) Pushover: 2 h per push direction** (`numerics.time_limit_s`, default 7200; `pushover run --time-limit-s`,
+  forwarded by `snl run --time-limit-s`).
+  - It replaces ex8fix2's tail budget. `numerics.tail_budget_s` and `--tail-budget-s` are gone; a parameter file that
+    still sets the key is refused with a pointer to the new key.
+  - The limit covers the whole direction (gravity, eigen, main push, tail ladder). The tool pushes each direction as a
+    separate run; that is why the limit is per direction.
+  - Stuck test: `numerics.stall_window_s` (default 1800 s, 0 = off). Only a push that commits no converged step for
+    the window is stuck. A slow crawl that still commits steps runs to the limit.
+  - At the limit or when stuck, the state reached is the result. The run records `stopped_by = time_limit | stalled`
+    and the report says "stopped at the time limit (7200 s) at X in roof".
+  - New target-shortfall kind `time_limit`: δt not reached is TARGET NOT REACHED, NOT ACCEPTABLE
+    (`numerics.time_limit_shortfall = fail`, default; `not_evaluated` is the alternative). 1.5 δt not reached is
+    reported as not reached.
+  - The progress line now carries V in kip, so the solver log is a partial curve.
+- **(2) NLRHA: 2 h per record** (`numerics.time_limit_s` → `nlrha/run.py record_wall_budget`; `--record-budget-s`,
+  alias `--time-limit-s`).
+  - A record stopped at the limit keeps its peaks so far and is flagged (`truncated_by`, `t_reached`). It is not
+    retried at dt/2. A step-budget stop is still retried once, and the retry gets its own limit.
+  - ch16 `unacceptable_response.truncated_record` and `nlrha run|report --truncated-record`:
+    - `score_peaks` (default; Admin review 2026-12-11, the user's literal rule): a record stopped at the time limit or
+      by its stuck stop (step budget / crawl guard) without failing to converge is scored on its peaks so far,
+      included in the statistics, flagged "stopped at the time limit at t = Y s" and listed in the report. The report
+      discloses that those peaks may understate the full record's demand (verdict `truncated_records`).
+    - `unacceptable` counts it like a non-convergence (16.4.1.1 item 1 reading).
+    - `incomplete` is the earlier rule (the verdict stays INCOMPLETE).
+    - A genuine non-convergence after the dt/2 retry stays an unacceptable response under item 1.
+  - A job copy of ch16 must carry the new key.
+- **(3) DDM: 2 h per sweep** (`steltic_ddm run --time-limit`, default 7200, previously 2400).
+  - A sweep stopped at the limit is scored on the λ it reached: φs·λu < 1 is a FAIL.
+  - `--time-limit-lower-bound` restores NOT EVALUATED.
+  - A solver or step-budget stop while λ rises stays NOT EVALUATED.
+- **(4) `snl offload`: partial results before any early stop** (Admin addition under the user's fix authority).
+  - Before a VM is stopped early, `remote.partial_script` bundles every new or changed file. Early stops are:
+    `--slice-time-limit-s` (a new runner backstop, default off), the kill switch (now checked at every poll), a
+    cancel, a lost poll or error, `snl offload stop` (new) and `recover --stop-only` on a live session.
+  - The files are downloaded to `sessions/<s>/partial/` and not merged.
+  - The run record, the registry and `partial_pulls.jsonl` record the reason and what was reached (last pushover
+    progress line, record checkpoints).
+  - A failed pull still stops the VM, and the record says what was lost.
+  - Exit codes: slice limit 6, kill switch 5.
+- Tests: `tests/test_scopefix_timelimit.py` (22). It covers the guard with a fake clock, the shortfall policy, the
+  record limit and the three truncated-record policies, the DDM check, and the fake-CLI cases: time-limit pull then
+  stop, a pull failure with the stop still confirmed, and stop / recover on a live session (pull, then stop).
+  - `tests/test_scopefix_ex8fix2_tail_budget.py` is removed (superseded).
+  - `test_nlrha_fixes` pins the legacy `incomplete` policy for its INCOMPLETE case.

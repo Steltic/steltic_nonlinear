@@ -67,6 +67,10 @@ class Cancelled(RuntimeError):
     pass
 
 
+class SliceTimeLimit(RuntimeError):
+    pass
+
+
 # ---------------------------------------------------------------------------------------------- session registry --
 class Registry:
     """<job>/colab_offload/sessions.json: every VM this job allocated, its state and the local runner that owns it."""
@@ -213,13 +217,20 @@ def run_slice(ctx: Ctx, role: str, session: str, tar_path, uploaded: dict, argv:
         rep["timings"]["upload_s"] = round(time.time() - t, 1)
         rep["bundle_bytes"] = pathlib.Path(tar_path).stat().st_size
         cli.exec_code(session, R.launch_script(ctx.plan["job_name"], argv, env_extra, ctx.plan["pythonpath"]), timeout=600)
-        ctx.reg.update(session, state="running", launched=S.utc_now())
+        rep["launched"] = S.utc_now()
+        ctx.reg.update(session, state="running", launched=rep["launched"])
 
         t = time.time()
         poll = R.poll_script(ctx.plan["job_name"], uploaded, o.checkpoint_interval_s, o.poll_seconds)
+        slice_limit = float(getattr(o, "slice_time_limit_s", 0) or 0)
         while True:
             if ctx.cancel.is_set():
                 raise Cancelled("cancelled on this computer")
+            kw = S.kill_switch()                                  # timelimit: the kill switch also stops a running VM (partial pull first)
+            if kw:
+                raise Cancelled("kill switch (%s)" % kw)
+            if slice_limit and time.time() - t > slice_limit:     # timelimit: runner-level backstop of one VM's solver time
+                raise SliceTimeLimit("slice time limit %.0f s reached on this VM (--slice-time-limit-s)" % slice_limit)
             st, last = None, None
             for attempt in range(1, 5):
                 try:
@@ -258,12 +269,60 @@ def run_slice(ctx: Ctx, role: str, session: str, tar_path, uploaded: dict, argv:
         ctx.reg.update(session, state="failed", error=rep["error"][:400])
         raise
     finally:
+        if allocated and "returned_files" not in rep and rep.get("launched"):
+            # timelimit: an early stop (slice time limit, kill switch, cancel, lost poll, error) -- pull what exists first
+            rep["partial"] = pull_partial(cli, session, ctx.plan["job_name"], uploaded, sdir, rep.get("error") or "stopped early", ctx.echo)
+            ctx.reg.update(session, partial=rep["partial"])
+            _log_partial(ctx.job, session, rep["partial"])
         if allocated:
             rep.update(stop_and_confirm(cli, session, rep.get("endpoint"), ctx.reg, ctx.echo))
             rep["timings"]["vm_s"] = round(time.time() - t0, 1)
         rep["sdir"] = str(sdir)
         S.write_json(sdir / "slice_report.json", rep)
         ctx.reports.append(rep)
+
+
+def _reached(pdir: pathlib.Path) -> dict:
+    """timelimit: what the partial set shows was reached -- the last pushover progress line (direction, roof u) and the
+    NLRHA record checkpoints present."""
+    out = {}
+    log = pdir / "remote_solver.log"
+    if log.is_file():
+        import re
+        last = None
+        for ln in log.read_text(encoding="utf-8", errors="replace").splitlines():
+            m = re.match(r"\[pushover (\S+) ([^\]]+)\] step (\d+)\s+roof u ([-0-9.]+) in", ln)
+            if m:
+                last = dict(direction=m.group(1), phase=m.group(2), step=int(m.group(3)), roof_in=float(m.group(4)))
+        if last:
+            out["pushover_last_progress"] = last
+    recs = sorted(p.name for p in (pdir / "nlrha" / "records").glob("*.pkl")) if (pdir / "nlrha" / "records").is_dir() else []
+    if recs:
+        out["nlrha_record_checkpoints"] = recs
+    if (pdir / "pushover" / "pushover_package.json").is_file():
+        out["pushover_package"] = "pushover/pushover_package.json (finished directions; pending ones marked)"
+    return out
+
+
+def pull_partial(cli, session, job_name: str, uploaded: dict, sdir: pathlib.Path, reason: str, echo=print) -> dict:
+    """timelimit / partial pull (Admin addition under the user's fix authority, 2026-12-11): before a VM is stopped early,
+    bring home whatever it has written (solver log, record checkpoints, finished pushover directions, recorders) into
+    colab_offload/sessions/<session>/partial/. Never raises: a failed pull is recorded (what was lost) and the stop goes
+    ahead -- VM cost safety wins. The partial set is NOT merged into the job outputs (review it; it is incomplete)."""
+    out = {"pulled": False, "reason": reason, "dir": str(sdir / "partial"), "when": S.utc_now()}
+    try:
+        cp = cli.exec_code(session, R.partial_script(job_name, uploaded), timeout=900, stream=False)
+        st = R.parse_marker(cp.stdout, "PARTIAL_STATUS:") or {}
+        cli.download(session, S.REMOTE_ROOT + "/partial_bundle.tar.gz", sdir / "partial.tar.gz")
+        files = _extract(sdir / "partial.tar.gz", sdir / "partial")
+        out.update(pulled=True, n_files=len(files), remote=st, reached=_reached(sdir / "partial"))
+        echo("[offload] %s: partial results pulled before the stop (%d file(s), %s) into %s -- INCOMPLETE, not merged"
+             % (session, len(files), reason, sdir / "partial"))
+    except Exception as ex:                                       # noqa: BLE001 -- the stop must still happen
+        out["lost"] = ("partial pull failed (%s: %s); whatever the VM held is lost when it stops"
+                       % (type(ex).__name__, str(ex)[:300]))
+        echo("[offload] WARNING: %s: %s" % (session, out["lost"]))
+    return out
 
 
 def stop_and_confirm(cli, session, endpoint, reg: Registry, echo=print) -> dict:
@@ -552,6 +611,12 @@ def run(job, opts, client_factory=None, echo=print) -> int:
         ctx.cancel.set()
         status, rc = "cancelled", RC_CANCELLED
         warnings.append("cancelled on this computer; every allocated VM was stopped in its finally block")
+    except SliceTimeLimit as ex:                                  # timelimit: stopped at the runner's backstop; partial results pulled
+        status, rc = "incomplete", RC_INCOMPLETE
+        warnings.append("run INCOMPLETE: %s -- the VM was stopped after its partial results were pulled (not merged)" % ex)
+    except Cancelled as ex:                                       # timelimit: kill switch / cancel while a VM was running
+        status, rc = ("killed", RC_KILLED) if "kill switch" in str(ex) else ("cancelled", RC_CANCELLED)
+        warnings.append("run stopped (%s); partial results were pulled before every stop (not merged)" % ex)
     except Exception as ex:                                       # noqa: BLE001
         status, rc = "failed", RC_ERROR
         warnings.append("%s: %s" % (type(ex).__name__, ex))
@@ -560,6 +625,12 @@ def run(job, opts, client_factory=None, echo=print) -> int:
             warnings += ["%s: %s" % (s.get("session", s.get("role")), w) for w in s.get("warnings", [])]
             if s.get("error"):
                 warnings.append("%s: %s" % (s.get("session", s.get("role")), s["error"]))
+            if s.get("partial"):                                  # timelimit: what came home from an early stop
+                pt = s["partial"]
+                warnings.append("%s: stopped early -- %s" % (s.get("session", s.get("role")),
+                                ("partial results pulled (%d file(s), INCOMPLETE, not merged) into %s; reached: %s"
+                                 % (pt.get("n_files", 0), pt.get("dir"), json.dumps(pt.get("reached") or {}, default=str)[:300]))
+                                if pt.get("pulled") else pt.get("lost", "partial pull failed")))
         errored = [s.get("session", s.get("role")) for s in slices if s.get("error")]
         if status == "complete" and errored:                     # ex8fix2 (3): a VM that errored or was stopped is not "complete"
             status, rc = "incomplete", RC_INCOMPLETE
@@ -643,9 +714,51 @@ def recover(job, opts, client_factory=None, echo=print) -> int:
                          "`snl offload merge %s --session %s`)" % (name, len(n), sdir / "results", job, name))
                 except Exception as ex:                          # noqa: BLE001
                     echo("[offload] %s: results not recovered (%s)" % (name, ex))
+        elif opts.stop_only and e.get("state") in ("running", "bootstrapped") and plan:
+            # timelimit: stopping a live session -- pull its partial results first; the stop goes ahead either way
+            uploaded = {f["rel"]: f["sha256"] for f in plan.get("files", [])}
+            part = pull_partial(cli, name, job.name, uploaded, sdir, "recover --stop-only on a live session", echo)
+            reg.update(name, partial=part)
+            _log_partial(job, name, part)
+            rc = max(rc, RC_INCOMPLETE)
         r = stop_and_confirm(cli, name, e.get("endpoint"), reg, echo)
         if not r["stop_confirmed"]:
             rc = max(rc, RC_STOP_UNCONFIRMED)
+    return rc
+
+
+def _log_partial(job: pathlib.Path, session: str, part: dict) -> None:
+    """timelimit: colab_offload/partial_pulls.jsonl -- one line per partial pull (pulled or lost), for the run record."""
+    with open(S.offload_dir(job) / "partial_pulls.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps(dict(session=session, **part), default=str) + "\n")
+
+
+def stop(job, opts, client_factory=None, echo=print) -> int:
+    """timelimit: `snl offload stop <job> [--session S]` -- stop this job's live VM(s) now: pull the partial results first
+    (marked INCOMPLETE, not merged), then stop and confirm. Works while the local runner is alive (that runner then loses
+    its VM and records the slice as stopped / incomplete). A failed pull never blocks the stop."""
+    job = pathlib.Path(job).resolve()
+    reg = Registry(job)
+    client_factory = client_factory or (lambda config=None: C.ColabCLI(config=config, auth=opts.auth))
+    plan = S.read_json(S.offload_dir(job) / "job_bundle_manifest.json", {}) or {}
+    uploaded = {f["rel"]: f["sha256"] for f in plan.get("files", [])}
+    rc, n = RC_OK, 0
+    for name, e in sorted(reg.load()["sessions"].items()):
+        if e.get("state") == "stop_confirmed" or (getattr(opts, "session", None) and name != opts.session):
+            continue
+        n += 1
+        cli = client_factory(config=pathlib.Path(e["config"]))
+        cli.snapshot_config()
+        sdir = pathlib.Path(e["config"]).parent
+        if e.get("state") in ("running", "bootstrapped") and plan:
+            part = pull_partial(cli, name, job.name, uploaded, sdir, "snl offload stop (live session)", echo)
+            reg.update(name, partial=part, stopped_by="snl offload stop")
+            _log_partial(job, name, part)
+        r = stop_and_confirm(cli, name, e.get("endpoint"), reg, echo)
+        if not r["stop_confirmed"]:
+            rc = max(rc, RC_STOP_UNCONFIRMED)
+    if not n:
+        echo("[offload] no live session of this job%s" % ((" named " + opts.session) if getattr(opts, "session", None) else ""))
     return rc
 
 

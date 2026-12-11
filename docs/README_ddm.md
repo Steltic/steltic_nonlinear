@@ -61,7 +61,9 @@ capacity-limited Ecl / OCBF V-beam cases are never swept and are listed with the
 (accidental-torsion signs of the ρE cases; default both — ASCE 7-22 12.8.4.2.2 item 2, each way),
 `--gravity-dirs one|two|all` (imperfection direction search on gravity cases), `--nsub 4 4 6`
 (finer subdivision; the default is `--nsub 2 2 4`), `--residual lehigh|eccs|none`, `--fast` (displacement-based elements),
-`--dlam 0.05`, `--time-limit`, `--no-block`. Panel zones: scissors panel-zone springs at moment-connected joints from
+`--dlam 0.05`, `--time-limit` (seconds per sweep, default 7200 — the 2 h limit per analysis, user decision 2026-12-11; a sweep
+stopped at the limit is scored on the λ it reached, so φ<sub>s</sub>λ<sub>u</sub> < 1 is a FAIL; `--time-limit-lower-bound` keeps
+the earlier NOT EVALUATED; a solver or step-budget stop while λ rises stays NOT EVALUATED), `--no-block`. Panel zones: scissors panel-zone springs at moment-connected joints from
 the HR doubler data are the default (user default decision 2026-12-11: moment frames = 0.05 L stubs + scissors panel
 zones, transfer-gate tolerance 5 %; `--pz-material elastic|hysteretic`, default elastic); `--panel-zones rigid` gives
 rigid joints at the centreline (earlier builds). Options that are OFF by default and disclosed in the report when

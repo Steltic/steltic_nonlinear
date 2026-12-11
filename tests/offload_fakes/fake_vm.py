@@ -30,6 +30,7 @@ class Server:
         self.on_upload = None             # callback(session, local, remote)
         self.extra_env = {}
         self.uploads = []
+        self.fail_partial = False         # timelimit: the partial-pull exec fails
 
     def vm(self, session):
         d = self.root / session
@@ -105,7 +106,12 @@ class FakeColab:
                 raise RuntimeError("bootstrap failed on the fake VM")
             return self._cp(0, 'VM_FACTS:{"vcpus": 8, "ram_gb": 51.0}\nVM_FREEZE:["openseespy==3.8.0.0"]\n'
                                'VM_CODE:{"code": "fakecode", "opensees": "3.8.0.0"}\n')
-        self.s.calls.append((session, "exec " + ("launch" if "# VM_LAUNCH" in code else "poll")))
+        if "# VM_PARTIAL" in code:
+            self.s.calls.append((session, "exec partial"))
+            if self.s.fail_partial:
+                raise RuntimeError("partial pull failed on the fake VM")
+        else:
+            self.s.calls.append((session, "exec " + ("launch" if "# VM_LAUNCH" in code else "poll")))
         vm = self.s.vm(session).as_posix()
         code = code.replace(REMOTE_PY, sys.executable.replace("\\", "/")).replace("/content", vm)
         fd, path = tempfile.mkstemp(suffix=".py")

@@ -1777,43 +1777,92 @@ class _Progress:
         if not self.verbose or (not force and now - self.last < self.every):
             return
         self.last = now; self.lines += 1
-        print("[pushover %s %s] step %d  roof u %.2f in (drift %.2f%% H)  V/Vmax %s  elapsed %s%s"
+        print("[pushover %s %s] step %d  roof u %.2f in (drift %.2f%% H)  V/Vmax %s  V %.0f kip  elapsed %s%s"
               % (self.d, phase, step, u, 100.0 * u / self.H if self.H else 0.0,
-                 ("%.3f" % (V / Vmax)) if Vmax > 0 else "-", self.elapsed(), ("  " + extra) if extra else ""), flush=True)
+                 ("%.3f" % (V / Vmax)) if Vmax > 0 else "-", V, self.elapsed(), ("  " + extra) if extra else ""), flush=True)
 
 
-TAIL_BUDGET_S = 1800.0      # ex8fix2 (1): wall-clock budget of the whole escalation ladder per push direction (runtime guard)
+TIME_LIMIT_S = 7200.0       # timelimit: wall-clock limit of ONE push direction (gravity + main push + tail), user decision 2026-12-11
+STALL_WINDOW_S = 1800.0     # timelimit: a push with no converged step (roof advance > STALL_MIN_ADVANCE_FRAC x dU0) for this long is stuck
+STALL_MIN_ADVANCE_FRAC = 0.0  # 0 = any converged step is progress: a slow but advancing crawl runs to the 2 h limit (the user's rule);
+                              # only a push that commits nothing for the window is "stuck"
 
 
-def tail_budget(prm):
-    """ex8fix2 (1): the wall-clock budget (s) of the descending-branch ladder for one push direction, from
-    numerics.tail_budget_s (default TAIL_BUDGET_S; 0 or null = no budget, the pre-fix behaviour). A runtime guard,
-    not a modelling change: hitting it leaves the tail as `lower_bound` (delta_u, mu_T and alpha_2 are lower-bound /
-    pre-peak values) and is disclosed in the report. Ex8 (fibre, EBF links at capping) needed 3-13 min per fine step."""
-    v = (prm.get("numerics") or {}).get("tail_budget_s", TAIL_BUDGET_S) if prm else TAIL_BUDGET_S
+def time_limit(prm):
+    """timelimit (user decision 2026-12-11: 'time limit for a run = 2 hours'; 'per record'): the wall-clock limit (s) of one
+    push direction -- the tool pushes each direction as its own run (gravity, eigen, main push, tail ladder), so 'a run'
+    is one direction. numerics.time_limit_s, default TIME_LIMIT_S; 0 or null = no limit. When it is reached the state at
+    that moment is the result (scored by the normal rules; a target not reached is reported as not reached). Replaces
+    the per-direction tail budget of PR #22 (numerics.tail_budget_s is refused with a pointer here)."""
+    num = (prm or {}).get("numerics") or {}
+    if "tail_budget_s" in num:
+        raise ValueError("numerics.tail_budget_s was replaced by numerics.time_limit_s (wall-clock limit of one push direction, "
+                         "default %.0f s)" % TIME_LIMIT_S)
+    v = num.get("time_limit_s", TIME_LIMIT_S)
     if v in (None, 0, 0.0, "none", "off"):
         return None
     v = float(v)
     if v < 0:
-        raise ValueError("numerics.tail_budget_s must be >= 0 (0 or null = no budget), not %r" % (v,))
+        raise ValueError("numerics.time_limit_s must be >= 0 (0 or null = no limit), not %r" % (v,))
     return v
 
 
-def _tail_recovery(an, rec, snapshot, roof, dof, dU0, umax, Vmax, strategies, verbose, progress=None, budget_s=None):
+def stall_window(prm):
+    """timelimit: the no-progress window (s) -- numerics.stall_window_s, default STALL_WINDOW_S; 0 or null = off. A push
+    (main push or tail ladder) whose roof displacement has not advanced by STALL_MIN_ADVANCE_FRAC x dU0 within the window
+    is stuck: it stops there and the state reached is the result, exactly as at the time limit. With the default
+    STALL_MIN_ADVANCE_FRAC = 0 any converged step is progress, so only a push that commits no step for the whole window
+    is stuck; a slow crawl (Ex8: 3-13 min per fine step) is not cut short and runs to the time limit."""
+    v = ((prm or {}).get("numerics") or {}).get("stall_window_s", STALL_WINDOW_S)
+    if v in (None, 0, 0.0, "none", "off"):
+        return None
+    v = float(v)
+    if v < 0:
+        raise ValueError("numerics.stall_window_s must be >= 0 (0 or null = off), not %r" % (v,))
+    return v
+
+
+class _Guard:
+    """timelimit: the time limit and the no-progress (stall) test of one push direction, checked before every analysis
+    attempt (an OpenSees call in progress is not interrupted, so the stop can come one attempt late)."""
+    def __init__(self, t_entry, limit_s, window_s, min_advance_in, clock=None):
+        self.clock = clock or time.time
+        self.t_entry, self.limit_s, self.window_s, self.min_adv = t_entry, limit_s, window_s, abs(min_advance_in)
+        self.t_prog, self.u_prog = self.clock(), None
+        self.kind, self.text = None, None
+
+    def seen(self, u):
+        if self.u_prog is None or abs(u - self.u_prog) > self.min_adv or (self.min_adv == 0.0):
+            self.u_prog, self.t_prog = u, self.clock()
+
+    def stop(self, u):
+        now = self.clock()
+        if self.u_prog is None:
+            self.u_prog, self.t_prog = u, now
+        if self.limit_s is not None and now - self.t_entry > self.limit_s:
+            self.kind = "time_limit"
+            self.text = "stopped at the time limit (%.0f s) at %.2f in roof" % (self.limit_s, u)
+        elif self.window_s is not None and now - self.t_prog > self.window_s:
+            self.kind = "stalled"
+            self.text = (("stopped as stuck (no converged step in %.0f s) at %.2f in roof" % (self.window_s, u)) if self.min_adv == 0.0 else
+                         ("stopped as stuck (roof advanced no more than %.3g in in %.0f s) at %.2f in roof" % (self.min_adv, self.window_s, u)))
+        return self.kind is not None
+
+
+def _tail_recovery(an, rec, snapshot, roof, dof, dU0, umax, Vmax, strategies, verbose, progress=None, guard=None):
     """Descending-branch escalation ladder. Called only when the main push stopped on non-convergence
     BEFORE the curve fell to 0.8*Vmax. Each rung restarts from the last converged state:
       fine_step  -- displacement control with dU0/100 and a relaxed tolerance (1e-4, 200 iters)
       arclength  -- cylindrical arc-length integrator (handles the snap-through of the steep drop)
-    ex8fix2 (1): `budget_s` (None = unlimited) bounds the wall clock of the whole ladder; it is checked before every
-    analysis attempt, so the last attempt may overrun it by one step. When it runs out the ladder stops where it is
-    (tail status `lower_bound`, budget_hit = True).
+    timelimit: `guard` (the direction's time limit and stall test) is checked before every analysis attempt; when it
+    stops the ladder the tail stays `lower_bound` with stopped_by = time_limit | stalled.
     Returns a dict the bot can act on: needed / tried / captured / status / message."""
-    tail = dict(needed=True, tried=[], captured=False, status="lower_bound", budget_s=budget_s, budget_hit=False,
+    tail = dict(needed=True, tried=[], captured=False, status="lower_bound", stopped_by=None,
                 message="curve did not lose 20% of Vmax; delta_u and mu_T are lower bounds")
     t_start = time.time()
     def out_of_time():
-        if budget_s is not None and time.time() - t_start > budget_s:
-            tail["budget_hit"] = True
+        if guard is not None and guard.stop(rec["u"][-1]):
+            tail["stopped_by"] = guard.kind
             return True
         return False
     def reached():
@@ -1833,6 +1882,8 @@ def _tail_recovery(an, rec, snapshot, roof, dof, dU0, umax, Vmax, strategies, ve
                     if ops.analyze(1) != 0:
                         fails += 1; dU /= 2.0; continue
                 fails = 0; steps += 1; snapshot()
+                if guard is not None:
+                    guard.seen(rec["u"][-1])
                 if progress:
                     progress("tail fine_step", steps, rec["u"][-1], rec["V"][-1], Vmax)
         elif strat == "arclength":
@@ -1846,6 +1897,8 @@ def _tail_recovery(an, rec, snapshot, roof, dof, dU0, umax, Vmax, strategies, ve
                         fails += 1; s_arc /= 2.0; continue
                 fails = 0; steps += 1
                 u_prev = rec["u"][-1]; snapshot()
+                if guard is not None:
+                    guard.seen(rec["u"][-1])
                 if progress:
                     progress("tail arclength", steps, rec["u"][-1], rec["V"][-1], Vmax)
                 back = back + 1 if rec["u"][-1] < u_prev else 0      # arc-length may walk backwards: give up if it keeps doing so
@@ -1853,16 +1906,16 @@ def _tail_recovery(an, rec, snapshot, roof, dof, dU0, umax, Vmax, strategies, ve
             continue
         tail["tried"].append(dict(strategy=strat, steps=steps, u_from=round(start_u, 2), u_to=round(rec["u"][-1], 2),
                                   V_end=round(rec["V"][-1]), V_end_over_Vmax=round(rec["V"][-1] / Vmax, 3),
-                                  stopped_by_budget=bool(tail["budget_hit"])))
+                                  stopped_by=tail["stopped_by"]))
         if verbose:
             print("[tail %s] %d steps, u %.2f -> %.2f in, V/Vmax %.3f" % (strat, steps, start_u, rec["u"][-1], rec["V"][-1] / Vmax))
     if rec["V"][-1] <= 0.8 * Vmax:
         tail.update(captured=True, status="captured", message="descending branch captured to 0.8*Vmax (delta_u valid)")
     elif rec["u"][-1] >= umax:
         tail.update(status="max_drift", message="reached the max roof drift before losing 20%; raise --max-drift to capture delta_u")
-    elif tail["budget_hit"]:
-        tail["message"] = ("descending-branch escalation stopped by its wall-clock budget (numerics.tail_budget_s = %.0f s) "
-                           "before the curve lost 20%% of Vmax; delta_u and mu_T are lower bounds" % budget_s)
+    elif tail["stopped_by"]:
+        tail["message"] = ("descending-branch escalation %s before the curve lost 20%% of Vmax; delta_u and mu_T are lower bounds"
+                           % guard.text)
     tail["elapsed_s"] = round(time.time() - t_start, 1)
     return tail
 
@@ -1974,7 +2027,12 @@ def pushover(pkg, hinges, direction, loads, prm, max_roof_drift=0.08, dU0=None, 
     progress = _Progress(direction, H, progress_s, verbose)
     progress.t0 = t_entry                                       # elapsed counts gravity + eigen too
     stop_reason = "reached max roof drift %.1f%% of H" % (100 * max_roof_drift)
+    guard = _Guard(t_entry, time_limit(prm), stall_window(prm), STALL_MIN_ADVANCE_FRAC * dU0)     # timelimit
+    guard.seen(rec["u"][-1])
     while rec["u"][-1] < umax * (1.0 - 1e-6):                  # relative tolerance: a step landing on the cap within round-off stops there
+        if guard.stop(rec["u"][-1]):                             # timelimit: the state reached is the result
+            stop_reason = guard.text
+            break
         if not _try_analyze(an, sgn * dU, roof, dof):
             halv["consecutive"] += 1; halv["total"] += 1; dU /= 2.0       # B11: consecutive counter + disclosed total
             halv["consecutive_peak"] = max(halv["consecutive_peak"], halv["consecutive"])
@@ -1992,6 +2050,7 @@ def pushover(pkg, hinges, direction, loads, prm, max_roof_drift=0.08, dU0=None, 
         halv["consecutive"] = 0                              # B11: recovery resets the consecutive count
         step += 1
         snapshot()
+        guard.seen(rec["u"][-1])
         Vmax = max(Vmax, rec["V"][-1])
         progress("push", step, rec["u"][-1], rec["V"][-1], Vmax)
         if rec["V"][-1] < 0.2 * Vmax and rec["u"][-1] > 0.3 * umax:
@@ -2019,13 +2078,18 @@ def pushover(pkg, hinges, direction, loads, prm, max_roof_drift=0.08, dU0=None, 
     elif stop_reason.startswith("solver") and not captured_main:
         if tail_strategies:
             tail = _tail_recovery(an, rec, snapshot, roof, dof, sgn * dU0, umax, Vmax, tail_strategies, verbose, progress,
-                                  budget_s=tail_budget(prm))
+                                  guard=guard)
             Vmax = max(Vmax, max(rec["V"]))
             if tail["captured"]:
                 stop_reason += "; descending branch recovered by %s" % "+".join(t["strategy"] for t in tail["tried"])
+            elif tail.get("stopped_by"):
+                stop_reason += "; tail ladder " + guard.text
         else:
             tail["message"] = ("solver stopped above 0.8*Vmax and the descending-branch escalation is disabled (--tail none); "
                                "delta_u and mu_T are lower bounds")
+    elif guard.kind and not captured_main:                      # timelimit: main push stopped by the limit / stall test
+        tail = dict(needed=True, tried=[], captured=False, status="lower_bound", stopped_by=guard.kind,
+                    message="main push %s before the curve lost 20%% of Vmax; delta_u and mu_T are lower bounds" % guard.text)
     elif stop_reason.startswith("reached max") and not captured_main:
         tail = dict(needed=True, tried=[], captured=False, status="max_drift",
                     message="reached the max roof drift before losing 20%; raise --max-drift to capture delta_u")

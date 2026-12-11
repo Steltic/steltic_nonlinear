@@ -136,11 +136,21 @@ in the job copy. The schema (`"schema": "ASCE41-23/AISC342-22"`, see the file's 
 `numerics.post_cap_ratio` (default 0.15 ≈ vertical drop) is the tail-protocol rung 3 -- raising it is a disclosed
 modelling change.
 
-`numerics.tail_budget_s` (default 1800 s per push direction; `--tail-budget-s`, 0 = no budget) bounds the wall clock of
-rungs 1-2, the automatic escalation. It is a runtime guard, not a modelling change. When the budget runs out the tail
-is reported `lower_bound` (δ<sub>u</sub>, μ<sub>T</sub>, α<sub>2</sub> are lower bounds) and the report says the budget
-stopped it. δ<sub>t</sub> and the acceptance below the peak are not affected. Ex8 (fibre, EBF links at capping)
-took 3-13 min per fine step.
+**Time limit per push direction (user decision 2026-12-11).** `numerics.time_limit_s` (default 7200 s; `--time-limit-s`,
+0 = none) is the wall-clock limit of one push direction: gravity, eigen, main push and tail ladder. The tool pushes each
+direction (X, X-, Y, Y-) as its own run, so the limit applies per direction, never to the whole pushover. It replaces
+PR #22's `numerics.tail_budget_s`, which a parameter file can no longer set (the loader says so).
+- It is checked before every analysis attempt; an OpenSees call in progress is not interrupted, so the stop can come
+  one attempt late.
+- **Stuck.** `numerics.stall_window_s` (default 1800 s, 0 = off): a push that commits no converged step for that long
+  is stuck and stops the same way. A slow crawl that still commits steps (Ex8: 3-13 min per fine step) is not stuck
+  and runs to the time limit.
+- **The state at the limit is the result.** It is scored by the normal counted rules (two decimals). The report says
+  "stopped at the time limit (7200 s) at X in roof" (main push or tail row). The tail stays `lower_bound` with
+  `stopped_by = time_limit | stalled`. No manual tail decision is taken.
+- **δ<sub>t</sub> not reached at the limit** is target shortfall `time_limit`: TARGET NOT REACHED, NOT ACCEPTABLE
+  (`numerics.time_limit_shortfall = fail`, default; `not_evaluated` treats it as a numerical stop instead). A δ<sub>t</sub>
+  reached before the limit is scored normally. 1.5 δ<sub>t</sub> (7.4.3.2.1) not reached is reported as not reached.
 
 ## BPON performance levels
 
@@ -202,7 +212,7 @@ The route, its source or reason and the ordinates are in `pushover_package.json`
 python -m pushover inspect <package.zip | folder>
 python -m pushover run     <package.zip | folder> [--out DIR] [--dirs X Y] [--max-drift 0.08]
                                                   [--site-class D] [--params hinge_params.json] [--system SMF]
-                                                  [--tail auto|fine_step|arclength|none] [--tail-budget-s 1800] [--post-cap-ratio 0.5]
+                                                  [--tail auto|fine_step|arclength|none] [--time-limit-s 7200] [--post-cap-ratio 0.5]
 ```
 
 ## Examples

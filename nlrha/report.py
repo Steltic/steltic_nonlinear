@@ -395,8 +395,10 @@ def write(outdir, pkg, ch16, prm, gm, results, acc, grav_table, grav_split, moda
     H.append(stage_banner_html(outdir))                              # B6: mesh-ladder stage and gates of this analysis (or "single run")
     H.append(model_settings_html(_model_stats(results)))              # F4: element form and member subdivisions the records ran
     H.append("<h2>1. Verdict</h2><table><tr><th>16.4 criterion</th><th>Result</th><th>Clause · pdf p.</th></tr>")
-    H.append("<tr><td>Suite (16.2.2: ≥ 11 motions)</td><td>%d of %d records run · %d completed · %d failed to converge · %d incomplete (time-out) · %d not run %s</td><td>16.2.2 · 249</td></tr>"
+    _ntr = sum(1 for p in acc["per_record"] if p.get("truncated"))
+    H.append("<tr><td>Suite (16.2.2: ≥ 11 motions)</td><td>%d of %d records run · %d completed · %d failed to converge · %d incomplete (time-out) · %d not run%s %s</td><td>16.2.2 · 249</td></tr>"
              % (v["n_records"], v.get("n_suite", v["n_records"]), v.get("n_completed", v["n_records"]), v.get("n_nonconvergence", 0), v.get("n_incomplete", 0), v.get("n_not_run", 0),
+                (" · %d stopped at the time limit / step budget (ch16 truncated_record = %s)" % (_ntr, next((p.get("truncated_policy") for p in acc["per_record"] if p.get("truncated")), "?"))) if _ntr else "",
                 _tag(not (v.get("n_incomplete") or v.get("n_not_run") or v.get("n_suite", 11) < ch16["n_motions"]["min"]), "complete", "incomplete")))
     fpr = v.get("fc_per_record") or {}
     H.append("<tr><td>Unacceptable responses (16.4.1.1)</td><td>%d of %d records · allowed %d %s</td><td>16.4.1.1 · 250</td></tr>" % (v["n_unacceptable"], v["n_records"], v["unacceptable_allowed"], _tag(v["unacceptable_ok"])))
@@ -556,13 +558,25 @@ def write(outdir, pkg, ch16, prm, gm, results, acc, grav_table, grav_split, moda
         pk = ("%.2f%%" % (100 * p["peak_drift"])) if p.get("peak_drift") is not None else (("≥ %.2f%% (partial)" % (100 * p["peak_drift_lower_bound"])) if p.get("peak_drift_lower_bound") is not None else "not computed")
         roof = p.get("peak_roof_in")
         H.append("<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%d · %s</td></tr>"
-                 % (p["label"], _num(p.get("sf")), st_lab.get(st, st) + (" (retried at dt/2)" if p.get("retry") else ""), pk,
+                 % (p["label"], _num(p.get("sf")), st_lab.get(st, st) + (" (retried at dt/2)" if p.get("retry") else "")
+                    + ((" — <span class='warn'>stopped at the %s at t = %s s</span> (%s)" % ("time limit" if p.get("truncated_by") == "time_limit" else "step budget",
+                        _num(p.get("t_reached"), "%.2f"), {"unacceptable": "counted as an unacceptable response", "score_peaks": "scored on its peaks so far",
+                                                          "incomplete": "not decided"}.get(p.get("truncated_policy"), p.get("truncated_policy"))))
+                       if p.get("truncated") else ""), pk,
                     ("%.1f / %.1f" % tuple(roof)) if roof else "—", _pct(p.get("residual"), 3) if p.get("residual") is not None else "—",
-                    ("<span class='ng'>YES</span> " + "; ".join(p["flags"])) if p["unacceptable"] else ("<span class='warn'>not decided</span> — " + str(p.get("reason") or "")) if p.get("incomplete") else "no",
+                    ("<span class='ng'>YES</span> " + "; ".join(p["flags"])) if p["unacceptable"] else ("<span class='warn'>not decided</span> — " + str(p.get("reason") or "")) if p.get("incomplete") else
+                    ("no — <span class='warn'>%s</span>" % p["truncated_note"]) if p.get("truncated_note") else "no",
                     p.get("steps") or 0, _num(p.get("seconds"), "%.0f")))
     for x in acc.get("records_not_run") or []:
         H.append("<tr><td>%s</td><td>—</td><td><span class='warn'>NOT RUN</span></td><td>not computed</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>" % x.get("label"))
     H.append("</table>")
+    if v.get("truncated_records"):                                # timelimit: every record stopped at the limit, listed and disclosed
+        H.append('<div class="note"><b>Records stopped at the time limit (2 h per record) or as stuck (ch16 truncated_record = %s):</b><ul>%s</ul>'
+                 'A record stopped at the limit is scored on the peaks it reached (the user\'s rule: the value at the limit is its value); the '
+                 'part of the record after the stop was not analysed, so its peaks — and the suite statistics that include them — may '
+                 'understate the demand of the full record. A genuine non-convergence is not treated this way: it remains an unacceptable '
+                 'response (16.4.1.1 item 1).</div>'
+                 % (v.get("truncated_record_policy"), "".join("<li>%s: %s</li>" % (t.get("label") or t["record"], t.get("note")) for t in v["truncated_records"])))
     H.append('<figure><img src="%s"><figcaption>Peak transient story drift per record and the suite statistic per 16.4 (mean, or 120%% of median ≥ mean when one unacceptable record is excluded). Limit = 2 × %.3f (Table 12.12-1 "%s", Risk Category %s%s) and, for h<sub>n</sub> > 100 ft, the 16.4.1.2 height formula, not taken below 0.03 h<sub>sx</sub> (%.2f%%). The printed floor reads 0.03 h<sub>n</sub>; the commentary gives 0.03 h<sub>sx</sub> and no errata is available locally, so the conservative h<sub>sx</sub> reading is used (user decision 2026-12-11; the online errata may be checked later). The 12.12.1.1 ρ division is a Chapter 12 rule not cited by 16.4.1.2 and is not applied.</figcaption></figure>'
              % (fig_drift(acc, results), acc["limits"].get("table_12_12_1", 0.02), acc["limits"].get("table_row") or "all other structures", acc["limits"].get("risk_category", "I_II").replace("_", "/"),
                 ("; " + acc["limits"]["table_row_note"]) if acc["limits"].get("table_row_note") else "", 100 * acc["limits"]["mean_limit"]))

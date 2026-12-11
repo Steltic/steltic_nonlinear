@@ -6,6 +6,7 @@
     snl offload consent <job> --bundle-sha SHA --answer yes|no --user-said "..." --relayed-by WHO
     snl offload run <job> [run options] [-- <snl run options>]
     snl offload recover <job> [--stop-only] [--force]    # VMs whose local runner died: results, then stop + confirm
+    snl offload stop <job> [--session S]                 # stop live VM(s) now: partial results first, then stop + confirm
     snl offload merge <job> --session NAME               # merge a recovered single-VM session into the job
     snl offload sweep [--job J ...] [--jobs-root DIR] [--stop]
 
@@ -78,7 +79,12 @@ def main(argv=None) -> int:
     rn.add_argument("--checkpoint-interval-s", type=int, default=240)
     rn.add_argument("--poll-seconds", type=int, default=15)
     rn.add_argument("--bootstrap-timeout-s", type=int, default=1800)
+    rn.add_argument("--slice-time-limit-s", type=float, default=0.0,
+                    help="runner-level backstop: stop a VM whose solver has run this long (pull partial results first; 0 = off). "
+                         "The analyses themselves stop at their own 2 h limit per push direction / record / sweep")
     rv = sub.add_parser("recover"); rv.add_argument("job"); rv.add_argument("--stop-only", action="store_true"); rv.add_argument("--force", action="store_true")
+    st = sub.add_parser("stop", help="stop this job's live VM(s) now: pull partial results first, then stop and confirm")
+    st.add_argument("job"); st.add_argument("--session")
     mg = sub.add_parser("merge"); mg.add_argument("job"); mg.add_argument("--session", required=True)
     sw = sub.add_parser("sweep"); sw.add_argument("--job", action="append", default=[]); sw.add_argument("--jobs-root"); sw.add_argument("--stop", action="store_true")
     a = ap.parse_args(argv)
@@ -143,6 +149,8 @@ def main(argv=None) -> int:
             print("offload: %s" % ex); return RN.RC_ERROR
     if a.cmd == "recover":
         return RN.recover(a.job, a)
+    if a.cmd == "stop":
+        return RN.stop(a.job, a)
     if a.cmd == "merge":
         return RN.merge_session(a.job, a.session)
     if a.cmd == "sweep":

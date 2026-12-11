@@ -172,6 +172,41 @@ print("\\nPOLL_STATUS:" + json.dumps({{"alive": is_alive, "returncode": rc, "n_c
 """
 
 
+def partial_script(job_name: str, uploaded: dict) -> str:
+    """timelimit / partial pull: bundle whatever the run has written so far (new or changed files, the solver log, the
+    NLRHA record checkpoints, a pushover package of finished directions) into partial_bundle.tar.gz WITHOUT waiting for
+    the solver; prints PARTIAL_STATUS. Used before a VM is stopped early (slice time limit, kill switch, cancel,
+    `snl offload stop`, `recover --stop-only`)."""
+    return f"""import hashlib, json, os, tarfile
+# VM_PARTIAL (snl.offload)
+job_dir = os.path.join({S.REMOTE_WORK!r}, {job_name!r})
+uploaded = json.loads({json.dumps(uploaded)!r})
+skip = {{"remote_proc.json", ".log_offsets.json"}}
+tar_p = {S.REMOTE_ROOT + "/partial_bundle.tar.gz"!r}
+n = 0
+with tarfile.open(tar_p, "w:gz") as tf:
+    if os.path.isdir(job_dir):
+        for root, dirs, files in os.walk(job_dir):
+            for fn in files:
+                full = os.path.join(root, fn)
+                rel = os.path.relpath(full, job_dir).replace(os.sep, "/")
+                if rel in skip or rel.startswith("offload_inputs/"):
+                    continue
+                if rel in uploaded:
+                    try:
+                        same = hashlib.sha256(open(full, "rb").read()).hexdigest() == uploaded[rel]
+                    except OSError:
+                        continue
+                    if same:
+                        continue
+                    tf.add(full, arcname="_changed_inputs/" + rel)
+                else:
+                    tf.add(full, arcname=rel)
+                n += 1
+print("\\nPARTIAL_STATUS:" + json.dumps({{"n_files": n, "job_dir_exists": os.path.isdir(job_dir)}}), flush=True)
+"""
+
+
 def parse_marker(text: str, marker: str):
     """Last JSON value printed after `marker` in `text`, or None."""
     for ln in reversed((text or "").splitlines()):

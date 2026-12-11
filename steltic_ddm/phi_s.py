@@ -168,10 +168,16 @@ def choose(combo_kind, system_R, cls, governed_by_braces=False, hss_braces=False
                       if prov and t["phi"] is not None else None))
 
 
-def check(phi, lam_u, cls=None, lower_bound=False):
+TIME_LIMIT_VALUE_FINAL = True   # timelimit: user decision 2026-12-11 -- the value reached at the time limit is the sweep's value
+
+
+def check(phi, lam_u, cls=None, lower_bound=False, time_limited=False):
     """phi_s * lambda_u >= 1. lower_bound (NL-R2-27): the sweep stopped while lambda was still rising (solver gave up
     without a limit point, or the time / step budget ran out) -- lambda_u is a lower bound of the capacity, so a pass
-    stands but a shortfall is NOT EVALUATED, never a FAIL (same rule as the NL-R2-02 numerical stop)."""
+    stands but a shortfall is NOT EVALUATED, never a FAIL (same rule as the NL-R2-02 numerical stop).
+    timelimit: a sweep stopped by its 2 h time limit (time_limited) is scored on the value reached -- a shortfall is a
+    FAIL (user decision 2026-12-11: 'the value it has at the time limit is its value - that value either passes or
+    fails'); TIME_LIMIT_VALUE_FINAL = False (steltic_ddm run --time-limit-lower-bound) restores NOT EVALUATED."""
     if cls == "numerical":
         return None, "NOT EVALUATED"        # NL-R2-02: a solver/control stop is never a structural PASS or FAIL
     if phi is None or lam_u is None:
@@ -180,8 +186,15 @@ def check(phi, lam_u, cls=None, lower_bound=False):
     v = phi * lam_u
     ok = AR.capacity_ok(v)
     if lower_bound and not ok:
+        if time_limited and TIME_LIMIT_VALUE_FINAL:
+            return round(v, 3), "FAIL"
         return None, "NOT EVALUATED"
     return round(v, 3), ("PASS" if ok else "FAIL")
+
+
+def is_time_limited(res):
+    """timelimit: True when the sweep was stopped by its time limit (termination detail 'time limit')."""
+    return ((res or {}).get("termination") or {}).get("detail") == "time limit"
 
 
 def is_lower_bound(res):

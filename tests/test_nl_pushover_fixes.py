@@ -452,7 +452,7 @@ def test_progress_line_throttled_by_wall_clock():
             clock[0] = float(k)
             p("push", k, 0.01 * k, 900.0, 1000.0)
     lines = buf.getvalue().splitlines()
-    assert len(lines) == 6 and lines[0] == "[pushover Y push] step 60  roof u 0.60 in (drift 0.05% H)  V/Vmax 0.900  elapsed 1m00s"
+    assert len(lines) == 6 and lines[0] == "[pushover Y push] step 60  roof u 0.60 in (drift 0.05% H)  V/Vmax 0.900  V 900 kip  elapsed 1m00s"   # timelimit: V in kip added (the log is the partial curve)
 
 
 # --------------------------------------------------------------------------- NL-11: memory stays flat

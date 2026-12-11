@@ -14,8 +14,11 @@ EX22 = os.path.join(ROOT, "examples", "Ex22_SMF")
 def test_record_budget_scales_with_record_and_model(monkeypatch):
     from nlrha import run as RN
     monkeypatch.delenv("SNL_NLRHA_RECORD_BUDGET_S", raising=False)
-    # Ex18 Imperial Valley Delta: 96.5 s window at dt 0.01, 1,846 nodes (IMK model) -> never the old 1800 s; at least the 4 h floor
+    # timelimit (user decision 2026-12-11): the default is now 2 h per record; "auto" keeps the scaled budget on request
     s, basis = RN.record_wall_budget(None, 96.52, 0.01, 1846)
+    assert s == 7200.0 and "time limit" in basis
+    # Ex18 Imperial Valley Delta: 96.5 s window at dt 0.01, 1,846 nodes (IMK model) -> "auto": at least the 4 h floor
+    s, basis = RN.record_wall_budget("auto", 96.52, 0.01, 1846)
     assert s >= 4 * 3600 and s > 1800 and basis.startswith("auto")
     # a 10,000-node model on the same record gets more than the floor, and the dt/2 retry twice that
     s1, _ = RN.record_wall_budget("auto", 96.52, 0.01, 10000)

@@ -3,7 +3,8 @@
 It records its argv and the environment variables the offload sets (stub_argv.json, one entry per call) and follows
 SNL_NLRHA_ONLY_RECORDS / NLRHA_RESUME_ONLY like the real tool. STUB_FAIL_SHARD=<records> makes that shard fail.
 ex8fix2: STUB_SLEEP_PUSHOVER_S / STUB_SLEEP_NLRHA_S (seconds; NLRHA not in the resume-only aggregation) set the order in
-which the tier-2 VMs finish; STUB_FAIL_PUSHOVER=1 makes the pushover step fail."""
+which the tier-2 VMs finish; STUB_FAIL_PUSHOVER=1 makes the pushover step fail. timelimit: STUB_PARTIAL_FIRST=1 writes a
+progress line and a recorder file before the pushover wait (for the partial-pull tests)."""
 import json
 import os
 import pickle
@@ -39,6 +40,10 @@ def main(argv):
         pass
     steps = {}
     if "pushover" in only:
+        if os.environ.get("STUB_PARTIAL_FIRST") == "1":          # timelimit: a progress line and a recorder file before the long wait
+            print("[pushover X push] step 7  roof u 4.25 in (drift 0.33% H)  V/Vmax 1.000  elapsed 0m01s", flush=True)
+            os.makedirs(os.path.join(job, "pushover"), exist_ok=True)
+            open(os.path.join(job, "pushover", "recorder_X_partial.csv"), "w").write("u_in,V_kip\n0,0\n4.25,900\n")
         time.sleep(float(os.environ.get("STUB_SLEEP_PUSHOVER_S") or 0))
         if os.environ.get("STUB_FAIL_PUSHOVER") == "1":
             print("stub: pushover failure requested"); steps["pushover"] = {"returncode": 1, "seconds": 0}
