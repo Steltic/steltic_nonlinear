@@ -20,10 +20,11 @@ snl = "snl.cli:main"
 mesh-converge = "mesh_convergence.driver:cli_main"
 
 [tool.setuptools]
-packages = ["snl", "pushover", "nlrha", "steltic_ddm", "records", "mesh_convergence"]
+packages = ["snl", "snl.offload", "pushover", "nlrha", "steltic_ddm", "records", "mesh_convergence"]
 
 [tool.setuptools.package-data]
 snl = ["four_analyses.css", "loop_ui/*"]
+"snl.offload" = ["constraints.txt"]
 pushover = ["aisc_shapes.csv", "hinge_params.json", "viewer_core.html", "vendor/*"]
 nlrha = ["ch16_params.json", "viewer_core.html", "vendor/*"]
 steltic_ddm = ["data/*", "viewer_core.html", "vendor/*"]

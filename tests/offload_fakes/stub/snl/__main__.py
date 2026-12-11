@@ -1,0 +1,78 @@
+"""Stub `python -m snl run <job> ...` for the fake Colab VM: writes small, recognisable outputs in seconds.
+
+It records its argv and the environment variables the offload sets (stub_argv.json, one entry per call) and follows
+SNL_NLRHA_ONLY_RECORDS / NLRHA_RESUME_ONLY like the real tool. STUB_FAIL_SHARD=<records> makes that shard fail."""
+import json
+import os
+import pickle
+import sys
+
+
+def main(argv):
+    assert argv[0] == "run", argv
+    job = argv[1]
+    a = argv[2:]
+    only = []
+    if "--only" in a:
+        i = a.index("--only") + 1
+        while i < len(a) and not a[i].startswith("--"):
+            only.append(a[i]); i += 1
+    n = int(a[a.index("--n-records") + 1]) if "--n-records" in a else 11
+    rec = {"argv": argv, "SNL_NLRHA_ONLY_RECORDS": os.environ.get("SNL_NLRHA_ONLY_RECORDS"),
+           "NLRHA_RESUME_ONLY": os.environ.get("NLRHA_RESUME_ONLY"), "PYTHONPATH": os.environ.get("PYTHONPATH", "")}
+    for opt in ("--params", "--ch16", "--spectrum-file"):
+        if opt in a:
+            p = a[a.index(opt) + 1]
+            rec[opt] = {"path": p, "exists": os.path.isfile(p), "text": open(p, encoding="utf-8").read() if os.path.isfile(p) else None}
+    log = os.path.join(job, "stub_argv.json")
+    calls = json.load(open(log)) if os.path.exists(log) else []
+    calls.append(rec)
+    json.dump(calls, open(log, "w"), indent=1)
+    try:
+        import overlay_probe                                     # present only when a test opts an overlay in
+        rec["overlay_probe"] = overlay_probe.VALUE
+        json.dump(calls, open(log, "w"), indent=1)
+    except ImportError:
+        pass
+    steps = {}
+    if "pushover" in only:
+        os.makedirs(os.path.join(job, "pushover"), exist_ok=True)
+        json.dump({"stub": "pushover"}, open(os.path.join(job, "pushover", "pushover_package.json"), "w"))
+        steps["pushover"] = {"returncode": 0, "seconds": 0}
+    if "nlrha" in only:
+        rd = os.path.join(job, "nlrha", "records")
+        os.makedirs(rd, exist_ok=True)
+        sel = [int(x) for x in os.environ["SNL_NLRHA_ONLY_RECORDS"].split(",")] if os.environ.get("SNL_NLRHA_ONLY_RECORDS") else list(range(1, n + 1))
+        fail = os.environ.get("STUB_FAIL_SHARD")
+        if fail and os.environ.get("SNL_NLRHA_ONLY_RECORDS") == fail:
+            print("stub: shard failure requested"); steps["nlrha"] = {"returncode": 1, "seconds": 0}
+        elif os.environ.get("NLRHA_RESUME_ONLY") == "1":
+            missing = [i for i in range(1, n + 1) if not os.path.exists(os.path.join(rd, "r%d.pkl" % i))]
+            if missing:
+                print("stub NLRHA_RESUME_ONLY: missing", missing); steps["nlrha"] = {"returncode": 1, "seconds": 0}
+            else:
+                json.dump({"stub": "nlrha", "n_records": n, "from": "resume-only"}, open(os.path.join(job, "nlrha", "nlrha_package.json"), "w"))
+                steps["nlrha"] = {"returncode": 0, "seconds": 0}
+        else:
+            for i in sel:
+                pickle.dump({"key": {"record": i}, "result": {"drift": 0.01 * i}}, open(os.path.join(rd, "r%d.pkl" % i), "wb"))
+            if not os.environ.get("SNL_NLRHA_ONLY_RECORDS"):
+                json.dump({"stub": "nlrha", "n_records": n}, open(os.path.join(job, "nlrha", "nlrha_package.json"), "w"))
+            steps["nlrha"] = {"returncode": 0, "seconds": 0}
+    if "ddm" in only:
+        assert "--steltic-engine" in a, "DDM needs the steltic engine"
+        json.dump({"stub": "ddm"}, open(os.path.join(job, "ddm_results.json"), "w"))
+        cp = os.path.join(job, "design", "calc_package.json")
+        pkg = json.load(open(cp))
+        pkg["ddm_analysis"] = {"verdict": "STUB PASS", "governing": "1.2D+1.6L"}
+        json.dump(pkg, open(cp, "w"), indent=1)
+        steps["ddm"] = {"returncode": 0, "seconds": 0}
+    json.dump({"job": job, "steps": steps}, open(os.path.join(job, "snl_run.json"), "w"), indent=1)
+    json.dump({"building": os.path.basename(job), "steps": sorted(steps)}, open(os.path.join(job, "snl_summary.json"), "w"), indent=1)
+    open(os.path.join(job, "four_analyses.html"), "w").write("<html><body class='x'><h1>stub</h1></body></html>")
+    print("stub snl run done:", sorted(steps))
+    return 1 if any(v["returncode"] for v in steps.values()) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,640 @@
+"""`snl offload run / recover / sweep`: the VM life cycle, the result merge and the run record (items 1, 5-9).
+
+Tier 1: one VM runs `snl run` with the steps asked for.
+Tier 2 (auto when the NLRHA is in the steps and the package has >= --tier2-member-threshold members, or --tier 2):
+  VM "po" runs the other steps (pushover / DDM); VMs "n1"/"n2" each run half of the NLRHA suite (`snl run --only
+  nlrha` with SNL_NLRHA_ONLY_RECORDS); every VM's results go to its own folder colab_offload/sessions/<session>/results;
+  only when both shards finished cleanly does an aggregation VM ("agg") rebuild the suite from the record files with
+  NLRHA_RESUME_ONLY=1 -- a missing or stale record stops it, nothing is computed there or on this computer.
+No silent fallbacks: a failed --high-mem allocation stops unless --allow-standard-shape (then disclosed).
+Every VM is stopped in `finally`, and the stop is confirmed against `colab sessions`; an unconfirmed stop is a
+WARNING in the console, the run record and the exit code (4). `recover` and `sweep` handle VMs whose local runner died.
+"""
+from __future__ import annotations
+
+import concurrent.futures
+import ctypes
+import json
+import os
+import pathlib
+import shutil
+import socket
+import tarfile
+import threading
+import time
+import uuid
+
+from . import bundle as B
+from . import colab as C
+from . import consent as CN
+from . import privacy as PV
+from . import remote as R
+from . import settings as S
+
+RC_OK, RC_ERROR, RC_REMOTE_FAILED, RC_NO_CONSENT, RC_STOP_UNCONFIRMED, RC_KILLED, RC_INCOMPLETE, RC_CANCELLED = 0, 1, 2, 3, 4, 5, 6, 130
+LOG_NAMES = ("remote_solver.log",)
+RUN_OUTPUT_INPUTS = ("nlrha/records/", "nlrha/gm_scaling.json")   # uploaded for --resume, rewritten by the run: merged as outputs
+
+
+class Cancelled(RuntimeError):
+    pass
+
+
+# ---------------------------------------------------------------------------------------------- session registry --
+class Registry:
+    """<job>/colab_offload/sessions.json: every VM this job allocated, its state and the local runner that owns it."""
+
+    def __init__(self, job):
+        self.path = S.offload_dir(job) / "sessions.json"
+        self.lock = threading.Lock()
+
+    def load(self) -> dict:
+        return S.read_json(self.path, {"sessions": {}}) or {"sessions": {}}
+
+    def update(self, session, **kw) -> None:
+        with self.lock:
+            d = self.load()
+            e = d["sessions"].setdefault(session, {"session": session, "created": S.utc_now(), "host": socket.gethostname(), "pid": os.getpid()})
+            e.update(kw)
+            e["updated"] = S.utc_now()
+            S.write_json(self.path, d)
+
+
+def pid_alive(pid) -> bool:
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if os.name == "nt":
+        k32 = ctypes.windll.kernel32
+        h = k32.OpenProcess(0x1000, False, pid)              # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return False
+        code = ctypes.c_ulong()
+        ok = k32.GetExitCodeProcess(h, ctypes.byref(code))
+        k32.CloseHandle(h)
+        return bool(ok) and code.value == 259                # STILL_ACTIVE
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+# ------------------------------------------------------------------------------------------------- helpers --------
+def _extract(tar_path, dest) -> list[str]:
+    dest = pathlib.Path(dest).resolve()
+    out = []
+    with tarfile.open(tar_path, "r:gz") as tf:
+        for m in tf.getmembers():
+            if not m.isfile():
+                continue
+            rel = m.name.lstrip("/\\")
+            if not rel or ".." in pathlib.PurePosixPath(rel).parts:
+                continue
+            target = (dest / rel).resolve()
+            if dest not in target.parents:
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with tf.extractfile(m) as src, open(target, "wb") as f:
+                shutil.copyfileobj(src, f)
+            out.append(rel)
+    return out
+
+
+def _count_members(job: pathlib.Path) -> int:
+    s = job / "design" / "member_schedule.csv"
+    if s.is_file():
+        return max(0, len([ln for ln in s.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip()]) - 1)
+    return 0
+
+
+def _n_records(args: list[str]) -> int:
+    for i, t in enumerate(args):
+        if t == "--n-records" and i + 1 < len(args):
+            return int(args[i + 1])
+        if t.startswith("--n-records="):
+            return int(t.split("=", 1)[1])
+    return 11
+
+
+def _snl_argv(plan, steps, resume) -> list[str]:
+    a = [S.REMOTE_PY, "-m", "snl", "run", "__JOB_DIR__", "--only", *steps]
+    if "steltic" in plan["pins"]:
+        a += ["--steltic-engine", S.REMOTE_REPOS + "/steltic/steel_engine"]
+    if not any(t == "--parallel" or t.startswith("--parallel=") for t in plan["remote_args"]):
+        a += ["--parallel", "__AUTO_PARALLEL__"]
+    a += list(plan["remote_args"])
+    if resume and "nlrha" in steps:
+        a.append("--resume")
+    return a
+
+
+# --------------------------------------------------------------------------------------------------- one VM -------
+class Ctx:
+    def __init__(self, job, plan, opts, client_factory, echo=print):
+        self.job = pathlib.Path(job)
+        self.plan = plan
+        self.opts = opts
+        self.client_factory = client_factory
+        self.cancel = threading.Event()
+        self.reg = Registry(job)
+        self.echo = echo
+        self.reports: list[dict] = []                          # every slice report, also of a slice that raised
+        self.constraints_text = pathlib.Path(plan["constraints"]["path"]).read_text(encoding="utf-8")
+
+
+def run_slice(ctx: Ctx, role: str, session: str, tar_path, uploaded: dict, argv: list[str], env_extra: dict, run_id: str) -> dict:
+    sdir = S.offload_dir(ctx.job) / "sessions" / session
+    sdir.mkdir(parents=True, exist_ok=True)
+    cli = ctx.client_factory(config=sdir / "colab_config.json")
+    o = ctx.opts
+    rep = {"session": session, "role": role, "argv": argv, "env": env_extra, "timings": {}, "warnings": []}
+    ctx.reg.update(session, run_id=run_id, role=role, state="allocating", config=str(sdir / "colab_config.json"), argv=argv)
+    allocated = False
+    t0 = time.time()
+    try:
+        cp = cli.new(session, high_mem=not o.standard_shape)
+        shape = "standard" if o.standard_shape else "high-mem"
+        if cp.returncode != 0:
+            detail = ((cp.stdout or "") + (cp.stderr or "")).strip()[-400:]
+            if o.standard_shape or not o.allow_standard_shape:
+                raise C.ColabError("could not allocate a %s CPU VM for %s (no fallback; pass --allow-standard-shape to accept a "
+                                   "standard VM, which has less memory): %s" % (shape, session, detail))
+            ctx.echo("[offload] WARNING: high-mem allocation failed for %s; --allow-standard-shape given: using a standard CPU VM" % session)
+            rep["warnings"].append("high-mem allocation failed; standard CPU VM used (--allow-standard-shape): " + detail)
+            cp = cli.new(session, high_mem=False)
+            if cp.returncode != 0:
+                raise C.ColabError("could not allocate a standard CPU VM for %s: %s" % (session, ((cp.stdout or "") + (cp.stderr or ""))[-400:]))
+            shape = "standard (fallback)"
+        allocated = True
+        rep["shape"] = shape
+        rep["endpoint"] = cli.endpoint(session)
+        ctx.reg.update(session, state="allocated", endpoint=rep["endpoint"], shape=shape)
+        rep["timings"]["alloc_s"] = round(time.time() - t0, 1)
+
+        t = time.time()
+        boot = cli.exec_code(session, R.bootstrap_script(ctx.plan["pins"], ctx.constraints_text), timeout=o.bootstrap_timeout_s)
+        rep["vm_facts"] = R.parse_marker(boot.stdout, "VM_FACTS:")
+        rep["vm_freeze"] = R.parse_marker(boot.stdout, "VM_FREEZE:")
+        rep["vm_code"] = R.parse_marker(boot.stdout, "VM_CODE:")
+        rep["timings"]["bootstrap_s"] = round(time.time() - t, 1)
+        ctx.reg.update(session, state="bootstrapped", vm_code=rep["vm_code"])
+
+        t = time.time()
+        cli.upload(session, tar_path, S.REMOTE_ROOT + "/job_bundle.tar.gz")
+        rep["timings"]["upload_s"] = round(time.time() - t, 1)
+        rep["bundle_bytes"] = pathlib.Path(tar_path).stat().st_size
+        cli.exec_code(session, R.launch_script(ctx.plan["job_name"], argv, env_extra, ctx.plan["pythonpath"]), timeout=600)
+        ctx.reg.update(session, state="running", launched=S.utc_now())
+
+        t = time.time()
+        poll = R.poll_script(ctx.plan["job_name"], uploaded, o.checkpoint_interval_s, o.poll_seconds)
+        while True:
+            if ctx.cancel.is_set():
+                raise Cancelled("cancelled on this computer")
+            st, last = None, None
+            for attempt in range(1, 5):
+                try:
+                    cp = cli.exec_code(session, poll, timeout=o.checkpoint_interval_s + 300)
+                    st = R.parse_marker(cp.stdout, "POLL_STATUS:")
+                    break
+                except Exception as ex:                          # noqa: BLE001 -- a dropped websocket; the solver keeps running
+                    last = ex
+                    ctx.echo("[offload] poll of %s failed (attempt %d/4): %s" % (session, attempt, ex))
+                    time.sleep(o.poll_seconds)
+            if st is None:
+                raise C.ColabError("lost contact with %s: %s (the VM is stopped below; `snl offload recover` cannot reach it either)" % (session, last))
+            if st.get("has_ckpt_tar"):
+                try:
+                    ck = sdir / "checkpoints.tar.gz"
+                    cli.download(session, S.REMOTE_ROOT + "/checkpoints_sync.tar.gz", ck)
+                    _extract(ck, sdir / "checkpoints")
+                except Exception as ex:                          # noqa: BLE001
+                    ctx.echo("[offload] checkpoint sync of %s skipped: %s" % (session, ex))
+            if not st.get("alive"):
+                rep["remote_returncode"] = st.get("returncode")
+                if st.get("finished_without_exit_code"):
+                    rep["warnings"].append("the remote solver process ended without an exit code (killed on the VM?)")
+                break
+        rep["timings"]["solver_s"] = round(time.time() - t, 1)
+
+        t = time.time()
+        res = sdir / "results.tar.gz"
+        cli.download(session, S.REMOTE_ROOT + "/results_bundle.tar.gz", res)
+        rep["returned_files"] = _extract(res, sdir / "results")
+        rep["timings"]["download_s"] = round(time.time() - t, 1)
+        ctx.reg.update(session, state="results_downloaded", remote_returncode=rep.get("remote_returncode"))
+        return rep
+    except BaseException as ex:
+        rep["error"] = "%s: %s" % (type(ex).__name__, ex)
+        ctx.reg.update(session, state="failed", error=rep["error"][:400])
+        raise
+    finally:
+        if allocated:
+            rep.update(stop_and_confirm(cli, session, rep.get("endpoint"), ctx.reg, ctx.echo))
+            rep["timings"]["vm_s"] = round(time.time() - t0, 1)
+        rep["sdir"] = str(sdir)
+        S.write_json(sdir / "slice_report.json", rep)
+        ctx.reports.append(rep)
+
+
+def stop_and_confirm(cli, session, endpoint, reg: Registry, echo=print) -> dict:
+    cp = cli.stop(session, endpoint)
+    listing = cli.assignments()
+    if listing is None:
+        ok, why = False, "`colab sessions` could not be read after the stop"
+    else:
+        hit = [a for a in listing if a["name"] == session or (endpoint and a["endpoint"] == endpoint)]
+        ok, why = (not hit), ("still listed by `colab sessions`" if hit else "absent from `colab sessions`")
+    state = "stop_confirmed" if ok else "stop_unconfirmed"
+    reg.update(session, state=state, stopped=S.utc_now(), stop_rc=cp.returncode, stop_check=why)
+    if not ok:
+        echo("[offload] WARNING: no stop confirmation for VM %s (%s). It may still be billing compute units: run "
+             "`snl offload sweep` or `colab stop -s %s` now." % (session, why, endpoint or session))
+    else:
+        echo("[offload] VM %s stopped (%s)" % (session, why))
+    return {"stop_confirmed": ok, "stop_check": why}
+
+
+# --------------------------------------------------------------------------------------------------- merge --------
+def _merge_into_job(job: pathlib.Path, results: pathlib.Path, only_prefix: str | None = None) -> list[str]:
+    """Copy returned outputs into the job folder. Never touches _changed_inputs/ (inputs are merged explicitly) and
+    leaves the remote solver log in the session folder."""
+    written = []
+    if not results.is_dir():
+        return written
+    for p in sorted(results.rglob("*")):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(results).as_posix()
+        if rel.startswith("_changed_inputs/") or rel in LOG_NAMES or rel.startswith("offload_inputs/") or rel.startswith("overlays/"):
+            continue
+        if only_prefix and not rel.startswith(only_prefix):
+            continue
+        dst = job / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(p, dst)
+        written.append(rel)
+    return written
+
+
+def merge_changed_inputs(job: pathlib.Path, results: pathlib.Path, plan: dict, echo=print) -> dict:
+    """Item 6: the DDM writes its ddm_analysis block into design/calc_package.json on the VM. Bring exactly that block
+    into the local package (steltic_ddm.report_ddm.write_block, which keeps calc_package.json.pre_ddm.bak), and only if
+    the local file is still the one that was uploaded. Every other changed input is left in the session folder."""
+    out = {"ddm_block": None, "other_changed_inputs": []}
+    ch = results / "_changed_inputs"
+    if not ch.is_dir():
+        return out
+    for p in sorted(ch.rglob("*")):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(ch).as_posix()
+        if rel.startswith(RUN_OUTPUT_INPUTS):                    # uploaded only so --resume can reuse them; the run rewrote them
+            dst = job / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(p, dst)
+            out.setdefault("run_outputs_updated", []).append(rel)
+            continue
+        if rel != "design/calc_package.json":
+            out["other_changed_inputs"].append(rel)
+            continue
+        try:
+            block = json.loads(p.read_text(encoding="utf-8")).get("ddm_analysis")
+        except ValueError:
+            block = None
+        if not block:
+            out["other_changed_inputs"].append(rel)
+            continue
+        entry = next((f for f in plan["files"] if f["rel"] == rel), None)
+        local = job / rel
+        if entry is None or not local.is_file() or S.sha256_file(local) != entry["src_sha256"]:
+            out["ddm_block"] = {"merged": False, "why": "the local design/calc_package.json changed after upload; the block is in %s" % p}
+            echo("[offload] WARNING: DDM block NOT merged: " + out["ddm_block"]["why"])
+            continue
+        from steltic_ddm import report_ddm
+        report_ddm.write_block(str(job), block)
+        out["ddm_block"] = {"merged": True, "verdict": block.get("verdict"),
+                            "next": "HR Steel re-renders report.html (Steltic report.build_report) so the DDM block appears there"}
+        echo("[offload] DDM ddm_analysis block merged into design/calc_package.json (backup calc_package.json.pre_ddm.bak)")
+    return out
+
+
+def disclose(job: pathlib.Path, record: dict) -> list[str]:
+    """Write the offload facts into the outputs: snl_run.json and snl_summary.json get an `offload` key, and the
+    comparison sheet a one-line banner."""
+    d = {"where": "Google Colab CPU VM(s) via the user's google-colab-cli sign-in", "run_id": record["run_id"],
+         "tier": record["tier"], "pins": {k: v["sha"] for k, v in record["pins"].items()},
+         "constraints_sha256": record["constraints_sha256"], "overlays": record["overlays"] or "none",
+         "stripped_fields": record["stripped_fields"], "shapes": sorted({s.get("shape", "?") for s in record["slices"]}),
+         "vm_code": sorted({json.dumps(s.get("vm_code"), sort_keys=True) for s in record["slices"] if s.get("vm_code")}),
+         "stop_confirmed_all": record["stop_confirmed_all"], "record": "colab_offload/offload_run_record.json"}
+    done = []
+    for name in ("snl_run.json", "snl_summary.json"):
+        p = job / name
+        if p.is_file():
+            try:
+                obj = json.loads(p.read_text(encoding="utf-8"))
+                obj["offload"] = d
+                S.write_json(p, obj)
+                done.append(name)
+            except ValueError:
+                pass
+    fa = job / "four_analyses.html"
+    if fa.is_file():
+        html = fa.read_text(encoding="utf-8", errors="replace")
+        i = html.find("<body")
+        j = html.find(">", i) if i >= 0 else -1
+        if j > 0 and 'id="snl-offload-banner"' not in html:
+            ov = "; ".join(o["source"] for o in record["overlays"]) if record["overlays"] else "none"
+            banner = ('<div id="snl-offload-banner" style="background:#eef3fb;border:1px solid #9bb;padding:6px 10px;font:13px sans-serif">'
+                      "Computed on Google Colab CPU VM(s) (tier %s) at steltic_nonlinear %s%s; overlays: %s; stop confirmed for every VM: %s. "
+                      "Details: colab_offload/offload_run_record.json.</div>"
+                      % (record["tier"], d["pins"].get("steltic_nonlinear", "?")[:12],
+                         (", steltic %s" % d["pins"]["steltic"][:12]) if "steltic" in d["pins"] else "", ov,
+                         "yes" if record["stop_confirmed_all"] else "NO"))
+            fa.write_text(html[:j + 1] + banner + html[j + 1:], encoding="utf-8")
+            done.append("four_analyses.html")
+    return done
+
+
+def _merge_snl_run(job: pathlib.Path, parts: list[pathlib.Path]) -> None:
+    """Tier 2: one snl_run.json with the steps of every VM (each VM wrote its own)."""
+    steps, base = {}, None
+    for p in parts:
+        d = S.read_json(p / "snl_run.json")
+        if d:
+            base = base or d
+            steps.update(d.get("steps") or {})
+    if base:
+        base = dict(base, steps=steps)
+        S.write_json(job / "snl_run.json", base)
+
+
+# ----------------------------------------------------------------------------------------------------- run --------
+def run(job, opts, client_factory=None, echo=print) -> int:
+    job = pathlib.Path(job).resolve()
+    why = S.kill_switch()
+    if why:
+        echo("[offload] disabled on this computer (%s). Nothing was uploaded; run locally with `snl run`." % why)
+        return RC_KILLED
+    plan = B.build_plan(job, steps=opts.only, passthrough=opts.passthrough, overlays=opts.include_overlay,
+                        resume=not opts.no_resume, cli_pins=opts.pin, constraints_path=opts.constraints)
+    ok, msg = CN.check(job, plan["bundle_sha256"])
+    if not ok:
+        echo("[offload] NOT offloading: %s.\n[offload] Nothing was uploaded. Run locally with `snl run` (unchanged), or show the "
+             "user `snl offload pack --dry-run` and record their answer with `snl offload consent`." % msg)
+        return RC_NO_CONSENT
+    echo("[offload] " + msg)
+    man = B.pack(plan)
+    tar_path = pathlib.Path(man["bundle_path"])
+    uploaded = {f["rel"]: f["sha256"] for f in plan["files"]}
+    client_factory = client_factory or (lambda config=None: C.ColabCLI(config=config, auth=opts.auth))
+    ctx = Ctx(job, plan, opts, client_factory, echo)
+    steps = plan["steps"]
+    n_members = _count_members(job)
+    tier = opts.tier
+    if tier == "auto":
+        tier = "2" if ("nlrha" in steps and n_members >= opts.tier2_member_threshold) else "1"
+    run_id = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
+    slug = "".join(c if c.isalnum() else "-" for c in job.name.lower()).strip("-")[:14] or "job"
+    base_cli = client_factory(config=None)
+    usage_before = base_cli.usage()
+    resume = not opts.no_resume
+    t0 = time.time()
+    slices, status, warnings = ctx.reports, "complete", []
+    rc = RC_OK
+    try:
+        if tier == "1":
+            argv = _snl_argv(plan, steps, resume)
+            rep = run_slice(ctx, "single", "snl-%s-%s" % (slug, run_id[-4:]), tar_path, uploaded, argv, {}, run_id)
+            res = pathlib.Path(rep["sdir"]) / "results"
+            rep["merged"] = _merge_into_job(job, res)
+            rep["changed_inputs"] = merge_changed_inputs(job, res, plan, echo)
+        else:
+            n = _n_records(plan["remote_args"])
+            half = (n + 1) // 2
+            shards = [("n1", ",".join(map(str, range(1, half + 1)))), ("n2", ",".join(map(str, range(half + 1, n + 1))))]
+            jobs = []
+            other = [s for s in steps if s != "nlrha"]
+            if other:
+                jobs.append(("po", "snl-%s-po-%s" % (slug, run_id[-4:]), _snl_argv(plan, other, resume), {}))
+            for role, recs in shards:
+                if recs:
+                    jobs.append((role, "snl-%s-%s-%s" % (slug, role, run_id[-4:]), _snl_argv(plan, ["nlrha"], resume), {"SNL_NLRHA_ONLY_RECORDS": recs}))
+            with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(opts.max_concurrent_vms, len(jobs)))) as pool:
+                futs = {pool.submit(run_slice, ctx, role, sn, tar_path, uploaded, argv, env, run_id): role for role, sn, argv, env in jobs}
+                try:
+                    for f in concurrent.futures.as_completed(futs):
+                        try:
+                            f.result()                           # the report is in ctx.reports either way
+                        except Exception:                        # noqa: BLE001
+                            pass
+                except KeyboardInterrupt:
+                    ctx.cancel.set()
+                    raise
+            by_role = {s["role"]: s for s in slices}
+            po = by_role.get("po")
+            if po and not po.get("error"):
+                res = pathlib.Path(po["sdir"]) / "results"
+                po["merged"] = _merge_into_job(job, res)
+                po["changed_inputs"] = merge_changed_inputs(job, res, plan, echo)
+            bad = []
+            for role, _ in shards:
+                s = by_role.get(role)
+                if s is None:
+                    continue
+                run_json = S.read_json(pathlib.Path(s.get("sdir", "")) / "results" / "snl_run.json", {}) if s.get("sdir") else {}
+                nl_rc = ((run_json.get("steps") or {}).get("nlrha") or {}).get("returncode")
+                if s.get("error") or s.get("remote_returncode") != 0 or nl_rc != 0:
+                    bad.append("%s (%s)" % (role, s.get("error") or "remote rc %s, nlrha rc %s" % (s.get("remote_returncode"), nl_rc)))
+            if bad:
+                status, rc = "incomplete", RC_INCOMPLETE
+                warnings.append("NLRHA shard(s) did not finish cleanly: %s. No aggregation was run and no NLRHA result was merged; "
+                                "the shard outputs are in colab_offload/sessions/<session>/results." % "; ".join(bad))
+            else:
+                members = B.staged_bytes(plan)
+                extra = {}
+                deny = PV.load_denylist(job)
+                sources = [(r, pathlib.Path(by_role[r]["sdir"]) / "results") for r in ("po", "n1", "n2") if r in by_role]
+                for role, src_root in sources:
+                    for p in sorted(src_root.rglob("*")):
+                        rel = p.relative_to(src_root).as_posix() if p.is_file() else None
+                        if not rel or rel.startswith("_changed_inputs/") or rel in LOG_NAMES or rel in members:
+                            continue
+                        if role != "po" and not rel.startswith("nlrha/records/"):
+                            continue                             # from the shards only the record files
+                        data, _ = PV.prepare_file(p, rel, deny)
+                        extra[rel] = data
+                agg_tar = B.write_tar(S.offload_dir(job) / "agg_bundle.tar.gz", dict(members, **extra))
+                # inputs and record files that come back unchanged are not returned; the files derived on the "po" VM
+                # (pushover outputs, snl_run.json, the sheet) are, because the aggregation run rewrites some of them
+                agg_uploaded = {k: S.sha256_bytes(v) for k, v in dict(members, **extra).items()
+                                if k in members or k.startswith("nlrha/records/")}
+                argv = _snl_argv(plan, ["nlrha"], True)
+                agg = run_slice(ctx, "agg", "snl-%s-agg-%s" % (slug, run_id[-4:]), agg_tar, agg_uploaded, argv, {"NLRHA_RESUME_ONLY": "1"}, run_id)
+                agg["derived_files_uploaded"] = sorted(extra)
+                res = pathlib.Path(agg["sdir"]) / "results"
+                if agg.get("remote_returncode") != 0:
+                    status, rc = "incomplete", RC_INCOMPLETE
+                    warnings.append("aggregation VM returned rc %s (see its remote_solver.log); NLRHA not merged" % agg.get("remote_returncode"))
+                else:
+                    agg["merged"] = _merge_into_job(job, res)
+                    parts = ([pathlib.Path(by_role["po"]["sdir"]) / "results"] if "po" in by_role else []) + [res]
+                    _merge_snl_run(job, parts)
+    except KeyboardInterrupt:
+        ctx.cancel.set()
+        status, rc = "cancelled", RC_CANCELLED
+        warnings.append("cancelled on this computer; every allocated VM was stopped in its finally block")
+    except Exception as ex:                                       # noqa: BLE001
+        status, rc = "failed", RC_ERROR
+        warnings.append("%s: %s" % (type(ex).__name__, ex))
+    finally:
+        for s in slices:
+            warnings += ["%s: %s" % (s.get("session", s.get("role")), w) for w in s.get("warnings", [])]
+            if s.get("error"):
+                warnings.append("%s: %s" % (s.get("session", s.get("role")), s["error"]))
+        usage_after = base_cli.usage()
+        stop_all = all(s.get("stop_confirmed", False) for s in slices if "stop_confirmed" in s) and \
+            not any(s.get("stop_confirmed") is False for s in slices)
+        record = {
+            "schema": "snl-offload-run-1", "run_id": run_id, "completed": S.utc_now(), "status": status, "job": str(job),
+            "tier": tier, "member_count": n_members, "steps": steps, "bundle_sha256": plan["bundle_sha256"],
+            "consent": S.read_json(CN.path(job)), "pins": plan["pins"], "constraints_sha256": plan["constraints"]["sha256"],
+            "overlays": plan["overlays"], "stripped_fields": {f["rel"]: f["stripped"] for f in plan["files"] if f["stripped"]},
+            "remote_args": plan["remote_args"], "wall_s": round(time.time() - t0, 1),
+            "usage_before": C.parse_usage(usage_before), "usage_after": C.parse_usage(usage_after),
+            "slices": [{k: v for k, v in s.items() if k not in ("returned_files", "merged")} | {"n_returned": len(s.get("returned_files") or []), "n_merged": len(s.get("merged") or [])} for s in slices],
+            "stop_confirmed_all": bool(stop_all), "warnings": warnings,
+        }
+        remote_rcs = [s.get("remote_returncode") for s in slices if "remote_returncode" in s]
+        if rc == RC_OK and any(r not in (0, None) for r in remote_rcs):
+            rc = RC_REMOTE_FAILED
+            warnings.append("the remote `snl run` reported failed steps (rc %s); see snl_run.json / snl_run.log" % remote_rcs)
+        if rc == RC_OK and not stop_all:
+            rc = RC_STOP_UNCONFIRMED
+        record["exit_code"] = rc
+        try:
+            record["disclosed_in"] = disclose(job, record) if status == "complete" else []
+        except Exception as ex:                                   # noqa: BLE001
+            record["disclosed_in"] = ["failed: %s" % ex]
+        od = S.offload_dir(job)
+        S.write_json(od / "offload_run_record.json", record)
+        with open(od / "offload_history.jsonl", "a", encoding="utf-8") as f:
+            f.write(json.dumps(record, default=str) + "\n")
+        for w in warnings:
+            echo("[offload] WARNING: " + w)
+        echo("[offload] %s (exit %d); record: %s" % (status, rc, od / "offload_run_record.json"))
+    return rc
+
+
+# ------------------------------------------------------------------------------------------ recover / sweep ------
+def recover(job, opts, client_factory=None, echo=print) -> int:
+    """For every VM of this job that is not confirmed stopped: if its local runner is gone, look at it; when its
+    solver has finished, download the results into its session folder; then stop it and confirm the stop."""
+    job = pathlib.Path(job).resolve()
+    why = S.kill_switch()
+    if why:
+        echo("[offload] disabled on this computer (%s)" % why)
+        return RC_KILLED
+    reg = Registry(job)
+    client_factory = client_factory or (lambda config=None: C.ColabCLI(config=config, auth=opts.auth))
+    plan = S.read_json(S.offload_dir(job) / "job_bundle_manifest.json", {}) or {}
+    rc = RC_OK
+    for name, e in sorted(reg.load()["sessions"].items()):
+        if e.get("state") == "stop_confirmed":
+            continue
+        if pid_alive(e.get("pid")) and e.get("host") == socket.gethostname() and not opts.force:
+            echo("[offload] %s: its runner (pid %s) is still alive here -- leaving it (use --force to take over)" % (name, e.get("pid")))
+            continue
+        cli = client_factory(config=pathlib.Path(e["config"]))
+        cli.snapshot_config()
+        sdir = pathlib.Path(e["config"]).parent
+        if not opts.stop_only and e.get("state") in ("running", "bootstrapped", "allocated") and plan:
+            uploaded = {f["rel"]: f["sha256"] for f in plan.get("files", [])}
+            try:
+                cp = cli.exec_code(name, R.poll_script(job.name, uploaded, 5, 2), timeout=600)
+                st = R.parse_marker(cp.stdout, "POLL_STATUS:") or {}
+            except Exception as ex:                              # noqa: BLE001
+                st = {}
+                echo("[offload] %s: cannot reach the VM (%s)" % (name, ex))
+            if st.get("alive"):
+                echo("[offload] %s: the solver is still running on the VM; not stopped (run recover again later, or --stop-only)" % name)
+                rc = max(rc, RC_INCOMPLETE)
+                continue
+            if st:
+                try:
+                    cli.download(name, S.REMOTE_ROOT + "/results_bundle.tar.gz", sdir / "results.tar.gz")
+                    n = _extract(sdir / "results.tar.gz", sdir / "results")
+                    reg.update(name, state="results_downloaded", remote_returncode=st.get("returncode"), recovered=S.utc_now())
+                    echo("[offload] %s: %d result file(s) recovered into %s (not merged into the job: review, then "
+                         "`snl offload merge %s --session %s`)" % (name, len(n), sdir / "results", job, name))
+                except Exception as ex:                          # noqa: BLE001
+                    echo("[offload] %s: results not recovered (%s)" % (name, ex))
+        r = stop_and_confirm(cli, name, e.get("endpoint"), reg, echo)
+        if not r["stop_confirmed"]:
+            rc = max(rc, RC_STOP_UNCONFIRMED)
+    return rc
+
+
+def merge_session(job, session, echo=print) -> int:
+    """Merge one recovered single-VM ('single' / 'po') session into the job (outputs + DDM block) and disclose it."""
+    job = pathlib.Path(job).resolve()
+    e = Registry(job).load()["sessions"].get(session)
+    if not e:
+        echo("[offload] no session %s in this job's registry" % session); return RC_ERROR
+    if e.get("role") not in ("single", "po"):
+        echo("[offload] %s is an NLRHA shard / aggregation VM: its records are in %s; re-run the offload (with consent) to "
+             "aggregate them -- nothing merged" % (session, pathlib.Path(e["config"]).parent / "results")); return RC_INCOMPLETE
+    plan = S.read_json(S.offload_dir(job) / "job_bundle_manifest.json", {}) or {}
+    res = pathlib.Path(e["config"]).parent / "results"
+    w = _merge_into_job(job, res)
+    ci = merge_changed_inputs(job, res, plan, echo) if plan else {}
+    echo("[offload] merged %d file(s) from %s; DDM block: %s" % (len(w), session, (ci or {}).get("ddm_block")))
+    return RC_OK
+
+
+def sweep(opts, client_factory=None, echo=print) -> int:
+    """List every Colab assignment of this account and match it to the session registries of the jobs given (or under
+    $SNL_JOBS). Registry VMs whose local runner is gone are stopped with --stop; unknown assignments are only listed."""
+    why = S.kill_switch()
+    if why:
+        echo("[offload] disabled on this computer (%s)" % why)
+        return RC_KILLED
+    client_factory = client_factory or (lambda config=None: C.ColabCLI(config=config, auth=opts.auth))
+    jobs = [pathlib.Path(j) for j in (opts.job or [])]
+    root = opts.jobs_root or os.environ.get("SNL_JOBS")
+    if not jobs and root:
+        jobs = [p.parent.parent for p in pathlib.Path(root).glob("*/%s/sessions.json" % S.OFFLOAD_DIR)]
+    known = {}
+    for j in jobs:
+        for name, e in Registry(j).load()["sessions"].items():
+            known[name] = (j, e)
+            if e.get("endpoint"):
+                known[e["endpoint"]] = (j, e)
+    listing = client_factory(config=None).assignments()
+    if listing is None:
+        echo("[offload] WARNING: `colab sessions` could not be read; nothing can be confirmed")
+        return RC_STOP_UNCONFIRMED
+    if not listing:
+        echo("[offload] no active Colab assignments for this account")
+    rc = RC_OK
+    for a in listing:
+        hit = known.get(a["name"]) or known.get(a["endpoint"])
+        if not hit:
+            echo("[offload] %s %s: not started by snl offload in the jobs searched -- listed only (stop it yourself with `colab stop -s %s` if it is yours)"
+                 % (a["name"], a["endpoint"], a["endpoint"]))
+            continue
+        j, e = hit
+        live = pid_alive(e.get("pid")) and e.get("host") == socket.gethostname()
+        echo("[offload] %s (job %s, role %s, state %s, runner %s)" % (e["session"], j.name, e.get("role"), e.get("state"), "alive" if live else "gone"))
+        if opts.stop and not live:
+            cli = client_factory(config=pathlib.Path(e["config"]))
+            cli.snapshot_config()
+            r = stop_and_confirm(cli, e["session"], e.get("endpoint") or a["endpoint"], Registry(j), echo)
+            if not r["stop_confirmed"]:
+                rc = RC_STOP_UNCONFIRMED
+        elif not live:
+            echo("[offload]   stray VM (its runner is gone): `snl offload recover %s` or `snl offload sweep --stop`" % j)
+    return rc

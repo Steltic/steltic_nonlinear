@@ -1,0 +1,8 @@
+# Package constraints for the Colab VM venv (Python 3.12), applied with `uv pip install -c`.
+# These are the versions the steltic_nonlinear suite was last run with on the reference workstation (2026-12-11).
+# The VM records its `uv pip freeze` in offload_run_record.json; a version that has no Linux wheel makes the
+# bootstrap fail loudly (it never falls back silently). Replace with --constraints <file> for a job.
+openseespy==3.8.0.0
+numpy==2.5.4
+scipy==1.18.1
+matplotlib==3.11.2

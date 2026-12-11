@@ -1,0 +1,183 @@
+"""Python scripts executed ON the Colab VM through `colab exec -f` (generated here; nothing runs locally).
+
+* bootstrap: Python 3.12 venv (uv), the pinned repositories at their exact commits, `uv pip install -c constraints`,
+  then one line each of VM facts, the frozen package list and the NLRHA code fingerprint;
+* launch:   unpack the bundle into /content/work/<job> and start the solver detached (it survives a dropped exec);
+* poll:     stream new log text for up to N seconds; tar new NLRHA record checkpoints; when the solver has finished,
+            tar the results -- files that were uploaded and are unchanged are left out, uploaded files that the run
+            changed (e.g. design/calc_package.json with the DDM block) are returned under _changed_inputs/ so the local
+            copy is never overwritten.
+Markers printed for the local side: VM_FACTS:, VM_FREEZE:, VM_CODE:, LAUNCHED:, POLL_STATUS:.
+"""
+from __future__ import annotations
+
+import json
+
+from . import settings as S
+
+
+def bootstrap_script(pins: dict, constraints_text: str) -> str:
+    repos = [(name, v["url"], v["sha"]) for name, v in sorted(pins.items())]
+    return f"""import json, os, platform, shutil, subprocess, sys
+# VM_BOOTSTRAP (snl.offload)
+def run(cmd, cwd=None):
+    print("[vm-bootstrap] $", " ".join(cmd), flush=True)
+    subprocess.run(cmd, cwd=cwd, check=True)
+
+mem_gb = 0.0
+if os.path.exists("/proc/meminfo"):
+    for ln in open("/proc/meminfo"):
+        if ln.startswith("MemTotal:"):
+            mem_gb = round(int(ln.split()[1]) / (1024 * 1024), 2); break
+os.makedirs({S.REMOTE_ROOT!r}, exist_ok=True)
+print("VM_FACTS:" + json.dumps({{"platform": platform.platform(), "vcpus": os.cpu_count(), "ram_gb": mem_gb,
+      "disk_free_gb": round(shutil.disk_usage({S.REMOTE_ROOT!r}).free / 1e9, 2), "kernel_python": sys.version.split()[0]}}), flush=True)
+if not shutil.which("uv"):
+    run([sys.executable, "-m", "pip", "install", "-q", "uv"])
+venv_py = {S.REMOTE_PY!r}
+if not os.path.exists(venv_py):
+    run(["uv", "venv", {S.REMOTE_ROOT + "/snl_venv"!r}, "--python", "3.12"])
+os.makedirs({S.REMOTE_REPOS!r}, exist_ok=True)
+for name, url, sha in {repos!r}:
+    rdir = {S.REMOTE_REPOS!r} + "/" + name
+    if not os.path.exists(os.path.join(rdir, ".git")):
+        run(["git", "clone", "--no-checkout", url, rdir])
+    run(["git", "fetch", "--depth", "1", "origin", sha], cwd=rdir)
+    run(["git", "checkout", "--force", sha], cwd=rdir)
+    got = subprocess.run(["git", "rev-parse", "HEAD"], cwd=rdir, capture_output=True, text=True).stdout.strip()
+    if not got.startswith(sha):
+        raise RuntimeError("pinned commit not checked out for %s: wanted %s, got %s" % (name, sha, got))
+cons = {S.REMOTE_ROOT + "/constraints.txt"!r}
+open(cons, "w").write({constraints_text!r})
+run(["uv", "pip", "install", "--python", venv_py, "-c", cons, "-e", {S.REMOTE_REPOS + "/steltic_nonlinear"!r}])
+frz = subprocess.run(["uv", "pip", "freeze", "--python", venv_py], capture_output=True, text=True).stdout.split()
+print("VM_FREEZE:" + json.dumps(frz), flush=True)
+code = subprocess.run([venv_py, "-c", "import json, openseespy.opensees as ops, snl; from nlrha import code_fingerprint as CF; "
+                       "print(json.dumps({{'code': CF.fingerprint(), 'opensees': CF.opensees_version()}}))"],
+                      capture_output=True, text=True, check=True).stdout.strip().splitlines()[-1]
+print("VM_CODE:" + code, flush=True)
+"""
+
+
+def launch_script(job_name: str, argv: list[str], env_extra: dict, pythonpath_rel: list[str]) -> str:
+    return f"""import json, os, subprocess, sys, tarfile, time
+# VM_LAUNCH (snl.offload)
+job_dir = os.path.join({S.REMOTE_WORK!r}, {job_name!r})
+meta_path = os.path.join(job_dir, "remote_proc.json")
+rc_path = os.path.join(job_dir, "remote_exit_code.txt")
+if os.path.exists(meta_path) and not os.path.exists(rc_path):
+    print("LAUNCHED:" + json.dumps(dict(json.load(open(meta_path)), already=True)), flush=True); sys.exit(0)
+os.makedirs(job_dir, exist_ok=True)
+with tarfile.open({S.REMOTE_ROOT + "/job_bundle.tar.gz"!r}, "r:gz") as tf:
+    try:
+        tf.extractall(job_dir, filter="data")
+    except TypeError:                                            # Python without tarfile extraction filters
+        tf.extractall(job_dir)
+env = dict(os.environ)
+env.update({{"OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THREADS": "1", "NUMEXPR_NUM_THREADS": "1", "MPLBACKEND": "Agg"}})
+env.update({env_extra!r})
+pp = [os.path.join(job_dir, p) for p in {pythonpath_rel!r}]
+if pp:
+    env["PYTHONPATH"] = os.pathsep.join(pp + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
+vcpus = os.cpu_count() or 2
+argv = [str(vcpus) if t == "__AUTO_PARALLEL__" else t.replace("__JOB_DIR__", job_dir) for t in {argv!r}]
+if os.path.exists(rc_path):
+    os.remove(rc_path)
+wrapper = [sys.executable, "-c", "import subprocess, sys; rc = subprocess.call(sys.argv[2:]); open(sys.argv[1], 'w').write(str(rc)); sys.exit(rc)", rc_path, *argv]
+log = open(os.path.join(job_dir, "remote_solver.log"), "w", encoding="utf-8")
+kw = {{"start_new_session": True}} if os.name == "posix" else {{}}
+proc = subprocess.Popen(wrapper, cwd=job_dir, env=env, stdout=log, stderr=subprocess.STDOUT, **kw)
+meta = {{"pid": proc.pid, "argv": argv, "vcpus": vcpus, "started": time.time(), "pythonpath": pp}}
+json.dump(meta, open(meta_path, "w"))
+print("LAUNCHED:" + json.dumps(meta), flush=True)
+"""
+
+
+def poll_script(job_name: str, uploaded: dict, max_wait_s: int, poll_s: int) -> str:
+    """`uploaded` = {bundle-relative path: sha256} of everything uploaded (unchanged ones are not returned)."""
+    return f"""import glob, hashlib, json, os, tarfile, time
+# VM_POLL (snl.offload)
+job_dir = os.path.join({S.REMOTE_WORK!r}, {job_name!r})
+rc_path = os.path.join(job_dir, "remote_exit_code.txt")
+meta = json.load(open(os.path.join(job_dir, "remote_proc.json")))
+uploaded = json.loads({json.dumps(uploaded)!r})
+skip = {{"remote_proc.json", ".log_offsets.json", "remote_exit_code.txt"}}
+offs_p = os.path.join(job_dir, ".log_offsets.json")
+offs = json.load(open(offs_p)) if os.path.exists(offs_p) else {{}}
+
+def alive():
+    if os.path.exists(rc_path):
+        return False
+    if os.path.isdir("/proc"):
+        st = "/proc/%d/status" % int(meta["pid"])
+        if not os.path.exists(st):
+            return False
+        try:
+            return not any(ln.startswith("State:") and "Z" in ln for ln in open(st))
+        except OSError:
+            return False
+    return True
+
+def drain():
+    out = False
+    for name in ("remote_solver.log", "snl_run.log"):
+        p = os.path.join(job_dir, name)
+        if os.path.exists(p):
+            with open(p, "r", encoding="utf-8", errors="replace") as f:
+                f.seek(offs.get(name, 0)); chunk = f.read(); offs[name] = f.tell()
+            if chunk:
+                print(chunk, end="", flush=True); out = True
+    json.dump(offs, open(offs_p, "w"))
+    return out
+
+t0 = time.time()
+while alive() and time.time() - t0 < {int(max_wait_s)}:
+    time.sleep({int(poll_s)})
+    if not drain():
+        n = len(glob.glob(os.path.join(job_dir, "nlrha", "records", "*.pkl")))
+        print("[heartbeat %ds, %d record checkpoint(s)]" % (int(time.time() - meta["started"]), n), flush=True)
+drain()
+is_alive = alive()
+ck = sorted(glob.glob(os.path.join(job_dir, "nlrha", "records", "*.pkl")))
+ck_tar = {S.REMOTE_ROOT + "/checkpoints_sync.tar.gz"!r}
+if ck:
+    with tarfile.open(ck_tar, "w:gz") as tf:
+        for p in ck:
+            tf.add(p, arcname=os.path.relpath(p, job_dir).replace(os.sep, "/"))
+rc = None
+if not is_alive:
+    if os.path.exists(rc_path):
+        try:
+            rc = int(open(rc_path).read().strip())
+        except ValueError:
+            rc = None
+    res_tar = {S.REMOTE_ROOT + "/results_bundle.tar.gz"!r}
+    n_ret = 0; n_changed = 0
+    with tarfile.open(res_tar, "w:gz") as tf:
+        for root, dirs, files in os.walk(job_dir):
+            for fn in files:
+                full = os.path.join(root, fn)
+                rel = os.path.relpath(full, job_dir).replace(os.sep, "/")
+                if rel in skip:
+                    continue
+                if rel in uploaded:
+                    if hashlib.sha256(open(full, "rb").read()).hexdigest() == uploaded[rel]:
+                        continue
+                    tf.add(full, arcname="_changed_inputs/" + rel); n_changed += 1
+                else:
+                    tf.add(full, arcname=rel); n_ret += 1
+    tf = None
+print("\\nPOLL_STATUS:" + json.dumps({{"alive": is_alive, "returncode": rc, "n_checkpoints": len(ck), "has_ckpt_tar": bool(ck),
+      "finished_without_exit_code": (not is_alive and rc is None)}}), flush=True)
+"""
+
+
+def parse_marker(text: str, marker: str):
+    """Last JSON value printed after `marker` in `text`, or None."""
+    for ln in reversed((text or "").splitlines()):
+        if ln.startswith(marker):
+            try:
+                return json.loads(ln[len(marker):].strip())
+            except ValueError:
+                return None
+    return None
