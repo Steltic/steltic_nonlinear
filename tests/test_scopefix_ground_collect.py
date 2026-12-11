@@ -95,7 +95,11 @@ FN_BEAM = "X_2 = 0.4 (h/tw)^-0.5 (bf/2tf)^-0.7 (Lb/ry)^-0.5 (L/d)^0.8"
 ROW_COL = "| SYNTHETIC line 1 | a = 0.6 (h/tw)^-0.9 (L/ry)^-0.5 (1 - PG/Pye)^2 <= 0.08 | b = 9 (h/tw)^-0.8 (L/ry)^-0.5 (1 - PG/Pye)^3 <= 0.09 | c = 0.3 - 0.3 PG/Pye | 0.5 a | 0.75 b | b |"
 
 
-def _outfile(tmp_path, decoy=False):
+TAB_CM = "| SYNTHETIC Cm | 1 to 2 | 3+ |\n| steel MF | 1.0 | 0.85 |\n| steel CBF | 1.0 | 0.95 |\n| steel EBF | 1.0 | 0.75 |\n| other | 1.0 | 1.0 |"
+EQ_C1 = "SYNTHETIC where a = 140 for Site Class A or B; 95 for Site Class C; 65 for Site Class D, E or F"
+
+
+def _outfile(tmp_path, decoy=False, nsp=False):
     res = [
         {"qid": "q1", "type": "exact_table", "query": "A3.2", "found": True,
          "hits": [_hit("AISC_341_22", "table", "A3.2", ROW_A32, "6")]
@@ -106,6 +110,12 @@ def _outfile(tmp_path, decoy=False):
         {"qid": "q4", "type": "exact_table", "query": "C3.6", "found": True, "hits": [_hit("AISC_342_22", "table", "C3.6", ROW_COL, "47")]},
         {"qid": "q5", "type": "exact_section", "query": "C3.4a", "found": True, "hits": [_hit("AISC_342_22", "section", "C3.4a", "SYNTHETIC prose", "34")]},
     ]
+    if nsp:
+        eq = _hit("ASCE_41_23", "section", "7.4.3.3.2", EQ_C1, "76")
+        eq.update(id="spec-eq:ASCE_41_23:standard:7-30:123", eq_id="7-30")
+        res += [{"qid": "q6", "type": "exact_table", "query": "7-4", "found": True,
+                 "hits": [_hit("ASCE_41_23", "table", "17-4", "| DECOY 17-4 | 0.5 |", "235"), _hit("ASCE_41_23", "table", "7-4", TAB_CM, "72")]},
+                {"qid": "q7", "type": "exact_equation", "query": "7-30", "found": True, "hits": [eq]}]
     p = tmp_path / "plan.out.json"
     p.write_text(json.dumps({"plan_id": "t-001", "complete": True, "results": res}), encoding="utf-8")
     return str(p)
@@ -197,9 +207,53 @@ def test_print_plan_writes_one_qfm_plan_and_an_empty_template(tmp_path, no_model
     assert plan["plan_id"] == "t-plan-001"
     got = {(q["doc"], q["type"], q["query"]) for q in plan["queries"]}
     assert got == {("AISC_341_22", "exact_table", "A3.2"), ("AISC_342_22", "exact_table", "A5.2"), ("AISC_342_22", "exact_table", "C5.5"),
-                   ("AISC_342_22", "exact_table", "C3.6"), ("AISC_342_22", "exact_section", "C3.4a")}
+                   ("AISC_342_22", "exact_table", "C3.6"), ("AISC_342_22", "exact_section", "C3.4a"),
+                   ("ASCE_41_23", "exact_table", "7-4"), ("ASCE_41_23", "exact_equation", "7-30")}     # B35 extension
     assert len({q["qid"] for q in plan["queries"]}) == len(plan["queries"])
     tpl = json.load(open(os.path.join(job, "collect_transcription_template.json"), encoding="utf-8"))
-    assert set(tpl["groups"]) == {"material", "beam_flexure", "column_flexure"}
+    assert set(tpl["groups"]) == {"material", "beam_flexure", "column_flexure", "nsp"}
     assert tpl["groups"]["beam_flexure"]["a_max"]["value"] is None and "RBS" in tpl["groups"]["beam_flexure"]["_row"]
     assert not os.path.exists(os.path.join(job, collect.OUT_NAME))
+
+
+# ---------------------------------------------------------------- B35, Collect side: the nsp group (never gating)
+NSP_GOOD = {"C1_site_factor_a.A": _q(140, "a = 140 for Site Class A or B"), "C1_site_factor_a.B": _q(140, "a = 140 for Site Class A or B"),
+            "C1_site_factor_a.C": _q(95, "95 for Site Class C"), "C1_site_factor_a.D": _q(65, "65 for Site Class D, E or F"),
+            "C1_site_factor_a.E": _q(65, "65 for Site Class D, E or F"), "C1_site_factor_a.F": _q(65, "65 for Site Class D, E or F"),
+            "Cm_1_2_stories": _q(1.0, "| steel MF | 1.0 |"), "Cm_steel_MF_3plus_stories": _q(0.85, "| steel MF | 1.0 | 0.85 |"),
+            "Cm_steel_CBF_3plus_stories": _q(0.95, "| steel CBF | 1.0 | 0.95 |"), "Cm_steel_EBF_3plus_stories": _q(0.75, "| steel EBF | 1.0 | 0.75 |"),
+            "Cm_other_3plus_stories": _q(1.0, "| other | 1.0 | 1.0 |")}
+
+
+def test_nsp_group_is_collected_with_quotes_when_it_reads_cleanly(tmp_path, no_model_no_server):
+    job = _job(tmp_path)
+    r = collect.run(job, emit=collect.Emitter(io.StringIO()), transcription=_transcription(tmp_path, nsp=NSP_GOOD),
+                    passages=_outfile(tmp_path, nsp=True))
+    assert r["ok"], r
+    d = json.load(open(r["path"], encoding="utf-8"))
+    n = d["nsp"]
+    assert n["C1_site_factor_a"] == {"A": 140, "B": 140, "C": 95, "D": 65, "E": 65, "F": 65}
+    assert n["Cm_steel_MF_3plus_stories"] == 0.85 and n["Cm_steel_EBF_3plus_stories"] == 0.75 and n["quotes"]
+    assert "Table 7-4" in n["source"] and "p." in n["source"]
+    assert "hazard_levels.BSE-2N" in n["unverified"] and "C1_site_factor_a.D" not in n["unverified"]   # not read -> named
+    ev = json.load(open(os.path.join(job, collect.EVIDENCE_NAME), encoding="utf-8"))
+    assert ev["extended"]["nsp"]["collected"] is True
+    assert any(nf["query"] == "7-4" and "17-4" in nf["refused"][0]["returned"] for nf in ev["not_found"])   # B34 on the real trap
+    # the engine reads the collected keys
+    from pushover import postprocess as PP
+    import types
+    assert PP._cm(types.SimpleNamespace(system="SMF"), d, 5, 0.8)[0] == 0.85
+
+
+def test_an_nsp_group_that_fails_keeps_the_template_and_does_not_close_the_gate(tmp_path, no_model_no_server):
+    job = _job(tmp_path)
+    bad = dict(NSP_GOOD, Cm_steel_MF_3plus_stories=_q(0.9, "| steel MF | 1.0 | 0.85 |"))      # 0.9 is not in the quote
+    r = collect.run(job, emit=collect.Emitter(io.StringIO()), transcription=_transcription(tmp_path, nsp=bad),
+                    passages=_outfile(tmp_path, nsp=True))
+    assert r["ok"] and r["verified"] and os.path.basename(r["path"]) == collect.OUT_NAME
+    d = json.load(open(r["path"], encoding="utf-8"))
+    tpl = json.load(open(os.path.join(ROOT, "pushover", "hinge_params.json"), encoding="utf-8"))
+    assert d["nsp"] == tpl["nsp"]
+    ev = json.load(open(os.path.join(job, collect.EVIDENCE_NAME), encoding="utf-8"))
+    assert ev["extended"]["nsp"]["collected"] is False and any("not in the quote" in p for p in ev["extended"]["nsp"]["problems"])
+    assert any("Extended groups" in l and "NOT collected" in l for l in d["_README"])
