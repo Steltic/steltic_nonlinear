@@ -11,6 +11,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from . import params_schema as _PS, performance as _PF, postprocess as _PP
+from . import acceptance_rounding as _AR
 
 CSS = """
 body{font-family:Georgia,'Times New Roman',serif;max-width:1050px;margin:32px auto;padding:0 20px;color:#1b1b1b;line-height:1.45}
@@ -226,6 +227,8 @@ def write(outdir, pkg, prm, runs, results, gravity_table, hinge_stats, elapsed_s
                     "s" if len(pending) > 1 else "", "" if len(pending) > 1 else "es"))
     H.append('<div class="note"><b>Not for construction.</b> Prototype output produced by an AI-driven tool from an automatically converted '
              'analysis model. Every result must be independently checked and sealed by a licensed professional engineer.</div>')
+    if _AR.decimals() is not None:                             # B29: a practice setting, disclosed
+        H.append('<div class="note"><b>Acceptance rounding:</b> %s. D/C values are shown as computed.</div>' % _AR.basis())
     if hinge_stats and hinge_stats.get("model_warnings"):      # NL-02/03/10: element-model disclosures from the builder
         H.append('<div class="banner">MODEL LIMITATIONS / FALLBACKS<ul>%s</ul></div>' % "".join("<li>%s</li>" % w for w in hinge_stats["model_warnings"]))
 
@@ -356,7 +359,7 @@ def write(outdir, pkg, prm, runs, results, gravity_table, hinge_stats, elapsed_s
                      "max story drift %.2f%% · max column axial %s kip</b> · monitored: %s</p>"
                      % (lvl, acc["roof_disp_in"], acc["step"], perf, _PF.LEVEL_NAMES[perf], _fdc(acc["worst_DC"]["IO"]), _fdc(acc["worst_DC"]["DC"]),
                         _fdc(acc["worst_DC"]["LS"]), _fdc(acc["worst_DC"]["LtdS"]), _fdc(acc["worst_DC"]["CP"]),
-                        _tag(acc["worst_DC"][perf] is not None and acc["worst_DC"][perf] <= 1.0), 100 * acc["max_story_drift"], _f(acc["col_N_max_kip"], 0),
+                        _tag(acc["worst_DC"][perf] is not None and _AR.dc_ok(acc["worst_DC"][perf])), 100 * acc["max_story_drift"], _f(acc["col_N_max_kip"], 0),
                         ", ".join("%s %d" % (k, v) for k, v in (acc.get("monitored") or {}).items() if v)))
             H.append("<table><tr><th>Hinge group</th><th>Section</th><th>elev. (in)</th><th>hinges</th><th>yielded</th><th>θ<sub>pl,max</sub> (rad) · braces: |Δ|<sub>max</sub> (in) · BRB: total |Δ| (in) · links: γ<sub>p</sub>·e (in)</th>"
                      "<th>IO limit</th><th>LS limit</th><th>CP limit</th><th>%s limit</th><th>D/C IO</th><th>D/C LS</th><th>D/C CP</th><th>D/C %s</th></tr>" % (perf, perf))

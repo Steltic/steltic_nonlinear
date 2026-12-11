@@ -33,6 +33,9 @@ def _run(args):
     rc = PF.risk_category(pkg, getattr(args, "risk_category", None))
     prm["_risk_category"] = rc
     print(">> BPON performance levels: " + PF.describe(rc))
+    from . import acceptance_rounding as AR
+    AR.set_decimals(getattr(args, "acceptance_decimals", None))     # B29 (default: unrounded)
+    print(">> " + AR.basis())
     if getattr(args, "plasticity", None):
         os.environ["SNL_PLASTICITY"] = str(args.plasticity)
         prm.setdefault("numerics", {})["plasticity"] = args.plasticity
@@ -88,6 +91,10 @@ def _print_direction(pkg, d, run, R):
                  _dc(a["worst_DC"]["IO"]), _dc(a["worst_DC"]["LS"]), _dc(a["worst_DC"]["CP"]), a["monitored"]))
         if a["status"] != PP.EVALUATED:
             print("  !! [%s %s] %s" % (d, lvl, a["note"]))
+        from . import acceptance_rounding as AR
+        if AR.decimals() is not None:                               # B29: computed and judged values side by side
+            print("  [%s %s] %s: worst D/C %s" % (d, lvl, AR.basis(), " ".join(
+                "%s %s" % (p, AR.describe((a.get("worst_DC") or {}).get(p))) for p in ("IO", "LS", "CP"))))
         if a.get("ebf_brace_fc"):                                   # NL-R2-22
             w = a["ebf_brace_fc"]["worst_DC"]
             print("  [%s %s] force-controlled EBF braces (%d, critical): worst D/C CP %.2f LS %.2f IO %.2f -- %s"
@@ -169,6 +176,8 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run"); r.add_argument("package"); r.add_argument("--out"); r.add_argument("--dirs", nargs="+", default=["X", "Y"])
     r.add_argument("--max-drift", type=float, default=0.08); r.add_argument("--site-class", default="D"); r.add_argument("--params")
+    from . import acceptance_rounding as _AR
+    _AR.add_argument(r)                                                                     # B29
     r.add_argument("--system")
     r.add_argument("--risk-category", choices=["I", "II", "III", "IV"],
                    help="ASCE 7 Risk Category -> BPON performance levels, ASCE 41-23 Table 2-5 (default: the executed cfg.py risk_category, else Ie)")

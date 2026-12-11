@@ -9,6 +9,7 @@ Runs the whole DDM flow on a finished Steltic job folder:
 import argparse, json, multiprocessing as mp, os, sys, time
 
 from . import ingest, loads, phi_s, report_ddm, solver, transfer_gate, imperfections
+from pushover import acceptance_rounding as _AR      # B29
 from .model_gmnia import GMNIAModel
 
 
@@ -376,7 +377,8 @@ def report(args):
         mat = "CFS-P" if PA.is_portal(cfg) else "HR"
         r["phi"] = phi_s.choose(r["summary"]["kind"], phi_s.system_R(cfg, r["summary"].get("lateral_dir")), r["cls"]["cls"], governed_by_braces=gov_braces, hss_braces=hss, material=mat, risk_category=rc)   # NL-R2-17
         r["check"] = phi_s.check(r["phi"]["phi_s"], r["res"]["lambda_u"], r["cls"]["cls"], lower_bound=phi_s.is_lower_bound(r["res"]))
-        print("   %-40s lambda_u %.3f  %-7s phi_s %s  -> %s" % (r["combo"][0][:40], r["res"]["lambda_u"], r["phi"]["cls"], r["phi"]["phi_s"], r["check"][1]))
+        print("   %-40s lambda_u %.3f  %-7s phi_s %s  -> %s%s" % (r["combo"][0][:40], r["res"]["lambda_u"], r["phi"]["cls"], r["phi"]["phi_s"], r["check"][1],
+              ("  (phi_s*lambda_u %s)" % _AR.describe(r["check"][0])) if _AR.decimals() is not None and r["check"][0] is not None else ""))   # B29
     opts_rep = dict(d.get("options", {}))
     opts_rep["nsub"] = tuple(opts_rep.get("nsub", (2, 2, 4)))
     opts_rep["section_log"] = [tuple(x) for x in opts_rep.get("section_log", [])]
@@ -452,7 +454,12 @@ def main(argv=None):
     p.add_argument("job_dir"); p.add_argument("--out", default=None); p.add_argument("--steltic-engine", default=None)
     p.add_argument("--risk-category", default=None, choices=["I", "II", "III", "IV"]); p.add_argument("--no-block", action="store_true")
     s = sub.add_parser("selftest", help="column-curve regression + small frame")
+    for sp in (r, p):
+        _AR.add_argument(sp)                                     # B29 (default: unrounded)
     a = ap.parse_args(argv)
+    _AR.set_decimals(getattr(a, "acceptance_decimals", None))
+    if a.cmd in ("run", "report"):
+        print(">> phi_s*lambda_u >= 1: " + _AR.basis())
     if a.cmd == "run":
         return run(a)
     if a.cmd == "report":

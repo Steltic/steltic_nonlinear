@@ -290,6 +290,14 @@ def _print_verdict(acc):
     print("[16.4] unacceptable %d/%d (allowed %d) | mean drift max %s vs %s -> %s | deformation CP ok %s valid-range ok %s | force-controlled ok %s | OVERALL %s"
           % (v["n_unacceptable"], v["n_records"], v["unacceptable_allowed"], _fmt_pct(v.get("mean_drift_max")), _fmt_pct(acc["limits"]["mean_limit"]),
              v["mean_drift_ok"], v["deformation_ok"], v["valid_range_ok"], v["force_controlled_ok"], v.get("status") or ("ACCEPTABLE" if v["overall"] else "NOT ACCEPTABLE")))
+    from pushover import acceptance_rounding as AR
+    if (v.get("acceptance_rounding") or {}).get("decimals") is not None:      # B29: computed and judged values
+        n = v["acceptance_rounding"]["decimals"]
+        lim = acc["limits"].get("mean_limit")
+        print("[16.4]   %s: mean drift/limit %s | deformation D/C CP %s, valid range %s | force-controlled D/C %s"
+              % (v["acceptance_rounding"]["basis"],
+                 AR.describe(v["mean_drift_max"] / lim, n) if v.get("mean_drift_max") is not None and lim else "n/a",
+                 AR.describe(v.get("worst_DC_CP"), n), AR.describe(v.get("worst_DC_valid"), n), AR.describe(v.get("worst_FC_DC"), n)))
     for why in v.get("not_evaluated") or []:
         print("[16.4]   not evaluated: %s" % why)
     nr = acc.get("records_not_run") or []
@@ -556,6 +564,9 @@ def main(argv=None):
             p.add_argument("--deagg-json", help="saved disaggregations {\"T*\": fetch_disagg output}")
         if name == "report":
             p.add_argument("--pushover-dir")
+        if name in ("run", "report"):
+            from pushover import acceptance_rounding as _AR
+            _AR.add_argument(p)                                          # B29 (default: unrounded)
         if name == "run":
             p.add_argument("--pushover-dir"); p.add_argument("--dt", type=float, default=0.02); p.add_argument("--records")
             p.add_argument("--only-records", help="comma-separated 1-based suite indices to run (e.g. 4 or 4,5); preferred for Gate B FC refine")
@@ -582,6 +593,8 @@ def main(argv=None):
     cr.add_argument("package"); cr.add_argument("--out", help="folder for design_criteria_16_1_4.docx/.html (default: the job folder)")
     cr.add_argument("--project"); cr.add_argument("--engineer"); cr.add_argument("--reviewer"); cr.add_argument("--params"); cr.add_argument("--risk-category")
     args = ap.parse_args(argv)
+    from pushover import acceptance_rounding as _AR
+    _AR.set_decimals(getattr(args, "acceptance_decimals", None))
     {"scale": cmd_scale, "run": cmd_run, "report": cmd_report, "hazard": cmd_hazard, "library": cmd_library, "criteria": cmd_criteria}[args.cmd](args)
 
 

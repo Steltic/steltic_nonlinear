@@ -3,6 +3,7 @@ from __future__ import annotations
 import math, re
 import numpy as np
 from pushover import sections_db as SDB
+from pushover import acceptance_rounding as _AR
 
 E_KSI = 29000.0
 
@@ -730,8 +731,8 @@ def evaluate(results, pkg, ch16, PG16, grav_split, SMS, Ie=1.0, phi_col=0.9, B=1
     story_rows = [dict(story=i + 1, h_in=heights[i],
                        mean_X=(_f(mean_drift[i, 0]) if acc_runs else None), mean_Y=(_f(mean_drift[i, 1]) if acc_runs else None),
                        max_X=(_f(drifts[:, i, 0].max()) if acc_runs else None), max_Y=(_f(drifts[:, i, 1].max()) if acc_runs else None),
-                       ok=((bool(all(mean_drift[i][j] <= _dir_limit(lim, j) for j in range(len(mean_drift[i])))) if lim.get("by_dir") else
-                            bool(max(mean_drift[i]) <= lim["mean_limit"])) if acc_runs else None)) for i in range(n_story)]
+                       ok=((bool(all(_AR.ratio_ok(mean_drift[i][j], _dir_limit(lim, j)) for j in range(len(mean_drift[i])))) if lim.get("by_dir") else
+                            bool(_AR.ratio_ok(max(mean_drift[i]), lim["mean_limit"]))) if acc_runs else None)) for i in range(n_story)]   # B29
     resid_ok_runs = [r for r in acc_runs if all(_f(x) is not None for x in r.get("residual_drift", []))]
     resid = np.array([r["residual_drift"] for r in resid_ok_runs]); mean_resid = suite_stat(resid) if len(resid_ok_runs) else None
     tall240 = hn / 12.0 > ch16["residual_drift"]["height_ft"]
@@ -943,11 +944,11 @@ def evaluate(results, pkg, ch16, PG16, grav_split, SMS, Ie=1.0, phi_col=0.9, B=1
     if moments_missing and col_table:
         not_evaluated.append("column moments not recorded (results from an older build): 16.4.2.1 combined axial + flexure not evaluated -- re-run")
     mean_ok = all(s["ok"] for s in story_rows) if acc_runs else None
-    fc_ok = (bool(col_table) and all(r["DC"] <= 1.0 for r in col_table)) if acc_runs else None
+    fc_ok = (bool(col_table) and all(_AR.dc_ok(r["DC"]) for r in col_table)) if acc_runs else None           # B29: unrounded by default
     # NL-R2-22: EBF braces -- force-controlled, critical (AISC 341-22 Table A-1.7.3), modelled elastic
     brace_fc, brace_fc_notes = ebf_brace_fc(acc_runs, results, frac_D, SMS, Ie, fc["gamma"], float(fc.get("B", B) or B), prm, suite_stat)
     if brace_fc and fc_ok is not None:
-        fc_ok = fc_ok and all(r["DC"] <= 1.0 for r in brace_fc)
+        fc_ok = fc_ok and all(_AR.dc_ok(r["DC"]) for r in brace_fc)
     if fc_ok and moments_missing:
         fc_ok = None                              # axial-only pass is not a pass of the combined check (an axial-only failure stays decisive)
     verdict = dict(
@@ -955,7 +956,10 @@ def evaluate(results, pkg, ch16, PG16, grav_split, SMS, Ie=1.0, phi_col=0.9, B=1
         n_nonconvergence=sum(1 for p in per if p["status"] == "nonconvergence"),
         n_unacceptable=n_unacc, unacceptable_allowed=allowed, unacceptable_ok=(n_unacc <= allowed),
         mean_drift_ok=mean_ok, mean_drift_max=(_f(np.nanmax(mean_drift)) if acc_runs else None),
-        deformation_ok=(all(r["DC_CP"] <= 1.0 for r in rows) if acc_runs else None), valid_range_ok=(all(r["DC_valid"] <= 1.0 for r in rows) if acc_runs else None),
+        deformation_ok=(all(_AR.dc_ok(r["DC_CP"]) for r in rows) if acc_runs else None), valid_range_ok=(all(_AR.dc_ok(r["DC_valid"]) for r in rows) if acc_runs else None),
+        worst_DC_CP=(max((r["DC_CP"] for r in rows), default=None) if acc_runs else None),
+        worst_DC_valid=(max((r["DC_valid"] for r in rows), default=None) if acc_runs else None),
+        acceptance_rounding=_AR.record(),                         # B29: the precision the checks above were judged at
         force_controlled_ok=fc_ok,
         worst_FC_DC=(max((r["DC"] for r in col_table), default=None)),
         worst_FC_DC_ebf_braces=(max((r["DC"] for r in brace_fc), default=None)),
@@ -966,7 +970,7 @@ def evaluate(results, pkg, ch16, PG16, grav_split, SMS, Ie=1.0, phi_col=0.9, B=1
         worst_C3_9_info=(max((r.get("DC_C3_9_info_group_max") for r in col_table if r.get("DC_C3_9_info_group_max") is not None), default=None)),
         worst_C3_9_info_column=(lambda rr: ("%s @ z %.0f in" % (rr["section"], rr["z_in"])) if rr else None)(
             max((r for r in col_table if r.get("DC_C3_9_info_group_max") is not None), key=lambda r: r["DC_C3_9_info_group_max"], default=None)),
-        residual_applicable=tall240, residual_ok=(None if not tall240 else (bool(np.max(mean_resid) <= ch16["residual_drift"]["limit"]) if mean_resid is not None else None)))
+        residual_applicable=tall240, residual_ok=(None if not tall240 else (bool(_AR.ratio_ok(np.max(mean_resid), ch16["residual_drift"]["limit"])) if mean_resid is not None else None)))
     crit_fail = [k for k in ("mean_drift_ok", "deformation_ok", "force_controlled_ok") if verdict[k] is False] + (["residual_ok"] if (tall240 and verdict["residual_ok"] is False) else [])
     if not verdict["unacceptable_ok"]:
         status = "NOT ACCEPTABLE"                 # decided: more unacceptable records than 16.4.1.1 permits; the rest cannot change it
@@ -1074,7 +1078,7 @@ def combine_no_live(acc, acc_nl, required):
         vn = acc_nl["verdict"]
         info.update(verdict=vn, story=acc_nl["story"], per_record=acc_nl["per_record"], force_controlled_columns=acc_nl["force_controlled_columns"],
                     deformation_groups=acc_nl["deformation_groups"], records_not_run=acc_nl.get("records_not_run"))
-        for k in ("mean_drift_max", "worst_FC_DC", "worst_FC_DC_default"):
+        for k in ("mean_drift_max", "worst_FC_DC", "worst_FC_DC_default", "worst_DC_CP", "worst_DC_valid"):
             a, b = v.get(k), vn.get(k)
             v[k + "_with_live"] = a
             v[k] = max([x for x in (a, b) if x is not None], default=None)

@@ -29,3 +29,17 @@ Owner: Steltic Nonlinear · nlfix-ground. Grounding plan: nlfix-ground-001 (Quer
   building's lookups as one QFM plan (`collect_plan.json`) and an empty `collect_transcription_template.json`.
   No external LLM and no API key are involved. A group the agent leaves out is read by the program where it
   can be (Table C3.6 decoder), else missing, never MOCK.
+
+### Acceptance rounding (B29)
+
+- New `pushover/acceptance_rounding.py`; flag `--acceptance-decimals N` on `snl run`, `snl report`,
+  `pushover run`, `nlrha run/report`, `steltic_ddm run/report` (sets `SNL_ACCEPTANCE_DECIMALS` so it reaches
+  every sub-process). Default unset: unrounded, results unchanged bit for bit (drift checks keep the plain
+  `demand <= limit` comparison when unrounded).
+- With N set, judged half-up at N decimals: pushover `level_verdict` (worst D/C per level, force-controlled
+  EBF braces) and its report tag; NLRHA 16.4 suite checks (mean drift / limit, deformation D/C vs CP and vs b,
+  force-controlled columns and EBF braces, residual drift / limit); DDM `phi_s.check` (phi_s*lambda_u >= 1,
+  including the lower-bound rule). Not applied to the per-record 16.4.1.1 unacceptable-response count.
+- Consoles print computed and judged values; the pushover, NLRHA and DDM reports state the setting when used;
+  `nlrha_package.json` verdict carries `acceptance_rounding`, `worst_DC_CP`, `worst_DC_valid`; DDM results
+  carry `acceptance_rounding` per combination. A practice setting (option, default OFF), not a spec rule.

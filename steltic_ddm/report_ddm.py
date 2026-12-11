@@ -160,6 +160,11 @@ def member_equivalence_html(eq):
             'the GMNIA result above governs.</div>' % (PHI_MEMBER, rows, worst))
 
 
+def _acc_rounding():
+    from pushover import acceptance_rounding as _AR      # B29
+    return _AR.record()
+
+
 def build(out_dir, nm, cfg, gate, runs, sensitivity, options, member_table, notes, not_evaluated=None):
     """runs: list of dict(combo=..., summary=..., res=..., cls=..., phi=...); not_evaluated: NL-R2-11 failed combinations."""
     nev = list(not_evaluated or [])
@@ -266,6 +271,9 @@ def build(out_dir, nm, cfg, gate, runs, sensitivity, options, member_table, note
 
     # 4 capacity table
     parts.append('<h2>4 · System capacity by combination</h2>')
+    from pushover import acceptance_rounding as _AR
+    if _AR.decimals() is not None:                               # B29: a practice setting, disclosed
+        parts.append('<p class="note"><b>Acceptance rounding:</b> %s; phi_s*lambda_u is shown as computed.</p>' % _AR.basis())
     parts.append('<div class="tw"><table><tr><th>combination</th><th>kind</th><th>imperf.</th><th>λ first yield</th><th>λ<sub>u</sub></th><th>φ<sub>s</sub> class</th><th>φ<sub>s</sub></th><th>φ<sub>s</sub>·λ<sub>u</sub></th><th>check</th><th>mechanism at peak</th><th>roof drift at peak</th><th>steps / s</th></tr>')
     for r in runs:
         res, ph = r["res"], r["phi"]
@@ -376,6 +384,7 @@ def ddm_block(nm, gate, runs, sensitivity, options, member_table, not_evaluated=
              "lambda_u": round(r["res"]["lambda_u"], 3), "lambda_first_yield": (round(r["res"]["first_yield"], 3) if r["res"]["first_yield"] else None),
              "phi_s": r["phi"]["phi_s"], "phi_class": r["phi"]["cls"], "phi_source": r["phi"]["source"],
              "check": ("phi_s*lambda_u = %.3f %s" % r["check"]) if r["check"][0] is not None else r["check"][1],
+             "acceptance_rounding": _acc_rounding(),
              "mechanism": r["cls"]["mechanism"], "hinges_by_role": r["cls"]["hinges_by_role"], "buckled_braces": len(r["cls"]["buckled_braces"]),
              "roof_disp_at_peak_in": (round(r["res"]["snapshot"]["drifts"][0][-1], 3) if r["res"]["snapshot"].get("drifts") else None),
              "steps": r["res"]["steps"], "seconds": r["res"]["seconds"]} for r in runs],
