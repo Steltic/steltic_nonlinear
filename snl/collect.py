@@ -169,13 +169,84 @@ PLAN = {
     "material":       [("A341", "exact_table", "A3.2", 1), ("A342", "exact_table", "A5.2", 1)],
     "beam_flexure":   [("A342", "exact_table", "C5.5", 2), ("A342", "exact_table", "C2.2", 1)],
     "column_flexure": [("A342", "exact_table", "C3.6", 2), ("A342", "exact_section", "C3.4a", 1)],
-    "brace_axial":    [("A342", "exact_table", "C3.6", 2),
-                       ("ASCE41", "fts", "steel braces in compression modeling parameters acceptance criteria", 1)],
+    # B31: the brace fields and row text are AISC 342-22 Table C3.4 (buckling braces); the brace Ry is read from
+    # AISC 341-22 Table A3.2. (Before: Table C3.6 -- the column table -- plus an ASCE 41 full-text search.)
+    # Grounded: plan nlfix-ground-001 q1 (C3.4) and q2 (A3.2) resolve by exact id.
+    "brace_axial":    [("A342", "exact_table", "C3.4", 2), ("A341", "exact_table", "A3.2", 1)],
 }
+_EXACT = ("exact_table", "exact_equation", "exact_section")
+_KIND = {"exact_table": "table", "exact_equation": "eq", "exact_section": "section"}
 
 
-def prefetch(facts: dict, search) -> dict:
-    """The passages for every needed group, up front. -> {group: [{"source","section","page","text"}, ...]}"""
+# ---------------------------------------------------------------- B34: is the passage the provision asked for?
+_ID_PREFIX = re.compile(r"^(?:table|tbl\.?|eq(?:uation)?\.?|sec(?:tion)?\.?|§)\s*", re.I)
+_HIT_ID = re.compile(r"^spec(-tbl|-eq)?:([^:]+):([^:]+):([^:]+)")
+
+
+def _nid(s) -> str:
+    """'Table C3.4' / ' c3.4 ' / 'Eq. (7-30)' -> 'C3.4' / 'C3.4' / '7-30'."""
+    s = _ID_PREFIX.sub("", str(s or "").strip())
+    return re.sub(r"\s+", "", s).strip("()").upper()
+
+
+def returned_ids(hit: dict) -> dict:
+    """The ids a passage carries, by kind: {"table", "eq", "section", "any", "doc", "part"}. `any` is the
+    server's generic `section` field (rag_server.py fills it with the section id, else the eq / table id)."""
+    out = {"table": set(), "eq": set(), "section": set(), "any": set(), "doc": "", "part": str(hit.get("part") or "")}
+    m = _HIT_ID.match(str(hit.get("id") or ""))
+    if m:
+        out[{"-tbl": "table", "-eq": "eq"}.get(m.group(1) or "", "section")].add(_nid(m.group(4)))
+        out["doc"], out["part"] = m.group(2), out["part"] or m.group(3)
+    for k, kind in (("table_id", "table"), ("eq_id", "eq"), ("section_id", "section")):
+        if hit.get(k):
+            out[kind].add(_nid(hit[k]))
+    if hit.get("section"):
+        out["any"].add(_nid(hit["section"]))
+    return out
+
+
+def _doc_key(name: str):
+    """A document name / stem / collection -> rag.DOCUMENTS key, including a stem converted under another
+    spelling (ASCE_7_22 -> ASCE7), as rag.corpus_map recognises it."""
+    k = rag.resolve(name)
+    if k is None and name:
+        n = name[len("engineering_standards_"):] if name.lower().startswith("engineering_standards_") else name
+        k = next((key for key, rx in rag._STEM_RE.items() if re.match(rx, n, re.I)), None)
+    return k
+
+
+def passage_matches(hit: dict, doc: str, how: str, query: str) -> str:
+    """'' when the passage is the provision requested -- same document, standard part, and (for an exact
+    lookup) a returned table / equation / section id EQUAL to the request; else the reason it is refused.
+    A search ladder may end on another id or another document (rag.search rungs 2-5); such a passage is
+    recorded as not found, never transcribed."""
+    ids = returned_ids(hit)
+    src = ids["doc"] or str(hit.get("source") or hit.get("doc") or "")
+    if _doc_key(src) != _doc_key(doc):
+        return "from %s, not %s" % (src or "an unnamed document", rag.TITLES.get(rag.resolve(doc) or "", doc))
+    if ids["part"].lower() == "commentary":
+        return "a commentary passage (the standard was requested)"
+    if how not in _EXACT:
+        return ""
+    want, kind = _nid(query), _KIND[how]
+    got = ids[kind] or ids["any"]
+    if not got:
+        return "the passage carries no %s id to check against %s" % (kind, query)
+    if want not in got:
+        return "returned %s %s, not %s" % (kind, "/".join(sorted(got)), query)
+    return ""
+
+
+def _hit_label(hit: dict) -> str:
+    ids = returned_ids(hit)
+    kid = "/".join(sorted(ids["table"] | ids["eq"])) or "/".join(sorted(ids["section"] | ids["any"]))
+    return "%s %s p. %s" % (ids["doc"] or hit.get("source") or "?", kid or "?", hit.get("page") or "?")
+
+
+def prefetch(facts: dict, search, record: list | None = None) -> dict:
+    """The passages for every needed group, up front. -> {group: [{"source","section","page","text"}, ...]}
+    B34: a passage is kept only when passage_matches() accepts it; every refused passage, and every lookup
+    left with none, is appended to `record` (written to collect_evidence.json as `not_found`)."""
     out: dict = {g: [] for g in facts["needed"]}
     for gid in facts["needed"]:
         for doc, how, q, nb in PLAN.get(gid, []):
@@ -185,10 +256,23 @@ def prefetch(facts: dict, search) -> dict:
                 continue                                   # FR connections: Table C5.5 alone
             res = search({"document": doc, "type": how, "query": q, "context_neighbors": nb, "top_k": 8,
                           "purpose": "table for %s" % gid}, raw=True)
-            for h in (res.get("results") or [])[:6]:
+            kept, refused = 0, []
+            for h in (res.get("results") or []):
+                why = passage_matches(h, doc, how, q)
+                if why:
+                    refused.append({"returned": _hit_label(h), "why": why})
+                    continue
+                if kept >= 6:
+                    continue
+                kept += 1
                 out[gid].append({"document": doc, "how": "%s %s" % (how, q), "source": h.get("source") or doc,
                                  "section": h.get("section") or "", "page": h.get("page") or "",
                                  "text": (h.get("text") or "")[:rag.EXACT_MAX_CHARS]})
+            if record is not None and (refused or not kept):
+                record.append({"group": gid, "document": doc, "type": how, "query": q, "found": bool(kept),
+                               "via": res.get("via") or "", "refused": refused,
+                               "why": "" if kept else ("no passage with the requested id was returned" if refused
+                                                       else "no passage was returned")})
     return out
 
 
@@ -457,7 +541,7 @@ def transcribe(gid: str, facts: dict, passages: list, conn: dict, em, trace) -> 
     variant, row = row_for(gid, facts)
     fields = FIELDS[variant]
     if not passages:
-        return {}, {f: "no passage was returned for this table (%s)" % ", ".join("%s %s" % (d, q) for d, h, q, n in PLAN.get(gid, []))
+        return {}, {f: "no passage with the requested id was returned for this table (%s)" % ", ".join("%s %s" % (d, q) for d, h, q, n in PLAN.get(gid, []))
                     for f, _w, _k in fields if f not in OPTIONAL_FIELDS}
     passages_norm = _norm("\n".join(p["text"] for p in passages))
     got: dict = {}
@@ -836,7 +920,7 @@ def _parse_json(text: str) -> dict | None:
 def _readme(facts: dict, ok: bool, probs: dict, conn: dict, n_searches: int) -> list:
     when = datetime.datetime.now().isoformat(timespec="seconds")
     lines = ["RUN-SPECIFIC parameter file for %s, collected from the standards corpus on this PC %s by `snl collect`." % (facts["name"], when),
-             "Model: %s. Standards searches: %d. Retrieval log: %s. Every group's `source` names the table and page it was read from." % (conn.get("model") or "MOCK", n_searches, EVIDENCE_NAME),
+             "Model: %s. Standards searches: %d. Retrieval log: %s. Every group's `source` names the table and page it was read from." % (_model_label(conn), n_searches, EVIDENCE_NAME),
              "Groups this building needs: %s." % ", ".join(facts["needed"])]
     if ok:
         lines.append("verified=true: every needed group was read from a retrieved passage and passed validation (shape, ranges, ordering, expressions).")
@@ -846,29 +930,60 @@ def _readme(facts: dict, ok: bool, probs: dict, conn: dict, n_searches: int) -> 
     return lines
 
 
-def write_evidence(job: str, facts: dict, searches: list, probs: dict, ok: bool, conn: dict, out_path: str) -> str:
+RETRIEVAL_LOG = "retrieval_log.md"
+
+
+def write_evidence(job: str, facts: dict, searches: list, probs: dict, ok: bool, conn: dict, out_path: str,
+                   not_found: list | None = None, transcription: str = "") -> str:
     ev = {"asked": datetime.datetime.now().isoformat(timespec="seconds"), "rag_url": rag.url(),
-          "model": conn.get("model") or "MOCK", "building": facts, "needed": facts["needed"],
+          "model": _model_label(conn), "transcription": transcription or None, "building": facts, "needed": facts["needed"],
           "verified": ok, "problems": {g: p for g, p in probs.items() if p}, "written": out_path,
+          "not_found": list(not_found or []),       # B34: lookups whose passages did not carry the requested id
           "refused": [x for x in searches if x.get("via") == "refused"], "searches": searches}
     p = os.path.join(job, EVIDENCE_NAME)
     json.dump(ev, open(p, "w", encoding="utf-8"), indent=1, ensure_ascii=False, default=str)
-    # the §16.1.4 criteria document reads retrieval_log.md for its "standards consulted" section
-    md = ["# Standards consulted -- component parameters (snl collect, %s)" % ev["asked"], ""]
+    # the §16.1.4 criteria document reads retrieval_log.md for its "standards consulted" section. B33: the
+    # job's retrieval_log.md is also where the analyst (agent route) keeps its own log, so Collect APPENDS a
+    # dated section and never truncates the file.
+    md = ["", "## Standards consulted -- component parameters (snl collect, %s)" % ev["asked"], ""]
     for s in searches:
         a = s.get("args") or {}
         md.append("- **%s** %s `%s` -> %d passage(s)%s" % (a.get("document") or "?", a.get("type") or "", (a.get("query") or "")[:90],
                                                           s.get("hits") or 0, (" via " + s["via"]) if s.get("via") and s["via"] != "as-asked" else ""))
         for r in (s.get("results") or [])[:3]:
             md.append("    - %s %s p. %s" % (r.get("source") or "", r.get("section") or "", r.get("page") or "?"))
-    open(os.path.join(job, "retrieval_log.md"), "w", encoding="utf-8").write("\n".join(md) + "\n")
+    for nf in not_found or []:
+        md.append("- %s %s `%s` (%s): %s%s" % ("FOUND, some passages refused" if nf.get("found") else "NOT FOUND", nf.get("type"),
+                                              nf.get("query"), nf.get("document"), nf.get("why") or "",
+                                              "; refused: " + "; ".join("%s (%s)" % (r["returned"], r["why"]) for r in nf.get("refused") or [])
+                                              if nf.get("refused") else ""))
+    with open(os.path.join(job, RETRIEVAL_LOG), "a", encoding="utf-8") as f:
+        f.write("\n".join(md) + "\n")
     return p
 
 
+def _model_label(conn: dict) -> str:
+    if conn.get("agent"):
+        return "agent transcription (no model call)"
+    return conn.get("model") or "MOCK"
+
+
 # ---------------------------------------------------------------- the step
-def run(job: str, out_name: str = OUT_NAME, emit: Emitter | None = None, conn: dict | None = None) -> dict:
+def run(job: str, out_name: str = OUT_NAME, emit: Emitter | None = None, conn: dict | None = None,
+        transcription: str | None = None, passages: str | None = None) -> dict:
+    """transcription: an AGENT TRANSCRIPTION file (load_transcription) used instead of any model call.
+    passages: a Query file manager queue out-file (engineering_rag/queue/out/<plan_id>.json) answering the
+    lookups instead of RAG_API_URL (queue_backend). Both optional; without them nothing changes."""
     em = emit or Emitter()
     job = os.path.abspath(job)
+    supplied = None
+    if transcription:
+        try:
+            supplied = load_transcription(transcription)
+        except (OSError, ValueError) as e:
+            em.event(type="error", text="agent transcription file %s could not be read: %s" % (transcription, e))
+            return {"ok": False, "verified": False, "path": "", "missing": ["transcription file"], "searches": [], "usage": {}}
+        conn = {"model": "", "agent": True, "mock": False}           # no model is ever called on this path
     conn = conn or llm.connection()
     t0 = time.time()
     em.event(type="status", text="reading the design package")
@@ -883,10 +998,13 @@ def run(job: str, out_name: str = OUT_NAME, emit: Emitter | None = None, conn: d
         "RBS moment connections" if facts["rbs"] else ("moment connections" if facts["moment_frame"] else "no moment connections"),
         ", braced" if facts["braced"] else "", ", ".join(facts["needed"])))
 
-    searching = rag.configured()
+    backend = queue_backend(passages) if passages else rag.search
+    searching = bool(passages) or rag.configured()
     searches: list = []
     corpus_line = ""
-    if searching:
+    if passages:
+        em.event(type="milestone", text="passages from the Query file manager out-file %s (no standards server)" % passages)
+    elif searching:
         st = rag.status(force=True)
         cm = rag.corpus_map(st)
         corpus_line = rag.describe_corpus(cm)
@@ -925,7 +1043,7 @@ def run(job: str, out_name: str = OUT_NAME, emit: Emitter | None = None, conn: d
             em.event(type="tool_result", step=n, summary="refused: " + why[:90], ms=0)
             searches.append({"n": n, "args": args, "hits": 0, "note": why, "ms": 0, "via": "refused", "results": [], "passages": []})
             return {"ok": False, "results": [], "note": why, "via": "refused"} if raw else "NO PASSAGES. " + why
-        res = rag.search(args.get("query") or "", args.get("document") or args.get("doc") or "A342",
+        res = backend(args.get("query") or "", args.get("document") or args.get("doc") or "A342",
                          int(args.get("top_k") or 5), args.get("clause") or "", args.get("chapter") or "",
                          qtype=args.get("type") or "", want_commentary=bool(args.get("want_commentary")),
                          neighbors=args.get("context_neighbors"))
@@ -950,30 +1068,56 @@ def run(job: str, out_name: str = OUT_NAME, emit: Emitter | None = None, conn: d
         tf.write(json.dumps(rec, ensure_ascii=False, default=str) + "\n"); tf.flush()
 
     em.event(type="status", text="fetching the tables each group is read from")
-    fetched = prefetch(facts, do_search)
+    not_found: list = []
+    fetched = prefetch(facts, do_search, not_found)
+    for nf in not_found:
+        em.log("   %-15s %s %s %s: %s" % (nf["group"], "id check --" if nf["found"] else "NOT FOUND --", nf["document"], nf["query"],
+                                        nf["why"] or "; ".join("%s (%s)" % (r["returned"], r["why"]) for r in nf["refused"])))
     trace({"type": "prefetch", "groups": {g: [(p["how"], p["section"], p["page"], len(p["text"])) for p in ps] for g, ps in fetched.items()}})
     em.event(type="milestone", text="tables fetched -- %s" % "; ".join(
         "%s: %d passage(s)" % (g, len(ps)) for g, ps in fetched.items()))
 
     filled: dict = {}
     tprobs: dict = {}
-    if conn.get("mock"):
-        em.event(type="status", text="model MOCK: taking the values from the Ex22 corpus-read example")
+    mock = bool(conn.get("mock")) and supplied is None
+    if mock:
+        # B32: never silent. MOCK values are the Ex22 example's, not read from THIS building's passages: the
+        # file is written as the .partial file with verified=false, and Run analyses stays closed.
+        loud = ("NO MODEL CONFIGURED (%s) -- snl collect is taking the OFFLINE MOCK values of the Ex22 example, which were NOT "
+                "read from this building's passages. Written as %s with verified=false; it never opens Run analyses. "
+                "Configure the model connection, or supply an agent transcription (--transcription)."
+                % (conn.get("mock_reason") or "model MOCK", PARTIAL_NAME))
+        em.event(type="warning", text=loud)
+        em.log("!! " + loud)
+        sys.stderr.write("!! " + loud + "\n")
         filled = mock_collect(facts, None)
     else:
-        em.event(type="status", text="asking %s to transcribe each group from its table (reasoning low, no searching)" % conn["model"])
+        em.event(type="status", text=("agent transcription from %s: no model call; every value is held to the same quote checks" % transcription)
+                 if supplied is not None else
+                 "asking %s to transcribe each group from its table (reasoning low, no searching)" % conn["model"])
         for gid in facts["needed"]:
             em.event(type="milestone", text="transcribing %s -- %s" % (gid, row_for(gid, facts)[1]))
-            # the tables the program can read itself never go to the model (snl/flattened.py)
-            dec = decode(gid, facts, fetched.get(gid) or [], em, trace)
+            # an agent's transcription of the group is used as supplied; otherwise the tables the program can
+            # read itself never go to the model (snl/flattened.py)
+            own = supplied_for(supplied, gid, facts) if supplied is not None else None
+            dec = None if own is not None else decode(gid, facts, fetched.get(gid) or [], em, trace)
             try:
-                got, probs = dec if dec is not None else transcribe(gid, facts, fetched.get(gid) or [], conn, em, trace)
+                if own is not None:
+                    got, probs = transcribe_supplied(gid, facts, fetched.get(gid) or [], own, em, trace)
+                elif dec is not None:
+                    got, probs = dec
+                elif supplied is not None:
+                    got, probs = {}, {f: "not in the agent transcription file" for f, _w, _k in FIELDS[row_for(gid, facts)[0]]
+                                      if f not in OPTIONAL_FIELDS}
+                else:
+                    got, probs = transcribe(gid, facts, fetched.get(gid) or [], conn, em, trace)
             except llm.LLMError as e:
                 em.event(type="error", text=str(e))
                 tf.close()
                 return {"ok": False, "verified": False, "path": "", "missing": facts["needed"], "searches": searches, "usage": usage}
+            read_by = "agent" if own is not None else "program" if dec is not None else "model"
             trace({"type": "group", "group": gid, "fields": {k: v for k, v in got.items() if k != "_quotes"}, "problems": probs,
-                   "read_by": "program" if dec is not None else "model"})
+                   "read_by": read_by})
             if probs:
                 tprobs[gid] = probs
                 em.log("   %-15s NOT READ: %s" % (gid, "; ".join("%s (%s)" % (f, w) for f, w in probs.items())))
@@ -981,6 +1125,9 @@ def run(job: str, out_name: str = OUT_NAME, emit: Emitter | None = None, conn: d
                 filled[gid] = assemble(gid, facts, template, got, fetched.get(gid) or [])
                 if dec is not None:
                     filled[gid]["basis"] += " Read by the program from the flattened table cells (snl/flattened.py), not by the model."
+                elif own is not None:
+                    filled[gid]["basis"] += (" Transcribed by an agent (file %s), not by a model call; every value passed the same "
+                                             "quote checks (check_field) and validation." % os.path.basename(transcription))
                 _guard_line2(gid, filled[gid], em)
     tf.close()
 
@@ -988,6 +1135,9 @@ def run(job: str, out_name: str = OUT_NAME, emit: Emitter | None = None, conn: d
     ok, probs = validate(params, facts["needed"])
     for g, tp in tprobs.items():
         probs[g] = (probs.get(g) or []) + ["%s: %s" % (f, w) for f, w in tp.items()]
+    if mock:
+        for g in facts["needed"]:
+            probs[g] = (probs.get(g) or []) + ["MOCK: no model; not read from this building's passages"]
     ok = all(not v for v in probs.values())
     missing = [g for g, p in probs.items() if p]
     params["verified"] = bool(ok)
@@ -997,7 +1147,7 @@ def run(job: str, out_name: str = OUT_NAME, emit: Emitter | None = None, conn: d
     params["_README"] = _readme(facts, ok, probs, conn, len(searches))
     out_path = os.path.join(job, out_name if ok else PARTIAL_NAME)
     json.dump(params, open(out_path, "w", encoding="utf-8"), indent=1, ensure_ascii=False)
-    write_evidence(job, facts, searches, probs, ok, conn, out_path)
+    write_evidence(job, facts, searches, probs, ok, conn, out_path, not_found, transcription or "")
     for g in facts["needed"]:
         em.log("   %-15s %s" % (g, ("ok -- " + str((params.get(g) or {}).get("source") or ""))[:140] if not probs.get(g)
                                 else "NOT COLLECTED -- " + "; ".join(probs[g])))
@@ -1009,6 +1159,128 @@ def run(job: str, out_name: str = OUT_NAME, emit: Emitter | None = None, conn: d
                  % (", ".join(missing), PARTIAL_NAME))
     em.log(">> params: " + out_path)
     return {"ok": ok, "verified": ok, "path": out_path, "missing": missing, "searches": searches, "usage": usage}
+
+
+# ---------------------------------------------------------------- AGENT TRANSCRIPTION (no model call)
+# An installation that may not call an external model can still use Collect's code checks: an agent (or an
+# engineer) reads the passages and writes, per group, {field: {"value", "quote"}} -- the same answer a model
+# gives. Collect then holds every value to check_field (the quote occurs in the passages; every number of the
+# value is in the quote) and the group to validate(), exactly as for a model. Format (JSON):
+#
+#   {"transcribed_by": "who", "groups": {"material": {"Ry_expected": {"value": 1.1, "quote": "..."}}, ...}}
+#
+# (a bare {group: {...}} object is accepted too). Field names are those of FIELDS for the group's variant
+# (`snl collect <job> --print-plan` writes the plan and an empty template). A group left out is read by the
+# program where it can be (DECODERS), else it is missing -- never MOCK.
+def load_transcription(path: str) -> dict:
+    d = json.load(open(path, encoding="utf-8"))
+    if not isinstance(d, dict):
+        raise ValueError("the transcription must be a JSON object")
+    g = d.get("groups", d)
+    if not isinstance(g, dict):
+        raise ValueError("`groups` must be an object")
+    return {k: v for k, v in g.items() if isinstance(v, dict) and not k.startswith("_")}
+
+
+def supplied_for(supplied: dict, gid: str, facts: dict) -> dict | None:
+    """The agent's answer for a group, by group id or by its variant ("beam_flexure:member")."""
+    variant = row_for(gid, facts)[0]
+    return supplied.get(variant) if isinstance(supplied.get(variant), dict) else supplied.get(gid)
+
+
+def transcribe_supplied(gid: str, facts: dict, passages: list, ans: dict, em, trace) -> tuple[dict, dict]:
+    """One group from an agent transcription: the per-field checks of transcribe(), one pass, no retries."""
+    variant, row = row_for(gid, facts)
+    fields = FIELDS[variant]
+    if not passages:
+        return {}, {f: "no passage with the requested id was returned for this table (%s)" % ", ".join("%s %s" % (d, q) for d, h, q, n in PLAN.get(gid, []))
+                    for f, _w, _k in fields if f not in OPTIONAL_FIELDS}
+    passages_norm = _norm("\n".join(p["text"] for p in passages))
+    got: dict = {}
+    probs: dict = {}
+    for f, _what, kind in fields:
+        a = ans.get(f)
+        if not isinstance(a, dict):
+            if f not in OPTIONAL_FIELDS:
+                probs[f] = "not in the agent transcription"
+            continue
+        why = check_field(kind, a.get("value"), a.get("quote"), passages_norm)
+        if why == "not read" and f in OPTIONAL_FIELDS:
+            continue
+        if why:
+            probs[f] = why + ((" -- " + str(a.get("why"))) if a.get("why") else "")
+        else:
+            got[f] = a["value"]
+            got.setdefault("_quotes", {})[f] = a.get("quote")
+    unknown = sorted(k for k in ans if k not in {f for f, _w, _k in fields} and not k.startswith("_"))
+    if unknown:
+        em.log("   %-15s agent transcription: fields not used by this group ignored: %s" % (gid, ", ".join(unknown)))
+    trace({"type": "agent_transcription", "group": gid, "row": row, "fields": {k: v for k, v in got.items() if k != "_quotes"},
+           "problems": probs, "ignored": unknown})
+    return got, _line2_only(probs, got, em, gid)
+
+
+def queue_backend(path: str):
+    """A search function with rag.search's signature that answers from a Query file manager queue out-file
+    (plan run by scripts/serve_queue.py) instead of a standards server. A lookup the out-file does not hold
+    returns no passages. Every hit still goes through passage_matches() in prefetch (B34)."""
+    data = json.load(open(path, encoding="utf-8"))
+    results = data.get("results") or []
+
+    def _text(h: dict) -> str:
+        sid = h.get("section_id") or h.get("eq_id") or h.get("table_id") or ""
+        head = " ".join(x for x in (h.get("doc") or "", sid, "(%s)" % h["part"] if h.get("part") and h["part"] != "n/a" else "") if x)
+        parts = ["[%s] %s" % (head, h.get("title") or ""), str(h.get("text") or h.get("snippet") or "")]
+        fe = h.get("footnote_equations")
+        if fe:
+            fe = "\n".join(str(x) for x in fe) if isinstance(fe, list) else str(fe)
+            if fe not in parts[1]:
+                parts.append(fe)
+        for n in h.get("neighbors") or []:
+            if isinstance(n, dict) and n.get("text"):
+                parts += ["", "-- %s %s" % (n.get("section_id") or "", n.get("title") or ""), str(n["text"])]
+        return "\n".join(parts).strip()
+
+    def search(query, document="ASCE7", top_k=5, clause="", chapter="", timeout=60.0, qtype="", want_commentary=False, neighbors=None):
+        t = (qtype or "").lower()
+        hits = []
+        for r in results:
+            if (str(r.get("type") or "").lower() == t and _nid(r.get("query")) == _nid(query or clause)):
+                hits += [h for h in (r.get("hits") or []) if isinstance(h, dict) and h.get("found", True)]
+        res = [{"text": _text(h)[:rag.EXACT_MAX_CHARS], "source": str(h.get("doc") or ""),
+                "section": str(h.get("section_id") or h.get("eq_id") or h.get("table_id") or ""), "title": str(h.get("title") or ""),
+                "page": h.get("printed_label") or h.get("pdf_page"), "score": h.get("score"), "authoritative": bool(h.get("authoritative")),
+                "id": str(h.get("id") or ""), "part": str(h.get("part") or ""), "section_id": str(h.get("section_id") or ""),
+                "eq_id": str(h.get("eq_id") or ""), "table_id": str(h.get("table_id") or "")} for h in hits[:max(1, int(top_k or 5))]]
+        return {"ok": True, "results": res, "collection": document, "via": "queue-out-file", "counted": True, "attempts": 1, "ms": 0,
+                "note": "" if res else "not in the queue out-file %s" % os.path.basename(path), "missing_document": None}
+    return search
+
+
+def plan_for(facts: dict, plan_id: str) -> dict:
+    """The lookups Collect makes for this building, as ONE Query file manager plan (canonical stems, exact ids
+    alone in `query`) -- for the agent route: send it, then run Collect with --passages <out-file>."""
+    qs = []
+    for gid in facts["needed"]:
+        for doc, how, q, nb in PLAN.get(gid, []):
+            if gid == "beam_flexure" and ((q == "C5.5") != bool(facts.get("moment_frame"))):
+                continue
+            if any(x["doc"] == rag.STEMS[doc] and x["type"] == how and x["query"] == q for x in qs):
+                continue
+            qs.append({"qid": "q%d" % (len(qs) + 1), "doc": rag.STEMS[doc], "type": how, "query": q,
+                       "purpose": "snl collect: %s -- %s" % (gid, row_for(gid, facts)[1])[:200],
+                       "want_commentary": False, "context_neighbors": nb})
+    return {"plan_id": plan_id, "source_job": facts["name"], "queries": qs}
+
+
+def transcription_template(facts: dict) -> dict:
+    """An empty agent-transcription file for the building: every field with what to read, value/quote null."""
+    out = {"transcribed_by": "", "groups": {}}
+    for gid in facts["needed"]:
+        variant, row = row_for(gid, facts)
+        out["groups"][gid] = {"_row": row, **{f: {"value": None, "quote": None, "_what": what, "_optional": f in OPTIONAL_FIELDS}
+                                             for f, what, _k in FIELDS[variant]}}
+    return out
 
 
 # ---------------------------------------------------------------- MOCK
@@ -1033,8 +1305,30 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="snl collect")
     ap.add_argument("job")
     ap.add_argument("--out", default=OUT_NAME, help="file name written into the job folder (default %s)" % OUT_NAME)
+    add_agent_args(ap)
     a = ap.parse_args(argv)
-    r = run(a.job, out_name=a.out, emit=Emitter())
+    return cmd(a)
+
+
+def add_agent_args(ap) -> None:
+    ap.add_argument("--transcription", help="AGENT TRANSCRIPTION: a JSON file of {group: {field: {value, quote}}} used instead of "
+                                            "any model call; every value still passes the quote checks and validation")
+    ap.add_argument("--passages", help="a Query file manager queue out-file (queue/out/<plan_id>.json) answering the lookups "
+                                       "instead of the standards server (RAG_API_URL)")
+    ap.add_argument("--print-plan", metavar="PLAN_ID", help="write this building's lookups as one Query file manager plan "
+                                                             "(collect_plan.json) and an empty transcription template, then stop")
+
+
+def cmd(a) -> int:
+    if getattr(a, "print_plan", None):
+        facts = gather(a.job)
+        for name, obj in (("collect_plan.json", plan_for(facts, a.print_plan)),
+                          ("collect_transcription_template.json", transcription_template(facts))):
+            json.dump(obj, open(os.path.join(a.job, name), "w", encoding="utf-8"), indent=1, ensure_ascii=False)
+            print(">> " + os.path.join(os.path.abspath(a.job), name))
+        return 0
+    r = run(a.job, out_name=a.out, emit=Emitter(), transcription=getattr(a, "transcription", None),
+            passages=getattr(a, "passages", None))
     return 0 if r["ok"] else 2
 
 

@@ -217,8 +217,7 @@ def cmd_revise(a):
 
 def cmd_collect(a):
     from . import collect
-    r = collect.run(a.job, out_name=a.out, emit=collect.Emitter())
-    return 0 if r["ok"] else 2
+    return collect.cmd(a)
 
 
 def cmd_confirm(a):
@@ -307,6 +306,8 @@ def main(argv=None):
                                         "the standards corpus (RAG_API_URL) for this building and write hinge_params_collected.json; "
                                         "the analyses then run on cited values. Do this BEFORE `run`.")
     co.add_argument("job"); co.add_argument("--out", default="hinge_params_collected.json", help="file name written into the job folder")
+    from .collect import add_agent_args
+    add_agent_args(co)
     i = sub.add_parser("inspect"); i.add_argument("package"); i.add_argument("--out")
     cf = sub.add_parser("confirm", help="user-designed building (HR build-only): run the confirmation checks and, unless --check, "
                                         "write nl_basis.json so `run` may start (warnings on your own T1 / V / W do not block)")
