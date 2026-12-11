@@ -166,6 +166,8 @@ not stop the others. The individual engines remain callable on their own (`pytho
 `docs/README_nlrha.md` and `docs/README_ddm.md`. Typical times for a 250–700-member building on two cores: pushover 5–15 min,
 NLRHA 30–90 min (dt 0.01 s), DDM 30–70 min.
 
+Optional: `python -m snl offload …` runs the same `snl run` on Google Colab CPU VMs under the user's own Colab sign-in. It is off by default, and each job needs the user's consent to the exact bundle shown by `snl offload pack --dry-run`. A kill switch disables it. Licensed material (corpus, PDFs, retrieval logs, quoted cells) is never uploaded. See `docs/README_offload.md`.
+
 ## Site-specific ground motions (16.2)
 
 `python -m nlrha hazard <package> --lat 34.05 --lon -118.25 --site-class D [--cs-period 1.0 0.3] [--t1 1.1]` pulls the

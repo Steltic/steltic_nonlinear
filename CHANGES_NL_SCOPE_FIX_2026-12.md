@@ -730,3 +730,32 @@ paraphrases with the clause ids (meaning kept):
 - `steltic_ddm/model_gmnia.py` comments: the CLI default is scissors panel zones (user default decision 2026-12-11),
   while the class default stays rigid. In this file, the B21 / B22 headings now state the current defaults (B21
   scissors from the CLI; B22 kept OFF, "Keep them off").
+
+## colab-offload
+
+Optional `snl offload` (Google Colab CPU VMs), ported from a site-local runner and reworked for this repository.
+The user approved it on 2026-12-11 with one change: it suits only new jobs on clean main, and no overlays are packed by
+default. It is off by default. The local `snl run` is unchanged apart from the two hooks below.
+
+- New `snl/offload/` modules:
+  - `settings`: the kill switch.
+  - `privacy`: the guard.
+  - `pins`: per-job pins and `constraints.txt`.
+  - `bundle`: staging, the manifest and the bundle hash.
+  - `consent`.
+  - `colab`: a CLI wrapper with no hard-coded path.
+  - `remote`: the VM scripts.
+  - `runner`: tier 1/2, merge, disclosure, recover/merge/sweep.
+  - `cli`.
+- `snl/cli.py`:
+  - `snl offload …` dispatch and help entry.
+  - `SNL_NLRHA_ONLY_RECORDS` passes `--only-records` to the NLRHA step (one tier-2 shard).
+- `nlrha/cli.py`:
+  - The per-record resume key now includes the code fingerprint (new `nlrha/code_fingerprint.py`) and the openseespy
+    version. Records saved by earlier code are run once more on the next `--resume`.
+  - `NLRHA_RESUME_ONLY=1` makes a resumed suite with a missing or stale record stop instead of computing it.
+- `pyproject.toml`: the `snl.offload` package and its `constraints.txt`.
+- Docs: `docs/README_offload.md`, `skills/Skill_colab_offload_PACKAGED.md` and a README pointer.
+- Tests: `tests/test_offload_privacy.py`, `tests/test_offload_consent.py` and `tests/test_offload_runner.py`, with the
+  fakes in `tests/offload_fakes/`. They use no network and never call the real CLI.
+- Not ported: the site-local workflow orchestrator.
