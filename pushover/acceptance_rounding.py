@@ -1,20 +1,22 @@
 """acceptance_rounding.py -- the precision acceptance checks are judged at (scope item B29).
 
-The engines judge unrounded by default: a D/C of 1.004 fails a <= 1.0 check, a phi_s*lambda_u of 0.996 fails
->= 1.0. A practice may instead judge at a stated number of decimals (e.g. 2: a computed D/C below 1.005 passes,
-1.005 does not). That is a practice choice, not a specification rule, so it is OFF unless asked for:
+USER DEFAULT DECISION 2026-12-11 ("Default 2 decimals (Recommended)"): the engines judge at 2 decimals, half-up, by
+default -- a computed D/C below 1.005 passes a <= 1.0 check, a phi_s*lambda_u of 0.995 or more passes >= 1.0. This is a
+practice setting, not a specification rule, and it is disclosed with every verdict. Unrounded judging (earlier builds:
+1.004 fails) stays available explicitly:
 
-    --acceptance-decimals N       (pushover run, nlrha run, steltic_ddm run/report, snl run)
+    --acceptance-decimals N       (pushover run, nlrha run, steltic_ddm run/report, snl run/report; default 2)
+    --acceptance-decimals none    (or --acceptance-unrounded): unrounded
 
-The flag sets SNL_ACCEPTANCE_DECIMALS so the value reaches every sub-process `snl run` starts. Rounding is
-half-up on the decimal value as printed (1.005 -> 1.01, 0.995 -> 1.00). Where a verdict is printed the
-computed and the judged values are printed together (describe()).
+The flag sets SNL_ACCEPTANCE_DECIMALS so the value reaches every sub-process `snl run` starts (an unset variable means
+the default, 2; "none" means unrounded). Rounding is half-up on the decimal value as printed (1.005 -> 1.01,
+0.995 -> 1.00). Where a verdict is printed the computed and the judged values are printed together (describe()).
 
-Applied to: the pushover level verdict (worst D/C per performance level, force-controlled EBF braces), the
-NLRHA 16.4 suite checks (mean drift / limit, deformation-controlled D/C vs CP and vs b, force-controlled
-columns and EBF braces, residual drift / limit), and the DDM phi_s*lambda_u >= 1 check. Not applied to the
-per-record unacceptable-response classification of ASCE 7-22 16.4.1.1 (a record either exceeds b / 150 % of
-the limit or not; that count is unchanged).
+Applied to: the pushover level verdict (worst D/C per performance level, force-controlled columns (B7) and EBF
+braces), the NLRHA 16.4 suite checks (mean drift / limit, deformation-controlled D/C vs CP and vs b, force-controlled
+columns and EBF braces, residual drift / limit, gravity-system columns and connection rotations (B20)), and the DDM
+phi_s*lambda_u >= 1 check. Not applied to the per-record unacceptable-response classification of ASCE 7-22 16.4.1.1
+(a record either exceeds b / 150 % of the limit or not; that count is unchanged).
 """
 from __future__ import annotations
 
@@ -25,10 +27,16 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 ENV = "SNL_ACCEPTANCE_DECIMALS"
 
 
+DEFAULT_DECIMALS = 2                                   # user default decision 2026-12-11
+UNROUNDED = ("none", "unrounded", "off", "false", "no")
+
+
 def decimals(override=None):
-    """The number of decimals acceptance is judged at, or None (unrounded, the default)."""
+    """The number of decimals acceptance is judged at (default 2), or None (unrounded, explicit 'none')."""
     v = override if override is not None else os.environ.get(ENV, "")
     if v is None or str(v).strip() == "":
+        return DEFAULT_DECIMALS
+    if str(v).strip().lower() in UNROUNDED:
         return None
     n = int(v)
     if n < 0 or n > 6:
@@ -37,9 +45,18 @@ def decimals(override=None):
 
 
 def set_decimals(n) -> None:
-    """Called by the CLIs: None leaves the environment alone (an outer `snl run` may have set it)."""
+    """Called by the CLIs: None leaves the environment alone (an outer `snl run` may have set it); 'none' stores the
+    explicit unrounded choice so sub-processes inherit it."""
     if n is not None:
-        os.environ[ENV] = str(decimals(n))
+        d = decimals(n)
+        os.environ[ENV] = "none" if d is None else str(d)
+
+
+def _arg(v):
+    s = str(v).strip().lower()
+    if s in UNROUNDED:
+        return "none"
+    return int(s)
 
 
 def judged(v, override=None):
@@ -74,8 +91,9 @@ def capacity_ok(v, limit=1.0, override=None) -> bool:
 def basis(override=None) -> str:
     n = decimals(override)
     return ("acceptance judged unrounded" if n is None else
-            "acceptance judged at %d decimal%s (half-up; --acceptance-decimals %d, a practice setting, not a specification rule)"
-            % (n, "" if n == 1 else "s", n))
+            "acceptance judged at %d decimal%s (half-up; %s, a practice setting, not a specification rule)"
+            % (n, "" if n == 1 else "s", ("default; --acceptance-decimals none for unrounded" if n == DEFAULT_DECIMALS
+                                          else "--acceptance-decimals %d" % n)))
 
 
 def describe(v, override=None, fmt="%.3f") -> str:
@@ -94,6 +112,8 @@ def record(override=None) -> dict:
 
 
 def add_argument(parser) -> None:
-    parser.add_argument("--acceptance-decimals", type=int, default=None, metavar="N",
-                        help="judge acceptance checks at N decimals, half-up (e.g. 2: a D/C below 1.005 passes). "
-                             "Default: unrounded. A practice setting, disclosed in the reports.")
+    parser.add_argument("--acceptance-decimals", type=_arg, default=None, metavar="N|none",
+                        help="judge acceptance checks at N decimals, half-up (default 2: a D/C below 1.005 passes); "
+                             "'none' = unrounded. A practice setting, disclosed in the reports.")
+    parser.add_argument("--acceptance-unrounded", dest="acceptance_decimals", action="store_const", const="none",
+                        help="judge acceptance checks unrounded (same as --acceptance-decimals none)")

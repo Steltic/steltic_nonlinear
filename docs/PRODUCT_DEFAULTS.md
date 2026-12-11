@@ -39,10 +39,10 @@ python -m steltic_ddm run JOB       # HR: rigid offsets on; CFS portal: Tier-2 g
 | `retrieval_log.md` | Collect appends a dated section | Never overwritten. |
 | `snl run --no-collect` | off | Runs on the placeholders on purpose; the reports say so. |
 | `snl review --max-searches` | 0 = no cap | |
-| `--acceptance-decimals N` | unset = unrounded | Practice setting (half-up at N decimals) for the pushover level verdict, the NLRHA 16.4 suite checks and the DDM φ<sub>s</sub>λ<sub>u</sub> check; disclosed in the reports. |
+| `--acceptance-decimals N` | **2** (user default decision 2026-12-11); `none` / `--acceptance-unrounded` = unrounded | Practice setting (half-up at N decimals) for the pushover level verdict (incl. the B7 column check), the NLRHA 16.4 suite checks (incl. B20) and the DDM φ<sub>s</sub>λ<sub>u</sub> check; disclosed in the reports. |
 
 ```bash
-python -m snl run JOB --params JOB/hinge_params_collected.json [--acceptance-decimals 2]
+python -m snl run JOB --params JOB/hinge_params_collected.json [--acceptance-decimals none]
 ```
 
 ## Explicitly not product defaults

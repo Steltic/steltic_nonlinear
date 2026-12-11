@@ -65,7 +65,7 @@ def _run(args):
     prm["_spectrum_route"] = SR.record(_route)
     print(">> " + SR.summary(_route, short=True))
     from . import acceptance_rounding as AR
-    AR.set_decimals(getattr(args, "acceptance_decimals", None))     # B29 (default: unrounded)
+    AR.set_decimals(getattr(args, "acceptance_decimals", None))     # B29 (default: 2 decimals; none = unrounded)
     print(">> " + AR.basis())
     if getattr(args, "plasticity", None):
         os.environ["SNL_PLASTICITY"] = str(args.plasticity)

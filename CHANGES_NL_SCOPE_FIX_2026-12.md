@@ -593,3 +593,22 @@ earlier plans named per item. Spec text is paraphrased only. C1-20 is done by th
   from "ordinary" to "critical". A job copy that sets columns = ordinary keeps it (engineer's designation). The NSP
   already treats column axial force as Critical (`nsp.column_axial_criticality`). Tests: `test_scopefix_c1_drift.py`
   (C1-23 test); `test_scopefix_nlrha_core` / `test_scopefix_nlrha_report` updated for the new default label.
+
+## User default decisions 2026-12-11
+
+Decisions the user made through Admin on 2026-12-11. Each one is its own commit. The user's choice is quoted.
+
+- **(a) B29 acceptance rounding. User's choice: "Default 2 decimals (Recommended)".**
+  - Acceptance checks are judged at 2 decimals, half-up, by default (`acceptance_rounding.DEFAULT_DECIMALS = 2`): a
+    D/C below 1.005 passes, and a φsλu of 0.995 or more passes.
+  - Applies to:
+    - the NSP level verdict, including the B7 force-controlled columns and the EBF braces;
+    - the NLRHA 16.4 suite checks, including force-controlled actions and the B20 gravity-system columns and
+      connection rotations;
+    - the DDM φsλu ≥ 1 check.
+  - Unrounded judging remains available explicitly: `--acceptance-decimals none` or `--acceptance-unrounded`.
+    Sub-processes inherit it through SNL_ACCEPTANCE_DECIMALS=none.
+  - Every verdict prints the basis together with the computed and judged values.
+  - The 16.4.1.1 per-record classification is not rounded.
+  - Effect: checks between 1.000 and 1.005 (and φsλu from 0.995 to 1.000) now pass. Nothing else changes, and run
+    time is unchanged.

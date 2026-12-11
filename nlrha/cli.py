@@ -758,7 +758,7 @@ def main(argv=None):
             p.add_argument("--pushover-dir")
         if name in ("run", "report"):
             from pushover import acceptance_rounding as _AR
-            _AR.add_argument(p)                                          # B29 (default: unrounded)
+            _AR.add_argument(p)                                          # B29 (default: 2 decimals; none = unrounded)
         if name == "run":
             p.add_argument("--pushover-dir"); p.add_argument("--dt", type=float, default=0.02); p.add_argument("--records")
             p.add_argument("--only-records", help="comma-separated 1-based suite indices to run (e.g. 4 or 4,5); preferred for Gate B FC refine")

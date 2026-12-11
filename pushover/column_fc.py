@@ -337,8 +337,8 @@ def evaluate(pkg, run, i, prm, perf, companions=None):
 
 
 def fails(block):
-    """True when the check is in the verdict and a column exceeds 1.0, else False / None. Judged unrounded unless
-    --acceptance-decimals is set (B29, pushover.acceptance_rounding; combined at integration)."""
+    """True when the check is in the verdict and a column exceeds 1.0, else False / None. Judged at 2 decimals by
+    default, unrounded with --acceptance-decimals none (B29, pushover.acceptance_rounding; user default 2026-12-11)."""
     if not block or block.get("worst") is None:
         return None
     if block.get("mode") != "verdict":

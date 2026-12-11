@@ -252,8 +252,8 @@ def test_gravity_system_column_judged_on_the_acceptance_basis(monkeypatch):
     def run():
         return AC.evaluate(recs, pkg, C._ch_apply(True), pg, split, 1.5, Ie=1.0, rc="I_II", prm=T16.PRM,
                            planned=[dict(record="R%d" % i) for i in range(11)], suite_size=11, snow_col={})["gravity_system"]
-    monkeypatch.setenv(AR.ENV, "x"); monkeypatch.delenv(AR.ENV)
+    monkeypatch.setenv(AR.ENV, "none")
     g = run()
-    assert g["columns"][0]["DC"] == pytest.approx(1.004, abs=1e-6) and g["columns"][0]["ok"] is False   # default: unrounded
-    monkeypatch.setenv(AR.ENV, "2")
-    assert run()["columns"][0]["ok"] is True                           # judged at 2 decimals: 1.00
+    assert g["columns"][0]["DC"] == pytest.approx(1.004, abs=1e-6) and g["columns"][0]["ok"] is False   # unrounded (explicit)
+    monkeypatch.setenv(AR.ENV, "x"); monkeypatch.delenv(AR.ENV)
+    assert run()["columns"][0]["ok"] is True                           # default (2026-12-11): judged at 2 decimals, 1.00

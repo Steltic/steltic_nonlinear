@@ -836,7 +836,7 @@ def level_verdict(acc, perf):
         return False
     if st == NOT_EVALUATED:
         return None
-    from . import acceptance_rounding as AR                         # B29: unrounded unless --acceptance-decimals
+    from . import acceptance_rounding as AR                         # B29: 2 decimals by default; --acceptance-decimals none = unrounded
     cf = acc.get("column_fc")                                       # B7: AISC 342-22 C3-9/C3-10/C3-11 at delta_t
     if cf and cf.get("perf") == perf:
         from . import column_fc as CFC

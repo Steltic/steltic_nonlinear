@@ -572,7 +572,7 @@ def main(argv=None):
     p.add_argument("--risk-category", default=None, choices=["I", "II", "III", "IV"]); p.add_argument("--no-block", action="store_true")
     s = sub.add_parser("selftest", help="column-curve regression + small frame")
     for sp in (r, p):
-        _AR.add_argument(sp)                                     # B29 (default: unrounded)
+        _AR.add_argument(sp)                                     # B29 (default: 2 decimals; none = unrounded)
     a = ap.parse_args(argv)
     _AR.set_decimals(getattr(a, "acceptance_decimals", None))
     if a.cmd in ("run", "report"):

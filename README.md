@@ -141,11 +141,14 @@ manager's `rag_server.py`, and keeps Run analyses closed until it succeeds. The 
 - **The agent route** (QFM plans, then a job parameter file passed with `--params`) is the manual equivalent and
   covers more than Collect does (see `skills/Skill_SNL_PACKAGED.md`, steps 1-2).
 
-**Acceptance rounding.** The checks are judged unrounded. `--acceptance-decimals N` (on `snl run`, `snl report`,
-`pushover run`, `nlrha run/report`, `steltic_ddm run/report`) judges the pushover level verdict, the NLRHA 16.4
-suite checks and the DDM φ<sub>s</sub>λ<sub>u</sub> ≥ 1 check at N decimals, half-up (with 2, a computed D/C below 1.005
-passes); the consoles print computed and judged values and the reports disclose the setting. It is a practice
-setting, not a specification rule.
+**Acceptance rounding.** The checks are judged at 2 decimals, half-up, by default (user default decision
+2026-12-11): a computed D/C below 1.005 passes, a φ<sub>s</sub>λ<sub>u</sub> of 0.995 or more passes. This applies to the
+pushover level verdict (including the force-controlled column check), the NLRHA 16.4 suite checks (including the
+gravity-system checks) and the DDM φ<sub>s</sub>λ<sub>u</sub> ≥ 1 check. `--acceptance-decimals N` (on `snl run`, `snl
+report`, `pushover run`, `nlrha run/report`, `steltic_ddm run/report`) sets another number of decimals;
+`--acceptance-decimals none` (or `--acceptance-unrounded`) judges unrounded, as earlier builds did. The consoles
+print computed and judged values and the reports disclose the setting. It is a practice setting, not a
+specification rule.
 
 **User-designed building.** A package HR Steel built in build-only mode (a building the user designed, modelled as
 given: `provenance.json` beside `cfg.py`) must be confirmed before the long runs: `snl confirm` checks that nothing is
