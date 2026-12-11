@@ -172,8 +172,14 @@ pushover output · `tests/` smoke test · `docs/` the scoping report.
   K = 1 on the recorded brace length); no fracture, no cyclic degradation. Table C3.4 notes [c] and [e] are not applied. EBF links, BRB cores and SPSW panels are
   not modelled. HSS local slenderness is not checked (no wall thickness in aisc_shapes.csv).
 - Panel zones default **rigid**; opt-in `panel_zones.mode=scissors` (joint rotational spring). Bare centreline, no composite slab, no fracture, fixed bases as in the linear model. Full 8-bar Krawinkler is not implemented.
-- Gravity spread equally over each level's column nodes (footprint from node extents); use
-  `model_static.py` tributary loads for irregular plans.
+- Gravity during the push (scope fix B3/B4/B30, 2026-12): ASCE 41-23 Eq. 7-3, QG = QD + QL + QS (QD = the level's
+  recorded seismic weight; QL = 25% of the unreduced floor live load, roof live load excluded except occupiable roofs;
+  QS = 15% of the roof snow above 45 psf, else 0), job-configurable in `gravity_for_pushover` (multiplier, live_fraction,
+  roof_live, snow settings, distribution) and printed as `expr_used`. Each framed bay is applied to its edge beams as
+  element loads (two-way 45-degree tributary), so beam hinges carry the gravity moment; edges without a beam go to their
+  corner nodes; `distribution: "nodal"` keeps the bay-corner point loads. Diaphragm masters and Z-fixed centre-of-mass
+  nodes never carry a share, and the vertical support reactions must equal the applied gravity (1%). One-way decks and
+  modelled infill beams (the HR static-model load path the DDM uses) are not reproduced.
 - Higher-mode (LDP) supplement and the force-controlled Eq. 7-38 check are reported as open items.
 - Descending branch: the tool first checks whether hinges reached rotation *b* (a valid P-695 end point),
   then escalates through a fine-step and an arc-length rung; only if both fail does it flag `lower_bound`

@@ -272,7 +272,8 @@ def write(outdir, pkg, prm, runs, results, gravity_table, hinge_stats, elapsed_s
                     if str(hinge_stats.get("column_minor_axis", "hinge")).startswith("hinge") else
                     "ELASTIC (column_flexure.minor_axis_hinge = false)"))
     H.append("<h3>Gravity load present during the push: %s</h3><table><tr><th>Level</th><th>z (in)</th><th>Q<sub>D</sub> (kip)</th>"
-             "<th>0.25 Q<sub>L</sub> (kip)</th><th>Q<sub>G</sub> applied (kip)</th><th>column nodes</th><th>footprint (ft²)</th></tr>" % prm["gravity_for_pushover"]["expr"])
+             "<th>Q<sub>L</sub> (kip)</th><th>Q<sub>G</sub> applied (kip)</th><th>column nodes</th><th>footprint (ft²)</th></tr>"
+             % (prm["gravity_for_pushover"].get("expr_used") or prm["gravity_for_pushover"].get("expr", "")))     # scope fix B30: the applied expression
     for r in gravity_table:
         H.append("<tr><td>%d</td><td>%.0f</td><td>%.0f</td><td>%.0f</td><td>%.0f</td><td>%d</td><td>%d</td></tr>"
                  % (r["level"], r["z_in"], r["WD_kip"], r["QL25_kip"], r["QG_kip"], r["nodes"], r["area_ft2"]))
@@ -412,7 +413,8 @@ def write(outdir, pkg, prm, runs, results, gravity_table, hinge_stats, elapsed_s
              "Component parameters: every value the model used is user-supplied (%s)." % str(prm.get("source") or "")[:200],
              "NSP per ASCE 41-23: idealisation §7.4.3.2.5 (Figure 7-3), T<sub>e</sub> Eq. (7-28), δ<sub>t</sub> Eq. (7-29), C<sub>1</sub> (7-30), C<sub>2</sub> (7-31), μ<sub>strength</sub> (7-32), μ<sub>max</sub> (7-33), α<sub>e</sub> (7-34), C<sub>m</sub> Table 7-4, C<sub>0</sub> = Γ<sub>1</sub>φ<sub>roof</sub> (§7.4.3.3.2 first option); α<sub>PΔ</sub> approximated by the first-storey stability coefficient.",
              "Site class for C<sub>1</sub> assumed %s (a = %d); T<sub>L</sub> ignored in the spectrum; BSE-2N taken as 1.5 × design spectrum — confirm with the project hazard." % (prm["nsp"]["default_site_class"], prm["nsp"]["C1_site_factor_a"][prm["nsp"]["default_site_class"]]),
-             "Gravity in the push distributed equally to column nodes per level (footprint from node extents); replace with tributary loads from model_static.py for irregular plans.",
+             # scope fix B3/B30: the gravity actually applied (pushover.member_gravity), not the pre-2026-12 equal nodal spread
+             "Gravity in the push: %s. One-way decks and modelled infill beams (HR static-model load path) are not reproduced; the vertical support reactions were checked against the applied gravity." % (prm.get("gravity_for_pushover") or {}).get("expr_used", "per the parameter file"),
              pz_item,
              "Force-controlled actions (column axial, connection welds/bolts) reported as P/P<sub>ye</sub> only; run the Eq. 7-38 check with γχ factors.",
              "Higher-mode check (ASCE 41-23 §7.3.2.1 item 2), computed here from the pushover model's modes: %s. Where significant, "

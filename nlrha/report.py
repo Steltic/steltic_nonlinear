@@ -142,9 +142,18 @@ def _gravity_text(ch16, grav_table, grav_split, acc):
                 "(Σ0.5L/ΣD = %.2f). On the framed floor plate Σ0.5L/ΣD = %s → no-live case %s. Re-run for the framed-area loads."
                 % (grav_split["ratio"], _num(lg.get("ratio")), "required" if req else "not required (exception)"))
     return ("1.0 D + 0.5 L, L = %.0f%% of unreduced (≤100 psf) on the framed floor plate (%.0f ft<sup>2</sup>; floors at L<sub>0</sub>, roofs and set-back roofs at L<sub>r</sub> %s psf, "
-            "included conservatively); each bay lumped to its column corners · Σ0.5L/ΣD = %.2f, L<sub>0</sub> &lt; 100 psf over %.0f%% of the area → no-live case %s"
+            "included conservatively); %s · Σ0.5L/ΣD = %.2f, L<sub>0</sub> &lt; 100 psf over %.0f%% of the area → no-live case %s"
             % (100 * ch16["gravity"]["live_factor_le100psf"], sum(t.get("area_ft2", 0) for t in grav_table), (grav_split.get("basis") or {}).get("Lr_psf", "20"),
-               grav_split["ratio"], 100 * grav_split["share_L0_lt_100"], "required" if req else "not required (exception)"))
+               _gravity_distribution(grav_split), grav_split["ratio"], 100 * grav_split["share_L0_lt_100"], "required" if req else "not required (exception)"))
+
+
+def _gravity_distribution(grav_split):
+    """Scope fix B3: how the 16.3.2 gravity was placed (results analysed before it: each bay at its column corners)."""
+    d = (grav_split.get("basis") or {}).get("distribution")
+    if not d or "nodal" in str(d):
+        return "each bay lumped to its column corners (girder gravity moments not modelled)"
+    return ("each bay's load on its edge beams as element loads (two-way 45-degree tributary; edges without a beam at their "
+            "corner nodes), so beam hinges carry their gravity moment")
 
 
 def _alg_damping_text(results, ch16):
@@ -266,7 +275,7 @@ def write(outdir, pkg, ch16, prm, gm, results, acc, grav_table, grav_split, moda
                           ("Numerical damping of the integrator", _alg_damping_text(results, ch16), "16.3.5 (disclosure)"),
                           ("Story drift", "absolute difference of the deflections of vertically aligned points at the top and bottom of each story (every plan point of the level above paired with the same point on the nearest level below; double-height spaces divided by their own height); maximum over the points"
                            + ("" if not any(r.get("drift_note") for r in results) else " — <b>these results predate it: drifts recomputed from the recorded master frames (rigid-body kinematics, frame sampling)</b>"), "16.4.1.2"),
-                          ("P-Δ", "column P-Δ transforms retained from the design model; gravity on all column nodes", "16.3.3"),
+                          ("P-Δ", "column P-Δ transforms retained from the design model; P-Δ load = the 16.3.2 gravity carried by the columns (%s)" % _gravity_distribution(grav_split), "16.3.3"),
                           ("Accidental torsion", "not applied (no Type 1 irregularity declared in the package)", "16.3.4")):
         H.append("<tr><td>%s</td><td>%s</td><td>%s</td></tr>" % (lab, val, src))
     H.append("</table>")
@@ -443,7 +452,7 @@ def write(outdir, pkg, ch16, prm, gm, results, acc, grav_table, grav_split, moda
     for it in ("Component backbones are unverified placeholders (steltic_pushover/hinge_params.json) — retrieve ASCE 41-23 / AISC 342-22 through Query file manager; confirm the cyclic-deterioration parameters (16.3.1).",
                ("Ground-motion selection uses spectral-shape fit to a code spectrum; 16.2.2 consistency with the site's controlling M, R and tectonic regime needs the project hazard (or a site-specific Method 2 spectrum)." if not gm.get("deagg")
                 else "Ground motions were ranked against the site disaggregation (16.2.2) and scaled to a site-specific target; the tectonic-regime match and any pulse-type share rest on the library's metadata — confirm them against the project hazard report."),
-               "Gravity follows the framed floor plate (bays rebuilt from the package geometry, each bay lumped to its column corners; girder gravity moments are not modelled); the no-live-load case (16.3.2) is %s here%s." % (
+               "Gravity follows the framed floor plate (bays rebuilt from the package geometry; " + _gravity_distribution(grav_split) + "); the no-live-load case (16.3.2) is %s here%s." % (
                    "required" if nlc.get("required", grav_split["no_live_case_needed"]) else "not required (exception: Σ0.5L ≤ 25% ΣD and L<sub>0</sub> &lt; 100 psf over ≥ 75% of the area)",
                    (" and " + ("was run" if nlc.get("run") else "was NOT run — the verdict cannot be ACCEPTABLE")) if nlc.get("required", grav_split["no_live_case_needed"]) else ""),
                "Accidental torsion is not applied (16.3.4 — only where a Type 1 irregularity exists); inherent eccentricity is whatever the diaphragm master/mass placement in the package gives.",

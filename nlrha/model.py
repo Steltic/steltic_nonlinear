@@ -17,7 +17,7 @@ G_IN = 386.4
 
 
 def ch16_gravity(pkg, ch16, live_psf=None, roof_live_psf=None, with_live=True):
-    """ASCE 7-22 16.3.2 expected gravity, applied as nodal loads on the nonlinear model.
+    """ASCE 7-22 16.3.2 expected gravity on the nonlinear model (beam element loads by default, B3).
 
     with_live=True : 1.0 D + 0.5 L, L = 80% of unreduced live loads > 100 psf, 40% of all other unreduced live.
     with_live=False: 1.0 D (the "without live load" case of 16.3.2).
@@ -30,9 +30,19 @@ def ch16_gravity(pkg, ch16, live_psf=None, roof_live_psf=None, with_live=True):
     intensity L0 is below 100 psf over at least 75% of the structure's area. Both conditions are evaluated from the
     per-bay loads and reported (`ratio`, `share_L0_lt_100`).
 
-    Returns (loads {node: Pz kip, -ve down}, table [per level], split dict)."""
+    B3 (scope fix 2026-12): the same per-bay loads are applied as BEAM element loads (two-way tributary to the bay-edge
+    beams, pushover.member_gravity) unless ch16 gravity.distribution / SNL_GRAVITY_DISTRIBUTION = "nodal" (the old
+    corner lumping); the level totals are unchanged. Diaphragm masters and Z-fixed (centre-of-mass) nodes never carry a
+    share (B4).
+
+    Returns (loads GravityLoads {node: Pz kip, -ve down} + .members, table [per level], split dict)."""
+    import os
     from . import gravity as GR
+    from pushover import member_gravity as MG
     g = ch16["gravity"]
+    mode = os.environ.get("SNL_GRAVITY_DISTRIBUTION") or g.get("distribution") or "members"
+    mode = "nodal" if str(mode).lower() == "nodal" else "members"
+    dist_levels = []
     trib, info = GR.tributary(pkg, live_psf=live_psf, roof_live_psf=roof_live_psf)
     loads, table, sumD, sumL = {}, [], 0.0, 0.0
     area_all = area_lt100 = 0.0
@@ -44,11 +54,20 @@ def ch16_gravity(pkg, ch16, live_psf=None, roof_live_psf=None, with_live=True):
         fR = f_gt if lv["Lr_psf"] > 100 else f_le
         Lexp_floor = c * fL * lv["L0_kip"]; Lexp_roof = c * fR * lv["Lr_kip"]
         Lexp = (Lexp_floor + Lexp_roof) if with_live else 0.0
-        for n, a in lv["node_area"].items():
-            pz = WD * a / A if A > 0 else 0.0
+        bays = []
+        for b in (lv.get("bay_list") or []):
+            W = WD * b["area_ft2"] / A if A > 0 else 0.0
             if with_live:
-                pz += c * fL * lv["node_L0"].get(n, 0.0) + c * fR * lv["node_Lr"].get(n, 0.0)
-            loads[n] = loads.get(n, 0.0) - pz
+                W += (c * fR * b["Lr_psf"] if b["roof"] else c * fL * b["L0_psf"]) * b["area_ft2"] / 1000.0
+            bays.append(dict(b, W_kip=W))
+        nodal = {}
+        if not bays:                                           # convex-hull fallback: column nodes, as before
+            for n, a in lv["node_area"].items():
+                pz = WD * a / A if A > 0 else 0.0
+                if with_live:
+                    pz += c * fL * lv["node_L0"].get(n, 0.0) + c * fR * lv["node_Lr"].get(n, 0.0)
+                nodal[n] = pz
+        dist_levels.append(dict(k=lv["k"], z=lv["z"], bays=bays, nodal=nodal))
         sumD += WD; sumL += Lexp_floor + Lexp_roof
         area_all += lv["area_ft2"]
         area_lt100 += (lv["floor_ft2"] if lv["L0_floor_psf"] < 100 else 0.0) + (lv["roof_ft2"] if lv["Lr_psf"] < 100 else 0.0)
@@ -56,6 +75,13 @@ def ch16_gravity(pkg, ch16, live_psf=None, roof_live_psf=None, with_live=True):
                           L0_psf=lv["L0_floor_psf"], Lr_psf=lv["Lr_psf"], D_kip=round(WD, 1),
                           Lexp_floor_kip=round(Lexp_floor, 1), Lexp_roof_kip=round(Lexp_roof, 1), Lexp_kip=round(Lexp, 1),
                           QG_kip=round(WD + Lexp, 1), nodes=len(lv["node_area"]), method=lv["method"]))
+    loads = MG.distribute(pkg, dist_levels, mode=mode)
+    for row, dl in zip(table, dist_levels):
+        row.update(members_kip=round(dl["members_kip"], 1), nodal_kip=round(dl["nodal_kip"], 1), edge_nodal_kip=round(dl["edge_nodal_kip"], 1))
+    tot = sum(r["QG_kip"] for r in table)
+    if abs(loads.total_kip() - tot) > 1e-3 * max(tot, 1.0) + 0.1 * len(table):
+        raise RuntimeError("16.3.2 gravity distribution lost load: %.1f kip distributed vs %.1f kip" % (loads.total_kip(), tot))
+    loads.meta.update(distribution=("beam element loads (two-way bay tributary, B3)" if mode == "members" else "nodal at the bay column corners"))
     ratio = sumL / sumD if sumD else float("inf")
     share = area_lt100 / area_all if area_all else 0.0
     exception = (ratio <= g["exception_live_over_dead"]) and (share >= 0.75)
@@ -63,7 +89,8 @@ def ch16_gravity(pkg, ch16, live_psf=None, roof_live_psf=None, with_live=True):
                  exception_applies=exception, no_live_case_needed=not exception, with_live=with_live,
                  basis=dict(L_floor_psf=info["L_floor_used"], L_floor_from=info["L_floor_basis"], Lr_psf=info["Lr_used"], Lr_from=info["Lr_basis"],
                             L_by_level=info["L_by_level"], area="framed bays from the package geometry (nlrha/gravity.py)",
-                            roof_live_in_L="roof live Lr included at the 40% factor (conservative; 16.3.2 names L only)"))
+                            roof_live_in_L="roof live Lr included at the 40% factor (conservative; 16.3.2 names L only)",
+                            distribution=loads.meta["distribution"]))
     return loads, table, split
 
 
