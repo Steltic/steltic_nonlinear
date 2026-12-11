@@ -7,13 +7,13 @@
 |---|------|------------------|
 | **1** | **NLRHA ladder:** ModIMK → PZ once → if Gate A &lt;10/11 → fibre + mesh 10%. If ModIMK hits Gate A, **stay ModIMK for Gate B FC** (no fibre switch). Early abort: once **2 records NC**, abandon rest of suite → next method/mesh. | `snl mesh-converge` / `mesh_convergence` NLRHA path; `nlrha run --plasticity imk` (default); `--early-abort-nc 2` |
 | **2** | **CFS DDM:** Tier 2 always (`analysis_fidelity=2`); hard-fail &lt;2 unless `--force`. No shell default. | `steltic_ddm.cfs_fidelity.cfs_ddm_fidelity_gate` on portal CFS DDM entry |
-| **3** | **HR DDM:** fibre + mesh 10% | `mesh-converge --analyses ddm`; fibre GMNIA + M0–M3 nsub ladder |
-| **4** | **NSP (HR):** fibre + mesh 10% | `pushover --plasticity fibre` (default); mesh-converge NSP |
+| **3** | **HR DDM:** fibre; the 10% mesh rule applies only under `snl mesh-converge`. `snl run` makes ONE DDM run at the CLI mesh (nsub 2/2/4, nip 5) — not mesh-converged; the record states which was run | `mesh-converge --analyses ddm`; fibre GMNIA + M0–M3 nsub ladder |
+| **4** | **NSP (HR):** fibre; the 10% mesh rule applies only under `snl mesh-converge`. `snl run` makes ONE NSP run at rung M1 (nseg 4, nip 5) — not mesh-converged | `pushover --plasticity fibre` (default); mesh-converge NSP |
 | **5** | **Dual-gate:** A∧B; after A no full 11-suite for FC; FC refine = **governing record(s) only**; null/empty FC never pass | `evaluate_nlrha_dual_gate` / `gate_b_fc` / `select_governing_fc_records`; FC refine `--n <suite> --only-records <i>`; see [FIBRE_MESH_CONVERGENCE.md](FIBRE_MESH_CONVERGENCE.md) |
-| **6** | Keep Newton cascade; **no** Broyden reorder | `nlrha/run.py` unchanged cascade |
-| **7** | PZ default **rigid**; scissors/PZ = the one optional try in (1); **drop** ConcentratedPlasticity auto-ladder from product default | `panel_zones.mode=rigid`; PZ×1 only in NLRHA ladder; no L1/L2/L3 CP climb |
-| **8** | Max ~**4** rungs; JSON scorecards (+ short md summary) | `--max-rungs 4`; `mesh_convergence_scorecard_*.{json,md}` |
-| **9** | **HR DDM GMNIA:** rigid end offsets / continuous FR beam–column continuity (Liu lesson) | `GMNIAModel(rigid_end_offset=0.05)` default for non-portal HR; `--no-rigid-end-offset` to disable |
+| **6** | NLRHA solver: **Newton only**, NormDispIncr 1e-5 / 30; dt halved down to dt/32; > 12 consecutive failures = non-convergence; the record re-run once at dt/2. `numerics.nlrha_fallback = legacy` restores the old algorithm cascade (deliberately removed: it committed out-of-equilibrium states and biased peaks low). No Broyden reorder | `nlrha/run.py` (NL-R2-21) |
+| **7** | PZ default **rigid** (NSP / NLRHA; the HR DDM defaults to scissors since 2026-12-11, see the user default decisions below); scissors/PZ = the one optional try in (1); **drop** ConcentratedPlasticity auto-ladder from product default | `panel_zones.mode=rigid`; PZ×1 only in NLRHA ladder; no L1/L2/L3 CP climb |
+| **8** | NSP and DDM: up to **4** rungs. NLRHA: 2 method stages (ModIMK, panel zones ×1) plus up to 4 fibre rungs, i.e. up to **6** suites (plus Gate B probes). JSON scorecards (+ short md summary); the locked NLRHA stage is written as `<job>/nlrha/analysis_of_record.json` | `--max-rungs 4`; `mesh_convergence_scorecard_*.{json,md}` |
+| **9** | **HR DDM GMNIA:** rigid end offsets / continuous FR beam–column continuity (Liu lesson) — stubs clamp(0.05 L, 3 in, 12 in) at both ends of EVERY non-secondary, non-link beam, pinned gravity beams included (the pin stays at the grid node outside the stub) | `GMNIAModel(rigid_end_offset=0.05)` default for non-portal HR; `--no-rigid-end-offset` to disable; the transfer gate checks the stubbed (analysed) model |
 
 ## CLI cheatsheet
 
@@ -29,6 +29,38 @@ python -m pushover run JOB          # fibre
 python -m nlrha run JOB             # ModIMK (imk); early abort OFF (full suite). --early-abort-nc N stops only once N records fail to converge AND that exceeds the 16.4.1.1 allowance; skipped records are listed in the report
 python -m steltic_ddm run JOB       # HR: rigid offsets on; CFS portal: Tier-2 gate
 ```
+
+## Grounding and acceptance defaults (scope fix 2026-12, area ground)
+
+| Setting | Default | Notes |
+|---|---|---|
+| `snl collect` | the hub's pre-run grounding step; covers `material`, `beam_flexure`, `column_flexure`, `brace_axial` only | Everything else is a template value or hard-coded; no run-time comparison with the standard. A passage is used only when its returned id equals the request. |
+| Collect without a model (MOCK) | warns; writes only `hinge_params_collected.partial.json`, `verified: false` | Never a verified file from the Ex22 example values. |
+| `retrieval_log.md` | Collect appends a dated section | Never overwritten. |
+| `snl run --no-collect` | off | Runs on the placeholders on purpose; the reports say so. |
+| `snl review --max-searches` | 0 = no cap | |
+| `--acceptance-decimals N` | **2** (user default decision 2026-12-11); `none` / `--acceptance-unrounded` = unrounded | Practice setting (half-up at N decimals) for the pushover level verdict (incl. the B7 column check), the NLRHA 16.4 suite checks (incl. B20) and the DDM φ<sub>s</sub>λ<sub>u</sub> check; disclosed in the reports. |
+
+```bash
+python -m snl run JOB --params JOB/hinge_params_collected.json [--acceptance-decimals none]
+```
+
+## User default decisions (2026-12-11)
+
+The user made these decisions through Admin. Each one is its own commit (CHANGES_NL_SCOPE_FIX_2026-12.md, "User
+default decisions 2026-12-11").
+
+| Item | User's choice | Default now | Off / alternative |
+|---|---|---|---|
+| B29 acceptance rounding | "Default 2 decimals (Recommended)" | judged at 2 dp, half-up (D/C < 1.005 passes) for the NSP, NLRHA and DDM checks | `--acceptance-decimals none` / `--acceptance-unrounded` |
+| B1 per-record force-controlled counting (NLRHA) | "ON, alongside mean check (Recommended)" | ON (16.4.1.1 item 3, a record exceeding φBR<sub>n</sub> is an unacceptable response); the 16.4.2.1 suite mean still governs element acceptance; both rows in the report | `force_controlled.per_record_unacceptable.apply = false` |
+| B14 DDM transfer gate, moment frames | "Stubs + scissors panel zones (Recommended)" | `steltic_ddm run`: 0.05 L rigid end stubs + scissors panel zones (`--panel-zones scissors`, elastic springs) at moment joints; gate tolerance 5 % | `--panel-zones rigid`, `--no-rigid-end-offset` |
+| B9 gusset out-of-plane springs (NLRHA physical-theory braces) | "Turn all on by default" | `brace_axial.physical_theory.gusset.mode = springs`: springs wherever gusset geometry / K is given; HR packages record none, so the ends stay pinned and the model warnings say so | `mode = off` |
+| B9 round HSS / W physical-theory braces | "Keep them off" (2026-12-11; replaces "Turn all on" for this item) | **not changed: no defensible default** -- the cited literature (Hsiao et al. 2012) gives eps0 for rectangular HSS only; with `round_hss` / `w_shape` eps0, m and a source supplied they are on; otherwise Hysteretic truss, disclosed | supply the fatigue parameters |
+| B19 max records per event (NLRHA selection) | "Turn all on by default" | **4** pairs per earthquake (name + year); basis: ASCE 7-22 Commentary C16.2.2 (non-mandatory; the standard sets no limit); the shipped P-695 far-field set has at most 2 per event, so it is unaffected | `--max-records-per-event 0` or `selection.max_records_per_event = null` |
+| B17 collapse-drift stop (NLRHA) | "Keep them off" (2026-12-11; replaces "Turn all on" for this item) | **not changed: no defensible default** -- no fixed collapse drift ratio in ASCE 7-22 16.4.1.1 or its commentary (plan nlfix-defaults-001 q3/q4); a run still counts > 150 % of the mean limit as unacceptable (item 5) | `collapse_drift_stop.apply = true` + `drift` (engineer's value) |
+| B22 DDM λ<sub>u</sub> deformation cap | "Keep them off" (2026-12-11; replaces "Turn all on" for this item) | **not changed: no defensible default** -- AISC 360-22 App. 1 1.3.2 / 1.3.3 give no numeric strain or drift cap (plan nlfix-defaults-001 q5/q6); λ<sub>u</sub> stays the peak | `--lambda-cap-drift` / `--lambda-cap-strain` (engineer's value) |
+| B21 DDM panel zones | "Turn all on by default" | on, see B14 above | `--panel-zones rigid` |
 
 ## Explicitly not product defaults
 

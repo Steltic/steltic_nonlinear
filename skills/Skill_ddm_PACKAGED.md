@@ -29,20 +29,25 @@ Missing `model_opensees.py` → the HR bot must re-run `pipeline.design_and_repo
 `cfg` passed. Unfilled capacities → the design is not finished; hand it back. You never resize.
 
 CFS packages (`calc_package_cfs.json`, wall-path buildings) are **Phase 2** — portal frames first.
-Until the CFS path ships, say so and stop; do not improvise a wall model.
+The tool refuses a CFS package that is not a portal frame (`DDM NOT EVALUATED -- ... stud-wall / wall-path ...`):
+report that and stop; do not improvise a wall model.
 
 ## The run
 
 ```
 python -m steltic_ddm run <job> --workers N --sensitivity          # default combination set
-python -m steltic_ddm run <job> --om0 ...                           # add Omega0 [col] cases (R > 3)
+python -m steltic_ddm run <job> --om0 ...                           # add Omega0 [col] cases (R > 3); Ecl / OCBF V-beam cases are never swept
 python -m steltic_ddm run <job> --only "1.2D+1.0WY" --nsub 4 4 6    # refine the governing case
 python -m steltic_ddm report <job> [--risk-category IV]            # re-apply the current phi_s policy to ddm_results.json; rebuild report, block, viewer (no re-analysis)
 ```
 
 Gates, in order — do not skip, do not `--force` in a deliverable:
 1. ingest summary matches the brief (storeys, bays, system, bases, joints);
-2. **transfer gate PASS** (periods, ELF drifts within 5 %);
+2. **transfer gate PASS** on the analysed model (periods and the roof drifts under the lateral loads of the first
+   ρEX t+ / ρEY t+ combinations — accidental torsion and the 30 % companion included — within 5 %; support
+   reactions = applied load within 0.5 %). The moment-frame default is the 0.05 L rigid end stubs plus scissors panel
+   zones (user default decision 2026-12-11); if the gate still fails, report it; the remedy (`--panel-zones rigid` /
+   `--no-rigid-end-offset`, or `--force` with disclosure) is the engineer's decision, routed to the user;
 3. nominal model stated (elements, fibres, F_y, residual stresses, H/500, L/1000, joints, diaphragm);
 4. sweeps complete with a clean or explained solver log;
 5. φ_s class + citation + PROVISIONAL flag on every strength combination; no pass/fail on

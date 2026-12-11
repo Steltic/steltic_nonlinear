@@ -13,7 +13,7 @@ and the 16.4 global / element acceptance. Writes `nlrha_report.html` + `nlrha_pa
 ```
 Steltic package + pushover/  ─►  nlrha/ground_motions  library, RotD100, target, period range, select + scale
                                  nlrha/model           steltic_pushover hinge model + Ch.16 gravity + damping + modal
-                                 nlrha/run             per-record Newmark run, peaks (drift at edges, hinge/brace def, column P)
+                                 nlrha/run             per-record HHT run (alpha 0.9; --integrator newmark: gamma 0.5, beta 0.25), peaks (drift at aligned points, hinge/brace def, column P)
                                  nlrha/acceptance      16.4.1.1 unacceptable, 16.4.1.2 drift, 16.4.2.1 force-, 16.4.2.2 deformation-controlled
                                  nlrha/report          nlrha_report.html + nlrha_package.json
                                  nlrha/viewer3d        nlrha_viewer_3d.html (Steltic viewer bundle)
@@ -28,7 +28,7 @@ python -m nlrha scale examples/Ex18_R3            # selection + scaling only (~1
 python -m nlrha run   examples/Ex18_R3 --parallel 2   # full suite (20-40 min)
 python -m nlrha run <pkg> [--n 11] [--dt 0.02] [--xi 0.025] [--records 1-3] [--records-set DIR] [--out DIR] [--pushover-dir DIR]
                           [--risk-category IV]   # default: read from cfg.py ('Risk Category IV'), else from Ie (1.25 -> III, 1.5 -> IV)
-                          [--integrator hht|newmark]   # HHT alpha = 0.9 (default) damps the spurious high modes of the stiff hinge springs; the time step is adaptive (halved on failure down to dt/64, regrown after 8 clean steps)
+                          [--integrator hht|newmark]   # HHT alpha = 0.9 (default) damps the spurious high modes of the stiff hinge springs. Solver: Newton only, NormDispIncr 1e-5 / 30; a failed step is retried at a halved step down to dt/32 (regrown after clean steps); > 12 consecutive failures = non-convergence; a failed record is re-run once at dt/2; numerics.nlrha_fallback = legacy restores the old algorithm cascade
 ```
 
 ## 3-D viewer (nlrha_viewer_3d.html)
@@ -91,11 +91,76 @@ V<sub>s30</sub>, mechanism, pulse flag) when it sits in the folder.
 - Near-fault screen (11.4.1 distances, sources with ≥ 5 % contribution) → the pulse-type share of the suite (16.2.2).
 - Offline: `--offline --design-json <saved fetch_design> --deagg-json <saved {T*: fetch_disagg}>`.
 
-Then `nlrha run --target mcer` (site-specific Method 1) or `--target cs [--cs-period T*]` (Method 2): selection ranks
+Then `nlrha run` (the multi-period Method 1 target is the default once the site hazard exists; `--target mcer` requires it) or `--target cs [--cs-period T*]` (Method 2): selection ranks
 by spectral-shape misfit plus a soft M / R consistency penalty against the disaggregation mean, reserves
 `--pulse-fraction` of the suite for `pulse` records, keeps only records inside `--sf-bounds lo-hi` if given, and applies
 the 16.2.3.2 / 16.2.4 rules unchanged against the chosen target. The report names the target, the sets and the
 disaggregation it was ranked against.
+
+## Spectrum routes (C1-10)
+
+The scaling target follows one of two routes, recorded in `gm_scaling.json` / `nlrha_package.json`
+(`ground_motions.spectrum_route`: route, source, reason, ordinates) and printed in the report and the 16.1.4 document:
+
+- **Multi-period (default whenever multi-period values are available)** -- ASCE 7-22 11.4.5.1 / 11.4.6 / 16.2.1.1: the
+  USGS multi-period MCE<sub>R</sub> ordinates at the 22 fixed periods (1.5 × the 2/3 design values = the MCE<sub>R</sub>
+  ordinates), interpolated **linearly** in T and S<sub>a</sub>; above 10 s S<sub>a</sub>(10)·10/T up to T<sub>L</sub> and
+  S<sub>a</sub>(10)·10·T<sub>L</sub>/T² beyond (as printed: with T<sub>L</sub> ≤ 10 s the second form applies at once, a
+  step down just past 10 s, flagged). Sources: `--spectrum-file <job file>` ({periods, sa_mcer, TL_s, site_class,
+  vs30_m_s, source}), `--lat/--lon` with `--site-class` (the existing USGS design-maps call, made now), or the
+  package's `nlrha/site_hazard.json` from `nlrha hazard`.
+- **Two-period (fallback)** -- 1.5 × the 11.4.5.2 spectrum from S<sub>DS</sub>, S<sub>D1</sub>, T<sub>L</sub>, only where no
+  multi-period values are available (11.4.5 Exception 2), e.g. an unlocated example building; the report states it.
+
+`--target auto` (default) picks the route; `--target code` forces two-period (disclosed as an explicit choice);
+`--target mcer` requires the multi-period route; `--target cs` is the conditional spectrum (Method 2, unchanged). A
+site that is given but cannot be fetched **stops** the run; `--allow-two-period-fallback` proceeds on two-period and
+the report says why. **Default change:** a located job that has `nlrha/site_hazard.json` now scales to the
+multi-period target without `--target mcer`; and `--target mcer` now interpolates linearly with the 11.4.5.1
+long-period rule (earlier builds: log-log, flat beyond 10 s). `snl run --lat/--lon` fetches once and gives the same
+ordinates to the NSP and the NLRHA.
+
+## Scope fixes C1 (2026-12)
+
+- **Records per event (B19; user default decision 2026-12-11).** The ranked selection keeps at most 4 pairs from one
+  earthquake (name + year) by default (`selection.max_records_per_event = 4`). ASCE 7-22 Commentary C16.2.2
+  (non-mandatory) considers a limit of three or four reasonable; the standard's 16.2.2 sets none.
+  `--max-records-per-event 0` removes the limit. The shipped FEMA P-695 far-field set has at most 2 pairs per event.
+- **Collapse-drift stop (B17) stays OFF.** There is no defensible default drift: neither the standard nor the
+  commentary gives a fixed collapse drift ratio (plan nlfix-defaults-001). Peak drift above 150 % of the mean limit
+  already counts as an unacceptable response (16.4.1.1 item 5).
+
+- **Gusset springs on by default (B9; user default decision 2026-12-11).** `brace_axial.physical_theory.gusset.mode =
+  springs`: physical-theory braces get the gusset out-of-plane rotational spring wherever the parameter file gives the
+  geometry (K_rot, or t, Whitmore width and L_ave; Hsiao et al. 2012 form, literature). HR packages record no gusset
+  geometry, so by default the ends stay pinned and the model warnings say so. Round HSS / W physical-theory braces need
+  eps0 and m with a source (no template value exists).
+
+- **Force-controlled actions, two checks (B1; user default decision 2026-12-11, "ON, alongside mean check").** Per
+  record (16.4.1.1 item 3): a record whose own peak demand on a Critical / Ordinary force-controlled action exceeds
+  φBR<sub>n</sub> is an unacceptable response and counts against the allowance (RC I/II: 1 of 11). Suite mean
+  (16.4.2.1): Eqs. 16.4-1 / 16.4-2 with the mean demand govern element acceptance. The verdict table has one row for
+  each, labelled "per record" and "suite mean". `per_record_unacceptable.apply = false` reports the per-record
+  exceedances without counting them.
+
+- **16.4.1.1 items 4 and 6 per record (C1-11, C1-12).** A record whose gravity-beam shear-connection rotation (its
+  peak storey drift below the beam level) exceeds `gravity_system.connection_rotation_capacity_rad` is an unacceptable
+  response; with no capacity supplied item 4 is reported NOT EVALUATED. For h<sub>n</sub> > 240 ft a record whose
+  residual storey drift exceeds 0.015 h<sub>sx</sub> is an unacceptable response (`unacceptable_response.residual_drift_item6`).
+- **Drift limit row and floor (C1-16, C1-17).** 16.4.1.2 uses the Table 12.12-1 'all other structures' row; the
+  four-storey row (partitions designed for the drifts) is an opt-in USER DECISION (`transient_drift.table_12_12_1_row
+  = four_story_partitions`, <= 4 stories only). No 12.12.1.1 ρ division. The tall-building floor is read as
+  0.03 h<sub>sx</sub> (printed 0.03 h<sub>n</sub>; commentary 0.03 h<sub>sx</sub>; check the online errata).
+- **Column action classes (C1-23).** Columns default to Critical (AISC 341-22 Tables A-1.7.1 / A-1.7.2); OCBF, OMF
+  and IMF take the SCBF rows by analogy, labelled so. φ is 0.90 either way.
+- **Near-fault sites (C1-13).** The tool does not rotate pairs to fault-normal / fault-parallel (16.2.4). Where the
+  site hazard's near-fault screen says yes, the verdict is INCOMPLETE (`orientation.near_fault_rotation`).
+- **16.3.2 gravity (C1-14, C1-15).** L is the floor live load; the roof live load L<sub>r</sub> is no longer included
+  (`gravity.include_roof_live = true` restores it, disclosed); occupiable roofs (cfg `occupied_roof_levels`) are L.
+  D is the dead load: the recorded seismic weight less the HR seismic-weight-only partition allowance (cfg
+  `seismic_mass_only`); `gravity.dead_load_basis = seismic_weight` restores the earlier D. Storage-live and heavy-snow
+  shares of the seismic weight are listed as open items. A job copy of `ch16_params.json` (`--ch16`) must carry the
+  new keys (the loader refuses an incomplete copy).
 
 ## Design criteria document (16.1.4)
 
@@ -104,7 +169,7 @@ disaggregation it was ranked against.
 
 ## Limitations (roadmap)
 
-- Cyclic deterioration off (Λ = 0); braces are phenomenological trusses (no fracture); panel zones default rigid (opt-in `panel_zones.mode=scissors` in the shared hinge_params — same builder as pushover); bare frame.
+- Cyclic deterioration from the Lignos regressions by default (`cyclic_deterioration.mode = expressions`, Λ cap 3.0; `mode none` gives Λ = 0) — confirm the expressions against the sources; braces: with `brace_axial.nlrha_element = physical_theory`, rectangular HSS braces are cambered fibre braces with Steel02 + Fatigue (buckling, cyclic degradation, fracture; Hsiao et al. 2012 ε<sub>0</sub>); round HSS / pipe and W braces get the same element only when the parameter file supplies their Fatigue ε<sub>0</sub> and m (`physical_theory.round_hss` / `.w_shape`, no literature default) and otherwise stay phenomenological trusses (no cyclic degradation, no fracture; named in the model warnings); gusset out-of-plane rotational springs are an option (`physical_theory.gusset.mode = springs`, default off: ends pinned); panel zones default rigid (opt-in `panel_zones.mode=scissors` in the shared hinge_params — same builder as pushover); bare frame.
 - Without `nlrha hazard`, selection is by spectral shape against the code spectrum; with it, M / R consistency is a
   soft ranking against the disaggregation mean and the pulse share rests on the library's metadata — the tectonic
   regime and pulse classification of user records are not verified by the tool.

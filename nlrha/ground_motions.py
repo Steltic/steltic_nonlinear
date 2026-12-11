@@ -112,20 +112,40 @@ def period_range(T1x, T1y, T90, factor_upper=2.0):
 SF_BOUNDS_DEFAULT = (0.25, 4.0)      # common practice bound on amplitude scale factors (ASCE 7-22 C16.2.3 discusses limiting them)
 
 
+def event_key(r):
+    """B19: the earthquake event of a record (name + year; the record id when the index has neither)."""
+    eq = (r.get("earthquake") or "").strip()
+    return ("%s %s" % (eq, r.get("year") or "")).strip() if eq else str(r.get("id"))
+
+
+def _event_counts(chosen):
+    out = {}
+    for r in chosen:
+        out[event_key(r)] = out.get(event_key(r), 0) + 1
+    return out
+
+
 def select_and_scale(recs, SDS, SD1, TL, T_lower, T_upper, n_select=11, periods=None, verbose=True,
-                     target=None, deagg=None, pulse_fraction=0.0, sf_bounds="default", sets=None):
+                     target=None, deagg=None, pulse_fraction=0.0, sf_bounds="default", sets=None, max_per_event=None):
     """Amplitude scaling per 16.2.3.2: one factor per pair (both components), such that the suite mean of the
     maximum-direction spectra generally matches or exceeds the target and is >= 90% of it at every period in
     [T_lower, T_upper]. Selection: the n pairs whose RotD100 shape best fits the target (smallest log-ratio
     dispersion over the range) -- a spectral-shape criterion consistent with 16.2.2's 'spectral shape similar'.
 
-    Site-specific extras (nlrha/site_hazard.py): `target` = (periods, sa, label) replaces the code spectrum
+    Site-specific extras (nlrha/site_hazard.py): `target` = (periods, sa, label[, fn]) replaces the code spectrum
+    (C1-10: fn(T) evaluates the target -- the multi-period route's linear interpolation, nlrha/spectrum_route.py;
+    without fn the ordinates are interpolated log-log, the conditional-spectrum path)
     (multi-period MCE_R or a conditional spectrum); `deagg` adds a soft M / R consistency penalty to the ranking
     (16.2.2); `pulse_fraction` reserves that share of the suite for records flagged pulse=True in their index;
     `sf_bounds` = (lo, hi) drops records whose shape-fit factor falls outside it before the suite is formed; default
     (0.25, 4.0) (NL-25: earlier builds were unbounded and produced factors up to 5.7); None / False = unbounded. If
     fewer than n records lie inside, the nearest ones outside are taken and the suite says so (`sf_note`); final
-    factors outside the bounds after the common multiplier are flagged too."""
+    factors outside the bounds after the common multiplier are flagged too.
+
+    B19: `max_per_event` (option, default None = no limit; 16.2.2 sets none -- grounded: plan nlfix-nlrha-001 q12) caps the
+    number of selected pairs from one earthquake (event = earthquake name + year). The ranking honours it: a record over
+    the cap is skipped and the next-ranked record taken; if the library cannot fill the suite within the cap, the suite
+    is filled with the best skipped records and `event_note` says so."""
     if isinstance(sf_bounds, str) and sf_bounds == "default":
         sf_bounds = SF_BOUNDS_DEFAULT
     if not sf_bounds:
@@ -136,8 +156,9 @@ def select_and_scale(recs, SDS, SD1, TL, T_lower, T_upper, n_select=11, periods=
         tgt = target_mcer(periods, SDS, SD1, TL); target_label = "MCE_R = 1.5 x design spectrum (16.2.1.1 / 11.4.6)"
     else:
         from . import site_hazard as SH
-        tp, ts, target_label = target
-        tgt = SH.interp_spectrum(tp, ts, periods)
+        tp, ts, target_label = target[:3]
+        fn = target[3] if len(target) > 3 else None                # C1-10: the route's own interpolation (11.4.5.1)
+        tgt = np.asarray(fn(periods), float) if fn is not None else SH.interp_spectrum(tp, ts, periods)
     for r in recs:
         r["rotd100"] = rotd100(r["a1"], r["a2"], r["dt"], periods)
         r["sa1"] = sdof_peak(r["a1"], r["dt"], periods); r["sa2"] = sdof_peak(r["a2"], r["dt"], periods)
@@ -163,7 +184,27 @@ def select_and_scale(recs, SDS, SD1, TL, T_lower, T_upper, n_select=11, periods=
     ranked = sorted(pool, key=lambda r: r["rank_score"])
     n_pulse = int(round(pulse_fraction * n_select)) if pulse_fraction else 0
     pulses = [r for r in ranked if r.get("pulse")][:n_pulse]
-    chosen = pulses + [r for r in ranked if r not in pulses][:n_select - len(pulses)]
+    event_note = None
+    if max_per_event:
+        cap = int(max_per_event); cnt = {}; chosen = []; skipped = []
+        for r in pulses + [r for r in ranked if r not in pulses]:
+            if len(chosen) >= n_select:
+                break
+            ev = event_key(r)
+            if r in pulses and len([c for c in chosen if c.get("pulse")]) >= n_pulse:
+                continue
+            if cnt.get(ev, 0) >= cap:
+                skipped.append(r); continue
+            cnt[ev] = cnt.get(ev, 0) + 1; chosen.append(r)
+        if len(chosen) < n_select:
+            add = skipped[:n_select - len(chosen)]
+            event_note = ("records-per-event limit %d cannot be met by the library: %d record(s) over the limit taken (%s)"
+                          % (cap, len(add), ", ".join(r["id"] for r in add)))
+            chosen += add
+        elif skipped:
+            event_note = "records-per-event limit %d: %d better-ranked record(s) skipped (%s)" % (cap, len(skipped), ", ".join(r["id"] for r in skipped))
+    else:
+        chosen = pulses + [r for r in ranked if r not in pulses][:n_select - len(pulses)]
     pulse_note = None
     if n_pulse and len(pulses) < n_pulse:
         pulse_note = "16.2.2: %d pulse-type records wanted for the near-fault share, only %d flagged pulse=True in the library" % (n_pulse, len(pulses))
@@ -214,6 +255,8 @@ def select_and_scale(recs, SDS, SD1, TL, T_lower, T_upper, n_select=11, periods=
                orientation_ok=(max(devx, devy) <= 0.10), common_multiplier=k,
                sets=sets or [dict(set="FEMA P-695 far-field set (22 pairs)", n=len(recs))], n_library=len(recs), n_pool=len(pool),
                deagg=({"M": (deagg.get("mean") or {}).get("M"), "R_km": (deagg.get("mean") or {}).get("R_km"), "eps": (deagg.get("mean") or {}).get("eps")} if deagg else None),
+               max_per_event=(int(max_per_event) if max_per_event else None), event_note=event_note,
+               events={k: v for k, v in _event_counts(chosen).items()},
                pulse_fraction=pulse_fraction, n_pulse=len(pulses), pulse_note=pulse_note, sf_bounds=list(sf_bounds) if sf_bounds else None, sf_note="; ".join(sf_notes) or None,
                selected=[dict(id=r["id"], earthquake=r.get("earthquake"), station=r.get("station"), M=r.get("M"), r_rup_km=r.get("r_rup_km"),
                               site_class=r.get("site_class"), dt=r["dt"], duration_s=r["duration_s"], sf=r["sf"], shape_misfit=r["shape_misfit"],

@@ -23,6 +23,7 @@ from . import rbs_remesh as RBS
 SEC_BASE = 90_000_000       # SEC_BASE + ele*10 + (1=I,2=J,3=E)
 ITAG_BASE = 91_000_000      # ITAG_BASE + ele
 HKEY_BASE = 92_000_000      # synthetic hinge registry keys (no ZL)
+MINOR_PIN_BASE = 98_000_000  # F8: minor-axis end-release pins -- node and zeroLength tags MINOR_PIN_BASE + ele*10 + end
 SOFT_MAT = 93_000_000       # near-zero Uniaxial for released ends (shared)
 STUB_ELE_BASE = 80_000_000  # reuse RBS seg tag space for elastic stubs
 RBS_NODE_BASE = 70_000_000  # reuse RBS intermediate node space
@@ -73,6 +74,44 @@ def _k0(e: dict, slot: str, L: float, prm: dict | None = None) -> float:
     return n * 6.0 * e["E"] * e[slot] / max(L, 1e-9)
 
 
+def _minor_release_pins(pkg, e, slot, ele, attach_i, attach_j, stats):
+    """F8 (integration 2026-12): honour the package's MINOR-axis end releases on the L2 path. The member is rebuilt as a
+    forceBeamColumn without the elasticBeamColumn -release flags, so a released end gets a zeroLength pin on the
+    member's local axes (stiff on every DOF but the minor-axis rotation; materials 1 = RIGID_T, 2 = RIGID_R of the
+    IMK model) between the joint node and a duplicate node, and the member starts at the duplicate -- as B10 does on
+    the fibre path and the native release does on the IMK path. Returns the (start_i, start_j) nodes."""
+    rel = e.get("release") or []
+    mslot = "Iz" if slot == "Iy" else "Iy"
+    mflag = "-releasey" if mslot == "Iy" else "-releasez"
+    try:
+        code = int(rel[rel.index(mflag) + 1]) if mflag in rel else 0
+    except (ValueError, IndexError):
+        code = 0
+    if code not in (1, 2, 3):
+        return attach_i, attach_j
+    m = pkg.model
+    p1, p2 = m.nodes[e["n1"]], m.nodes[e["n2"]]
+    L = math.dist(p1, p2) or 1.0
+    x = [(p2[k] - p1[k]) / L for k in range(3)]
+    v = m.transfs[e["transf"]][1:4]
+    y = [v[1] * x[2] - v[2] * x[1], v[2] * x[0] - v[0] * x[2], v[0] * x[1] - v[1] * x[0]]     # vecxz x local x
+    ny = math.sqrt(sum(c * c for c in y)) or 1.0
+    y = [c / ny for c in y]
+    rdof = 5 if mslot == "Iy" else 6
+    dirs = [d for d in range(1, 7) if d != rdof]
+    mats = [1 if d <= 3 else 2 for d in dirs]
+    out = [attach_i, attach_j]
+    for end, k in ((1, 0), (2, 1)):
+        if not (code == 3 or code == end):
+            continue
+        dup = MINOR_PIN_BASE + ele * 10 + end
+        ops.node(dup, *ops.nodeCoord(out[k]))
+        ops.element("zeroLength", dup, out[k], dup, "-mat", *mats, "-dir", *dirs, "-orient", *x, *y)
+        out[k] = dup
+        stats["fbc_minor_released_ends"] = stats.get("fbc_minor_released_ends", 0) + 1
+    return out[0], out[1]
+
+
 def build_fbc_member(
     pkg,
     e,
@@ -109,6 +148,7 @@ def build_fbc_member(
 
     attach_i = beam_side[e["n1"]] if (kind == "beam" and e["n1"] in beam_side) else e["n1"]
     attach_j = beam_side[e["n2"]] if (kind == "beam" and e["n2"] in beam_side) else e["n2"]
+    attach_i, attach_j = _minor_release_pins(pkg, e, slot, ele, attach_i, attach_j, stats)     # F8
 
     geo = None
     bp = prm.get("beam_flexure") or {}

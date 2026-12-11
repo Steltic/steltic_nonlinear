@@ -19,7 +19,12 @@ def _load(args):
     from pushover import user_designed as _UD
     _UD.print_warning(_UD.info(getattr(pkg, "root", None)), "the NLRHA (ASCE 7-22 Chapter 16)")
     prm = HM.load_params(args.params)
-    ch16 = json.load(open(os.path.join(os.path.dirname(__file__), "ch16_params.json")))
+    from . import ch16 as C16                                     # B36: job copy of the Chapter 16 rules (--ch16)
+    try:
+        ch16 = C16.load(getattr(args, "ch16", None))
+    except ValueError as ex:
+        sys.exit(str(ex))
+    print("[16] Chapter 16 rules:", C16.source_text(ch16))
     b = pkg.basis
     if b.SDS is None or b.SD1 is None:
         sys.exit("design basis incomplete (SDS/SD1) -- add cfg.py to the package")
@@ -56,26 +61,98 @@ def _library(args):
     return SH.library_from([os.path.abspath(d) for d in dirs])
 
 
-def _target(args, pkg):
-    """(target tuple or None, deagg or None, pulse_fraction, hazard dict or None) from --target / --site-hazard."""
-    kind = getattr(args, "target", None) or "code"
-    if kind == "code":
-        return None, None, float(getattr(args, "pulse_fraction", 0) or 0), None
-    from . import site_hazard as SH
+def _target(args, pkg, TL=None):
+    """C1-10: (target tuple or None, deagg or None, pulse_fraction, hazard dict or None, spectrum route) from --target /
+    --spectrum-file / --lat --lon / --site-hazard.
+
+    --target auto (default): the multi-period MCE_R route whenever multi-period values are available (a job spectrum
+    file, a site latitude / longitude fetched now from the USGS service, or the package's site_hazard.json), else the
+    two-period spectrum under ASCE 7-22 11.4.5 Exception 2 (the report states the route and the reason).
+    code: the two-period spectrum (an explicit choice where multi-period values exist: disclosed as such).
+    mcer: the multi-period route, required. cs: the conditional spectrum of the site hazard (Method 2, 16.2.1.2).
+    A site that is given but cannot be fetched stops the run unless --allow-two-period-fallback (disclosed)."""
+    from . import spectrum_route as SR, acceptance as AC
+    kind = getattr(args, "target", None) or "auto"
+    path = getattr(args, "site_hazard", None) or os.path.join(str(pkg.root), "nlrha", "site_hazard.json")
+    hz = json.load(open(path, encoding="utf-8")) if os.path.exists(path) else None
+    if getattr(args, "site_hazard", None) and hz is None:
+        sys.exit("--site-hazard %s: file not found" % path)
+    TL = TL if TL is not None else cfg_TL(pkg)
+    try:
+        rc = AC.risk_category(pkg, getattr(args, "risk_category", None))
+    except Exception:                                               # noqa: BLE001
+        rc = "II"
+    try:
+        route = SR.resolve(pkg.basis.SDS, pkg.basis.SD1, TL, spectrum_file=getattr(args, "spectrum_file", None),
+                           site_hazard=(path if hz is not None else None), lat=getattr(args, "lat", None), lon=getattr(args, "lon", None),
+                           site_class=str(getattr(args, "site_class", "D") or "D").upper(), risk_category={"I_II": "II"}.get(rc, rc),
+                           allow_two_period_fallback=bool(getattr(args, "allow_two_period_fallback", False)), TL_pkg_source="cfg.py seis TL")
+    except SR.SpectrumRouteError as ex:
+        sys.exit("NLRHA NOT RUN -- spectrum route: %s" % ex)
+    if kind == "code" and route["route"] == "multi_period":
+        route = SR.two_period_route(pkg.basis.SDS, pkg.basis.SD1, TL, forced=True,
+                                    reason="--target code chosen although multi-period values are available (%s): explicit user choice, "
+                                           "not ASCE 7-22 11.4.5 Exception 2" % route["source"])
+    if kind == "mcer" and route["route"] != "multi_period":
+        sys.exit("--target mcer needs multi-period values: supply --spectrum-file, --lat/--lon or run `python -m nlrha hazard <package> --lat .. --lon ..` first")
+    print("[target] " + SR.summary(route, short=True))
+    tgt, deagg, pf = None, None, float(getattr(args, "pulse_fraction", 0) or 0)
+    if kind in ("auto", "mcer") and route["route"] == "multi_period":
+        tgt = SR.target_tuple(route)
+    if kind == "cs":
+        from . import site_hazard as SH
+        if hz is None:
+            sys.exit("--target cs needs a site hazard file: run `python -m nlrha hazard <package> --lat .. --lon ..` first (looked for %s)" % path)
+        cs_i = 0
+        if getattr(args, "cs_period", None):
+            cs_i = min(range(len(hz["targets"]["cs"])), key=lambda i: abs(hz["targets"]["cs"][i]["T_star"] - float(args.cs_period)))
+        tgt = SH.target_from_hazard(hz, "cs", cs_i)
+    if hz is not None and kind != "code":
+        cs = hz["targets"].get("cs") or []
+        key = "%.3f" % cs[0 if kind != "cs" else cs_i]["T_star"] if cs else None
+        deagg = (hz.get("deagg") or {}).get(key) if key else None
+        pf = getattr(args, "pulse_fraction", None)
+        pf = float(pf) if pf is not None else float((hz.get("near_fault") or {}).get("pulse_fraction") or 0.0)
+    if tgt is not None or deagg is not None:
+        print("[target] %s; disaggregation %s; pulse share %.0f%%" % (tgt[2] if tgt else "two-period code spectrum",
+              ("M %.2f R %.0f km eps %.2f" % (deagg["mean"]["M"], deagg["mean"]["R_km"], deagg["mean"]["eps"])) if deagg else "none", 100 * pf))
+    route["target_kind"] = kind if kind != "auto" else ("mcer" if route["route"] == "multi_period" else "code")
+    return tgt, deagg, pf, hz, route
+
+
+def _route_record(route):
+    from . import spectrum_route as SR
+    return SR.record(route)
+
+
+def _hazard_file(args, pkg):
+    """The site hazard written by `nlrha hazard` (--site-hazard, else <package>/nlrha/site_hazard.json), or None."""
     path = getattr(args, "site_hazard", None) or os.path.join(str(pkg.root), "nlrha", "site_hazard.json")
     if not os.path.exists(path):
-        sys.exit("--target %s needs a site hazard file: run `python -m nlrha hazard <package> --lat .. --lon ..` first (looked for %s)" % (kind, path))
-    hz = json.load(open(path, encoding="utf-8"))
-    cs_i = 0
-    if kind == "cs" and getattr(args, "cs_period", None):
-        cs_i = min(range(len(hz["targets"]["cs"])), key=lambda i: abs(hz["targets"]["cs"][i]["T_star"] - float(args.cs_period)))
-    tgt = SH.target_from_hazard(hz, kind, cs_i)
-    key = "%.3f" % hz["targets"]["cs"][cs_i]["T_star"] if hz["targets"].get("cs") else None
-    deagg = (hz.get("deagg") or {}).get(key) if key else None
-    pf = getattr(args, "pulse_fraction", None)
-    pf = float(pf) if pf is not None else float((hz.get("near_fault") or {}).get("pulse_fraction") or 0.0)
-    print("[target] %s; disaggregation %s; pulse share %.0f%%" % (tgt[2], ("M %.2f R %.0f km eps %.2f" % (deagg["mean"]["M"], deagg["mean"]["R_km"], deagg["mean"]["eps"])) if deagg else "none", 100 * pf))
-    return tgt, deagg, pf, hz
+        return None
+    try:
+        return json.load(open(path, encoding="utf-8"))
+    except Exception as ex:                                         # noqa: BLE001 -- a broken file must not pass silently
+        sys.exit("site hazard file %s cannot be read: %s" % (path, ex))
+
+
+def near_fault_record(hz, ch16):
+    """C1-13 -- ASCE 7-22 16.2.4 (grounded: plan nlfix-nlrha-001 q11; c1-SNL-001a q08): at a near-fault site the pairs from
+    a nearby source are to be rotated to the fault-normal / fault-parallel directions. The tool does not apply that
+    rotation. When the site hazard's near-fault screen says YES the suite is recorded as near-fault with the rotation NOT
+    applied: ch16 orientation.near_fault_rotation.on_near_fault = "incomplete" (default) -> the verdict is INCOMPLETE
+    (suite check, acceptance.suite_checks); "stop" -> the run stops before analysis. None where there is no hazard file
+    or the screen says no."""
+    nf = (hz or {}).get("near_fault") or {}
+    if not nf.get("near_fault"):
+        return None
+    pol = str((((ch16 or {}).get("orientation") or {}).get("near_fault_rotation") or {}).get("on_near_fault", "incomplete")).lower()
+    src = ", ".join("%s (M %.1f, %.0f km)" % (x.get("name"), x.get("M") or 0, x.get("R_km") or 0) for x in (nf.get("sources") or [])[:4])
+    text = ("16.2.4: near-fault site (site hazard screen: %s) -- fault-normal / fault-parallel rotation of the pairs NOT applied by this tool"
+            % (src or "near-fault sources found"))
+    if pol == "stop":
+        sys.exit(text + " (orientation.near_fault_rotation.on_near_fault = stop)")
+    return dict(near_fault=True, rotation_applied=False, policy=pol, sources=(nf.get("sources") or [])[:4], text=text)
 
 
 def cmd_hazard(args):
@@ -147,7 +224,8 @@ def _hazard_html(out, hz, lo, hi):
 
 def cmd_criteria(args):
     from . import design_criteria as DC
-    docx, html = DC.write(args.package, out=args.out, project=args.project, engineer=args.engineer, reviewer=args.reviewer, params_path=args.params, risk_category=args.risk_category)
+    docx, html = DC.write(args.package, out=args.out, project=args.project, engineer=args.engineer, reviewer=args.reviewer, params_path=args.params, risk_category=args.risk_category,
+                          ch16_path=getattr(args, "ch16", None))
     print("wrote", docx); print("wrote", html)
 
 
@@ -176,8 +254,14 @@ def cmd_scale(args):
     loads, gtab, split = MD.ch16_gravity(pkg, ch16)
     PG, modal, lo, hi = _modal_and_range(pkg, prm, ch16, loads)
     sets, recs = _library(args)
-    tgt, deagg, pf, hz = _target(args, pkg)
-    gm, chosen = GM.select_and_scale(recs, pkg.basis.SDS, pkg.basis.SD1, TL, lo, hi, n_select=args.n, target=tgt, deagg=deagg, pulse_fraction=pf, sf_bounds=_sf_bounds(args), sets=sets)
+    tgt, deagg, pf, hz, route = _target(args, pkg, TL)
+    gm, chosen = GM.select_and_scale(recs, pkg.basis.SDS, pkg.basis.SD1, TL, lo, hi, n_select=args.n, target=tgt, deagg=deagg, pulse_fraction=pf, sf_bounds=_sf_bounds(args), sets=sets,
+                                     max_per_event=_max_per_event(args, ch16))
+    gm["near_fault"] = near_fault_record(hz if hz is not None else _hazard_file(args, pkg), ch16)   # C1-13
+    gm["spectrum_route"] = _route_record(route)                                                     # C1-10
+    if route["route"] == "two_period" and tgt is None:
+        gm["target_label"] = "MCE_R = 1.5 x two-period design spectrum (16.2.1.1 / 11.4.6 / 11.4.5.2; %s)" % (
+            "11.4.5 Exception 2" if not route.get("forced_fallback") else "two-period by explicit choice or forced fallback -- see the route")
     _attach_windows(gm, chosen, 5.0, args.trim_records, args.trim_ends)              # NL-R2-18
     out = args.out or os.path.join(str(pkg.root), "nlrha"); os.makedirs(out, exist_ok=True)
     json.dump(dict(modal=modal, gm={k: v for k, v in gm.items()}), open(os.path.join(out, "gm_scaling.json"), "w"), indent=1, default=str)
@@ -250,19 +334,19 @@ def cmd_report(args):
     pkg, prm, ch16, TL = _load(args)
     out = args.out or os.path.join(str(pkg.root), "nlrha")
     d = pickle.load(open(os.path.join(out, "raw_results.pkl"), "rb"))
+    if getattr(args, "ch16", None):
+        # B36: re-evaluate the saved suite with the acceptance rules of a job copy (no re-analysis); the analysis settings
+        # actually used (damping, integrator, time step) stay those recorded with the results
+        ch_new = dict(ch16, damping=dict(d["ch16"].get("damping") or ch16["damping"]))
+        ch_new["_source"] = dict(ch16.get("_source") or {}, note="acceptance rules re-applied by `nlrha report`; analysis settings from the run")
+        d["ch16"] = ch_new
     n_fix = _legacy_drift_fix(pkg, d["results"]) + _legacy_drift_fix(pkg, d.get("results_no_live") or [])
     if n_fix:
         print("[16.4.1.2] %d record(s) predate the aligned-point drift: recomputed from the master frames" % n_fix)
     rc = AC.risk_category(pkg, args.risk_category); print("[16.4] Risk Category", rc.replace("_", "/"))
     SMS = 1.5 * pkg.basis.SDS; Ie = pkg.basis.Ie or 1.0
     meta = d.get("meta") or {}
-    acc = AC.evaluate(d["results"], pkg, d["ch16"], d["PG"], d["split"], SMS, Ie=Ie, rc=rc, prm=prm, planned=meta.get("planned"),
-                      suite_size=meta.get("suite_size", len(d["gm"].get("selected") or [])), early_abort=meta.get("early_abort"))
-    acc_nl = None
-    if d.get("results_no_live") is not None:
-        acc_nl = AC.evaluate(d["results_no_live"], pkg, d["ch16"], d.get("PG_no_live") or d["PG"], d["split_no_live"], SMS, Ie=Ie, rc=rc, prm=prm,
-                             planned=meta.get("planned"), suite_size=meta.get("suite_size", len(d["gm"].get("selected") or [])),
-                             early_abort=meta.get("early_abort_no_live"))
+    fcc = fc_class_arg(getattr(args, "fc_class", None)) or meta.get("fc_class")          # B1
     required = d["split"].get("no_live_case_needed")
     if "share_L0_lt_100" not in d["split"]:
         # results analysed with the pre-NL-13 bounding-box gravity: decide the 16.3.2 requirement from the framed areas
@@ -272,7 +356,14 @@ def cmd_report(args):
         meta = dict(meta, legacy_gravity=dict(split_analysed=d["split"], split_framed=split_now))
         print("[gravity 16.3.2] these results used the pre-NL-13 bounding-box gravity (ratio %.2f); framed areas give ratio %.2f -> no-live case %s"
               % (d["split"]["ratio"], split_now["ratio"], "REQUIRED" if required else "not required"))
-    AC.combine_no_live(acc, acc_nl, required)
+    from . import model as MD
+    tplan = meta.get("torsion_plan") or MD.torsion_plan(pkg, d["ch16"], "off")      # results before B8: the centre placement only
+    if not meta.get("torsion_plan"):
+        tplan = dict(tplan, mode="not recorded (results before the accidental-torsion option)", placements=["centre"])
+    runs = d.get("placements") or {"centre": dict(results=d["results"], early=meta.get("early_abort"), results_no_live=d.get("results_no_live"),
+                                                  early_no_live=meta.get("early_abort_no_live"))}
+    acc, d["results"] = _evaluate_placements(runs, tplan, pkg, d["ch16"], prm, d["PG"], d["split"], d.get("PG_no_live") or d["PG"], d.get("split_no_live"),
+                                             SMS, Ie, rc, meta.get("planned"), meta.get("suite_size", len(d["gm"].get("selected") or [])), fcc, d.get("gm"), required)
     acc.setdefault("meta", {}).update(meta)
     if meta.get("legacy_gravity"):
         acc["verdict"].setdefault("not_evaluated", [])
@@ -285,11 +376,49 @@ def cmd_report(args):
     _viewer(out, pkg, prm, d["ch16"], d["gm"], d["results"], acc, d["modal"], d["ch16"]["damping"].get("xi_used", 0.025), pp)
 
 
+def _placement_suffix(pl):
+    """B8: record-file suffix of a mass placement ('' for the centre)."""
+    return "" if pl in (None, "centre", "center") else "_m%s%s" % (pl[1], "p" if pl[0] == "+" else "m")
+
+
+def _evaluate_placements(runs, tplan, pkg, ch16, prm, PG, split, PG_nl, split_nl, SMS, Ie, rc, planned, suite_size, fcc, gm, required):
+    """B8: evaluate the suite of every mass placement (16.4 with the 16.3.2 no-live case), pick the governing placement
+    and attach the per-placement statistics. Returns (acc of the governing placement, its results)."""
+    from . import acceptance as AC
+    per = []; res_of = {}
+    for pl, r in runs.items():
+        a = AC.evaluate(r["results"], pkg, ch16, PG, split, SMS, Ie=Ie, rc=rc, prm=prm, planned=planned, suite_size=suite_size,
+                        early_abort=r.get("early"), fc_class=fcc, gm=gm)
+        a_nl = None
+        if r.get("results_no_live") is not None:
+            a_nl = AC.evaluate(r["results_no_live"], pkg, ch16, PG_nl, split_nl, SMS, Ie=Ie, rc=rc, prm=prm, planned=planned, suite_size=suite_size,
+                               early_abort=r.get("early_no_live"), fc_class=fcc, gm=gm)
+        AC.combine_no_live(a, a_nl, required)
+        a.setdefault("meta", {})["n_nc"] = sum(1 for x in r["results"] if AC.record_status(x) == "nonconvergence")
+        a["meta"]["n_incomplete"] = sum(1 for x in r["results"] if AC.record_status(x) == "incomplete")
+        per.append((pl, a)); res_of[pl] = r["results"]
+    gov_pl, acc = AC.governing_placement(per) if len(per) > 1 else per[0]
+    AC.apply_torsion(acc, tplan, per)
+    if len(per) > 1:
+        print("[16.3.4] per placement: " + "; ".join("%s %s (unacceptable %s, mean drift max %s, FC D/C %s)" % (
+            p, a["verdict"]["status"], a["verdict"]["n_unacceptable"], _fmt_pct(a["verdict"].get("mean_drift_max")),
+            "%.2f" % a["verdict"]["worst_FC_DC"] if a["verdict"].get("worst_FC_DC") is not None else "-") for p, a in per) + " -> governing " + gov_pl)
+    return acc, res_of[gov_pl]
+
+
 def _print_verdict(acc):
     v = acc["verdict"]
     print("[16.4] unacceptable %d/%d (allowed %d) | mean drift max %s vs %s -> %s | deformation CP ok %s valid-range ok %s | force-controlled ok %s | OVERALL %s"
           % (v["n_unacceptable"], v["n_records"], v["unacceptable_allowed"], _fmt_pct(v.get("mean_drift_max")), _fmt_pct(acc["limits"]["mean_limit"]),
              v["mean_drift_ok"], v["deformation_ok"], v["valid_range_ok"], v["force_controlled_ok"], v.get("status") or ("ACCEPTABLE" if v["overall"] else "NOT ACCEPTABLE")))
+    from pushover import acceptance_rounding as AR
+    if (v.get("acceptance_rounding") or {}).get("decimals") is not None:      # B29: computed and judged values
+        n = v["acceptance_rounding"]["decimals"]
+        lim = acc["limits"].get("mean_limit")
+        print("[16.4]   %s: mean drift/limit %s | deformation D/C CP %s, valid range %s | force-controlled D/C %s"
+              % (v["acceptance_rounding"]["basis"],
+                 AR.describe(v["mean_drift_max"] / lim, n) if v.get("mean_drift_max") is not None and lim else "n/a",
+                 AR.describe(v.get("worst_DC_CP"), n), AR.describe(v.get("worst_DC_valid"), n), AR.describe(v.get("worst_FC_DC"), n)))
     for why in v.get("not_evaluated") or []:
         print("[16.4]   not evaluated: %s" % why)
     nr = acc.get("records_not_run") or []
@@ -415,8 +544,14 @@ def cmd_run(args):
              {"run": " -- will be run", "skip": " -- SKIPPED (--no-live-case skip): verdict cannot be ACCEPTABLE" if split["no_live_case_needed"] else "", "auto": " -- will be run" if run_nl else ""}[nl_mode]))
     PG, modal, lo, hi = _modal_and_range(pkg, prm, ch16, loads)
     sets, recs = _library(args)
-    tgt, deagg, pf, hz = _target(args, pkg)
-    gm, chosen = GM.select_and_scale(recs, pkg.basis.SDS, pkg.basis.SD1, TL, lo, hi, n_select=args.n, target=tgt, deagg=deagg, pulse_fraction=pf, sf_bounds=_sf_bounds(args), sets=sets)
+    tgt, deagg, pf, hz, route = _target(args, pkg, TL)
+    gm, chosen = GM.select_and_scale(recs, pkg.basis.SDS, pkg.basis.SD1, TL, lo, hi, n_select=args.n, target=tgt, deagg=deagg, pulse_fraction=pf, sf_bounds=_sf_bounds(args), sets=sets,
+                                     max_per_event=_max_per_event(args, ch16))
+    gm["near_fault"] = near_fault_record(hz if hz is not None else _hazard_file(args, pkg), ch16)   # C1-13
+    gm["spectrum_route"] = _route_record(route)                                                     # C1-10
+    if route["route"] == "two_period" and tgt is None:
+        gm["target_label"] = "MCE_R = 1.5 x two-period design spectrum (16.2.1.1 / 11.4.6 / 11.4.5.2; %s)" % (
+            "11.4.5 Exception 2" if not route.get("forced_fallback") else "two-period by explicit choice or forced fallback -- see the route")
     _attach_windows(gm, chosen, args.free_vib, getattr(args, "trim_records", "off") or "off", getattr(args, "trim_ends", "both") or "both")   # NL-R2-18
     sel = range(1, len(chosen) + 1)
     only = getattr(args, "only_records", None)
@@ -441,30 +576,42 @@ def cmd_run(args):
     out = args.out or os.path.join(str(pkg.root), "nlrha"); os.makedirs(out, exist_ok=True)
     rec_dir = os.path.join(out, "records"); resume = bool(getattr(args, "resume", False))
     keys = [_record_key(args, chosen[i - 1]) for i in sel]
-    results, early = _run_suite(jobs, labels, early_nc, allowed, args.parallel, rec_dir=rec_dir, idx=list(sel), keys=keys, resume=resume)
-    results_nl = early_nl = loads_nl = gtab_nl = split_nl = PG_nl = None
+    # B8 (16.3.4; grounded: plan nlfix-nlrha-001 q10): the suite runs once per mass placement -- the centre only, or the
+    # centre and the centre of mass shifted +-5 % of the plan dimension in X and in Y (one at a time, not simultaneously)
+    tplan = MD.torsion_plan(pkg, ch16, getattr(args, "accidental_torsion", None))
+    print("[16.3.4] accidental torsion (%s): %s -> placements %s" % (tplan["mode"], tplan["note"], ", ".join(tplan["placements"])), flush=True)
+    ch16.setdefault("torsion", {})["plan"] = dict(mode=tplan["mode"], required=tplan["required"], placements=tplan["placements"], note=tplan["note"])
+    loads_nl = gtab_nl = split_nl = PG_nl = None
     if run_nl:
-        print("[gravity 16.3.2] analysis WITHOUT live load (1.0 D) on the same %d record(s)" % len(jobs), flush=True)
         loads_nl, gtab_nl, split_nl = MD.ch16_gravity(pkg, ch16, with_live=False)
         PG_nl = NM.column_gravity_axials(pkg, loads_nl)
-        jobs_nl = [j[:3] + (PG_nl, loads_nl) + j[5:] for j in jobs]
-        results_nl, early_nl = _run_suite(jobs_nl, labels, early_nc, allowed, args.parallel, tag=" [no-live]", rec_dir=rec_dir, idx=list(sel),
-                                          keys=[dict(k, gravity="no_live") for k in keys], resume=resume, suffix="_nolive")
-    meta = dict(planned=planned, suite_size=len(chosen), early_abort=early, early_abort_no_live=early_nl, early_aborted=bool(early or early_nl),
-                early_abort_nc=early_nc, budget=budget, no_live_mode=nl_mode, resumed=resume, records_dir=rec_dir)
+    runs = {}
+    for pl in tplan["placements"]:
+        sfx = _placement_suffix(pl); ptag = "" if pl == "centre" else " [mass %s]" % pl
+        jobs_p = [j[:11] + (dict(j[11], mass_placement=None if pl == "centre" else pl),) for j in jobs]
+        keys_p = [k if pl == "centre" else dict(k, mass_placement=pl) for k in keys]
+        res_p, early_p = _run_suite(jobs_p, labels, early_nc, allowed, args.parallel, tag=ptag, rec_dir=rec_dir, idx=list(sel), keys=keys_p, resume=resume, suffix=sfx)
+        res_nl = early_pnl = None
+        if run_nl:
+            print("[gravity 16.3.2] analysis WITHOUT live load (1.0 D) on the same %d record(s)%s" % (len(jobs), ptag), flush=True)
+            jobs_nl = [j[:3] + (PG_nl, loads_nl) + j[5:] for j in jobs_p]
+            res_nl, early_pnl = _run_suite(jobs_nl, labels, early_nc, allowed, args.parallel, tag=" [no-live]" + ptag, rec_dir=rec_dir, idx=list(sel),
+                                           keys=[dict(k, gravity="no_live") for k in keys_p], resume=resume, suffix="_nolive" + sfx)
+        runs[pl] = dict(results=res_p, early=early_p, results_no_live=res_nl, early_no_live=early_pnl)
+    r0 = runs[tplan["placements"][0]]
+    results, early, results_nl, early_nl = r0["results"], r0["early"], r0["results_no_live"], r0["early_no_live"]
+    meta = dict(planned=planned, suite_size=len(chosen), early_abort=early, fc_class=fc_class_arg(getattr(args, "fc_class", None)), early_abort_no_live=early_nl, early_aborted=any(bool(r["early"] or r["early_no_live"]) for r in runs.values()),
+                early_abort_nc=early_nc, budget=budget, no_live_mode=nl_mode, resumed=resume, records_dir=rec_dir, torsion_plan=tplan)
     import pickle
     with open(os.path.join(out, "raw_results.pkl"), "wb") as f:            # never lose a 30-minute suite to a report bug
         pickle.dump(dict(results=results, gm=gm, modal=modal, gtab=gtab, split=split, PG=PG, ch16=ch16, meta=meta,
-                         results_no_live=results_nl, gtab_no_live=gtab_nl, split_no_live=split_nl, PG_no_live=PG_nl), f)
+                         results_no_live=results_nl, gtab_no_live=gtab_nl, split_no_live=split_nl, PG_no_live=PG_nl,
+                         placements={pl: r for pl, r in runs.items()} if len(runs) > 1 else None), f)
     SMS = 1.5 * pkg.basis.SDS; Ie = pkg.basis.Ie or 1.0
-    acc = AC.evaluate(results, pkg, ch16, PG, split, SMS, Ie=Ie, rc=rc, prm=prm, planned=planned, suite_size=len(chosen), early_abort=early)
-    acc_nl = None
-    if results_nl is not None:
-        acc_nl = AC.evaluate(results_nl, pkg, ch16, PG_nl, split_nl, SMS, Ie=Ie, rc=rc, prm=prm, planned=planned, suite_size=len(chosen), early_abort=early_nl)
-    AC.combine_no_live(acc, acc_nl, split["no_live_case_needed"])
+    fcc = fc_class_arg(getattr(args, "fc_class", None))                                     # B1
+    acc, results = _evaluate_placements(runs, tplan, pkg, ch16, prm, PG, split, PG_nl, split_nl, SMS, Ie, rc, planned, len(chosen), fcc, gm,
+                                        split["no_live_case_needed"])
     acc.setdefault("meta", {}).update(meta)
-    acc["meta"]["n_nc"] = sum(1 for r in results if AC.record_status(r) == "nonconvergence")
-    acc["meta"]["n_incomplete"] = sum(1 for r in results if AC.record_status(r) == "incomplete")
     _print_verdict(acc)
     pp = None
     pdir = args.pushover_dir or os.path.join(str(pkg.root), "pushover")
@@ -515,6 +662,37 @@ def _wall_budget_arg(v):
         sys.exit("--record-budget-s must be 'auto' or a number of seconds (0 = unlimited), got %r" % v)
 
 
+def fc_class_arg(values):
+    """B1: --fc-class KEY=CLASS (repeatable) -> the action_class override mapping of acceptance.fc_action_class. KEY =
+    columns | ebf_braces | a section (W14X90) | a group SECTION@z (W14X90@180, z = element base elevation in inches);
+    CLASS = critical | ordinary | noncritical."""
+    from .acceptance import FC_CLASSES
+    out = {}
+    for v in values or []:
+        if "=" not in str(v):
+            sys.exit("--fc-class expects KEY=CLASS, got %r" % v)
+        k, c = [x.strip() for x in str(v).split("=", 1)]
+        c = c.lower()
+        if c not in FC_CLASSES:
+            sys.exit("--fc-class %s: class must be one of %s" % (v, ", ".join(FC_CLASSES)))
+        if k.lower() in ("columns", "ebf_braces"):
+            out[k.lower()] = c
+        elif "@" in k:
+            out.setdefault("by_group", {})[k] = c
+        else:
+            out.setdefault("by_section", {})[k] = c
+    return out or None
+
+
+def _max_per_event(args, ch16):
+    """B19: --max-records-per-event N, else ch16 selection.max_records_per_event (default 4 since 2026-12-11, ASCE 7-22
+    Commentary C16.2.2; 0 / null = no limit, the standard's 16.2.2 has none)."""
+    v = getattr(args, "max_records_per_event", None)
+    if v is None:
+        v = ((ch16 or {}).get("selection") or {}).get("max_records_per_event")
+    return int(v) if v else None
+
+
 def _sf_bounds(args):
     """--sf-bounds lo-hi | none. Default (option absent): ground_motions.SF_BOUNDS_DEFAULT (0.25-4)."""
     v = getattr(args, "sf_bounds", None)
@@ -533,8 +711,32 @@ def main(argv=None):
         p.add_argument("--params"); p.add_argument("--site-class", default="D")
         p.add_argument("--records-set", nargs="*", default=None, help="record set folder(s): indexed sets (index.json) and/or user folders of PEER .AT2 / CSV pairs (indexed on the fly); default = the shipped FEMA P-695 far-field set")
         p.add_argument("--risk-category", help="I, II, III or IV (default: read from cfg.py, else from Ie)")
+        p.add_argument("--ch16", help="B36: job copy of nlrha/ch16_params.json (must contain every rule of the repository file); "
+                                      "default = the repository file. The copy used is recorded in the report and the package")
+        if name == "run":
+            p.add_argument("--accidental-torsion", default=None, choices=["auto", "on", "off"],
+                           help="B8 (16.3.4): mass placements -- auto (default, ch16 torsion.accidental.mode): centre +-5%% X/Y shifts where the "
+                                "package declares a Type 1 torsional irregularity, else the centre only; on: always the five; off: the centre only "
+                                "(INCOMPLETE where 16.3.4 requires the shifts)")
+        if name in ("run", "report"):
+            p.add_argument("--fc-class", action="append", default=None, metavar="KEY=CLASS",
+                           help="B1: force-controlled action class (USER DECISION), repeatable: columns=critical, ebf_braces=critical, W14X90=critical, "
+                                "W14X90@180=noncritical (section @ element base elevation, in). Overrides ch16 force_controlled.action_class")
         if name in ("scale", "run"):
-            p.add_argument("--target", default="code", choices=["code", "mcer", "cs"], help="scaling target: code = 1.5 x the package's design spectrum; mcer = the USGS multi-period MCE_R; cs = conditional spectrum at T* (both need nlrha hazard first)")
+            p.add_argument("--max-records-per-event", type=int, default=None,
+                           help="B19: at most N pairs from one earthquake (name + year); the ranking skips to the next record. Default: ch16 "
+                                "selection.max_records_per_event = 4 (user default 2026-12-11; ASCE 7-22 Commentary C16.2.2, non-mandatory); 0 = no limit")
+            p.add_argument("--target", default="auto", choices=["auto", "code", "mcer", "cs"],
+                           help="scaling target (C1-10): auto (default) = the multi-period MCE_R whenever multi-period values are available "
+                                "(--spectrum-file, --lat/--lon, or the package's site_hazard.json), else 1.5 x the two-period design spectrum under "
+                                "ASCE 7-22 11.4.5 Exception 2; code = the two-period spectrum (explicit choice, disclosed); mcer = the multi-period "
+                                "MCE_R (required); cs = conditional spectrum at T* (needs nlrha hazard)")
+            p.add_argument("--spectrum-file", help="C1-10: job file with the multi-period MCE_R ordinates {periods, sa_mcer, TL_s, site_class, vs30_m_s, source}, "
+                                                   "or a site_hazard.json")
+            p.add_argument("--lat", type=float, help="C1-10: site latitude -- fetch the multi-period values now (USGS ASCE 7-22 service; needs --lon and --site-class)")
+            p.add_argument("--lon", type=float, help="C1-10: site longitude")
+            p.add_argument("--allow-two-period-fallback", action="store_true",
+                           help="C1-10: where a site is given but its USGS values cannot be fetched, proceed on the two-period spectrum (disclosed) instead of stopping")
             p.add_argument("--site-hazard", help="site_hazard.json written by `nlrha hazard` (default <package>/nlrha/site_hazard.json)")
             p.add_argument("--cs-period", type=float, help="which conditioning period of the site hazard to use with --target cs (default: the first)")
             p.add_argument("--pulse-fraction", type=float, default=None, help="share of the suite reserved for pulse-type records (default: the near-fault screen of the site hazard, else 0)")
@@ -556,6 +758,9 @@ def main(argv=None):
             p.add_argument("--deagg-json", help="saved disaggregations {\"T*\": fetch_disagg output}")
         if name == "report":
             p.add_argument("--pushover-dir")
+        if name in ("run", "report"):
+            from pushover import acceptance_rounding as _AR
+            _AR.add_argument(p)                                          # B29 (default: 2 decimals; none = unrounded)
         if name == "run":
             p.add_argument("--pushover-dir"); p.add_argument("--dt", type=float, default=0.02); p.add_argument("--records")
             p.add_argument("--only-records", help="comma-separated 1-based suite indices to run (e.g. 4 or 4,5); preferred for Gate B FC refine")
@@ -581,7 +786,10 @@ def main(argv=None):
     cr = sub.add_parser("criteria", help="draft the 16.1.4 design criteria document (docx + html) from the package and whatever analyses exist")
     cr.add_argument("package"); cr.add_argument("--out", help="folder for design_criteria_16_1_4.docx/.html (default: the job folder)")
     cr.add_argument("--project"); cr.add_argument("--engineer"); cr.add_argument("--reviewer"); cr.add_argument("--params"); cr.add_argument("--risk-category")
+    cr.add_argument("--ch16", help="B36: job copy of nlrha/ch16_params.json (default: the repository file)")
     args = ap.parse_args(argv)
+    from pushover import acceptance_rounding as _AR
+    _AR.set_decimals(getattr(args, "acceptance_decimals", None))
     {"scale": cmd_scale, "run": cmd_run, "report": cmd_report, "hazard": cmd_hazard, "library": cmd_library, "criteria": cmd_criteria}[args.cmd](args)
 
 

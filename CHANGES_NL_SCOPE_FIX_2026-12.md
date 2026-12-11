@@ -1,0 +1,672 @@
+# NL scope fix, 2026-12 (job nl-method-summary)
+
+## ground
+
+Owner: Steltic Nonlinear · nlfix-ground. Grounding plan: nlfix-ground-001 (Query file manager; out-file
+`engineering_rag/queue/out/nlfix-ground-001.json`, PDF check `nlfix-ground-001.pdf_fallback.json`).
+
+### snl collect (B31, B32, B33, B34)
+
+- **B31** The `brace_axial` plan now asks AISC 342-22 Table C3.4 (buckling braces) and AISC 341-22 Table A3.2
+  (brace Ry), not Table C3.6 plus an ASCE 41 full-text search. Both ids resolve by exact lookup
+  (grounded: plan nlfix-ground-001 q1, q2). QFM note: the converted tension half of Table C3.4 is scrambled;
+  a transcriber must read it from the PDF page (pdf 71, printed 39) before quoting tension values.
+- **B32** Collect's MOCK path (no model configured) is no longer silent: a warning event, a log line and a
+  stderr line say the values are the Ex22 example's. A MOCK run is always written as
+  `hinge_params_collected.partial.json` with `verified: false`; it never writes `hinge_params_collected.json`.
+  Effect: a hub user without a model connection can no longer open Run analyses through MOCK values.
+- **B33** Collect appends a dated "snl collect" section to the job's `retrieval_log.md` instead of
+  overwriting it (the agent route keeps its own log there; the 16.1.4 draft still reads both).
+- **B34** A returned passage is used only when it is from the requested document, the standard part, and its
+  returned table / equation / section id equals the request (read from the server's `id`, `table_id`,
+  `eq_id`, `section_id`, else the generic `section`). Refused passages and lookups with no matching passage
+  are recorded as `not_found` in `collect_evidence.json` and in the retrieval log. `snl/rag.py` now passes
+  those id fields through. (Observed need: an exact lookup for ASCE 41-23 Table 7-4 returns Table 17-4 first.)
+- **Agent-transcription input: removed at integration.** The branch added `snl collect --transcription /
+  --passages / --print-plan` (an agent's `{value, quote}` file and a QFM out-file in place of the model call and
+  the standards server). The user declined B37 and the Collect adapter, so integration removed that input
+  (commit "Remove agent-transcription input for snl collect (user declined B37)"). B31-B34 and the B35 Collect
+  side stay: they change which ids Collect looks up, how a returned passage is accepted, and what is recorded.
+  None of them adds a run-time specification lookup.
+
+### Acceptance rounding (B29)
+
+- New `pushover/acceptance_rounding.py`; flag `--acceptance-decimals N` on `snl run`, `snl report`,
+  `pushover run`, `nlrha run/report`, `steltic_ddm run/report` (sets `SNL_ACCEPTANCE_DECIMALS` so it reaches
+  every sub-process). Default unset: unrounded, results unchanged bit for bit (drift checks keep the plain
+  `demand <= limit` comparison when unrounded).
+- With N set, judged half-up at N decimals: pushover `level_verdict` (worst D/C per level, force-controlled
+  EBF braces) and its report tag; NLRHA 16.4 suite checks (mean drift / limit, deformation D/C vs CP and vs b,
+  force-controlled columns and EBF braces, residual drift / limit); DDM `phi_s.check` (phi_s*lambda_u >= 1,
+  including the lower-bound rule). Not applied to the per-record 16.4.1.1 unacceptable-response count.
+- Consoles print computed and judged values; the pushover, NLRHA and DDM reports state the setting when used;
+  `nlrha_package.json` verdict carries `acceptance_rounding`, `worst_DC_CP`, `worst_DC_valid`; DDM results
+  carry `acceptance_rounding` per combination. A practice setting (option, default OFF), not a spec rule.
+
+### Collect extension for the nsp group (B35, Collect side) -- removed at integration
+
+- The branch extended `snl collect` to read the `nsp` keys `C1_site_factor_a.{A..F}` (ASCE 41-23 Eq. 7-30
+  where-list) and the `Cm_*` keys (Table 7-4) as a non-gating group (grounded: plan nlfix-ground-001 q3, q4).
+  That is a new specification lookup, and the user declined live checking beyond what Collect already did
+  (B37). Integration therefore removed the Collect PLAN / FIELDS / validate / evidence extension for `nsp`.
+- Kept: the B35 provenance side (area nsp, `params_schema`). Template values in `nsp`, `gravity_for_pushover`,
+  `numerics` (post_cap_ratio) and `fema_p695` raise the UNVERIFIED banner. This is offline disclosure, not a
+  lookup.
+- The QFM PDF check recorded on this branch still holds as a note for the analyst's manual (agent-route)
+  retrieval. The where-list prints `a` for A/B, C and D/E/F only (no BC, CD or DE values in Eq. 7-30).
+- Effect on results: none. Collect never wrote `nsp` before this scope fix, and it does not write it now.
+
+### Wording (A23, A24)
+
+- README.md (command list and a new "Grounding" paragraph), skills/Skill_SNL_PACKAGED.md (step 2a),
+  docs/PRODUCT_DEFAULTS.md (grounding and acceptance defaults): `snl collect`, `--no-collect`,
+  `hinge_params_collected.json`, `collect_evidence.json`, `snl revise`, the verified / grounded / unverified
+  states, exactly which groups Collect covers, the agent route as the manual equivalent and `--acceptance-decimals`
+  (the agent-transcription wording was removed with the input at integration).
+- A24: `snl review --max-searches` default documented as 0 (no cap), matching `snl/cli.py`.
+
+## ddm
+
+Grounding: plan `nlfix-ddm-001` (Query file manager, `engineering_rag/queue/out/nlfix-ddm-001.json`). Sources: ASCE 7-22
+2.3.1 (q1, pdf 68 / p. 7), 2.3.6 (q2), 12.8.4 / 12.8.4.2.2 (q3x, pdf 186-187 / p. 125), 12.4.3.1 (q4), 12.4.3.2 (q5,
+pdf 183 / p. 122), AISC 341-22 F1.4a (q6), AISC 360-22 J10.6 (q7, disclosure only). No specification value enters the
+code from these. They decide which combinations are swept.
+
+### Code (Group B)
+
+- **B13, DDM combination set (`steltic_ddm/loads.py`, `cli.py`).** Default changes.
+  - Every gravity combination is swept. The old prefix prune dropped 1.2D+1.6R (2.3.1 combination 3a, rain branch).
+  - The rho*E cases run with both accidental-torsion signs by default (`--torsion both`). 12.8.4.2.2 item 2 displaces
+    the centre of mass each way. `--torsion plus|minus` gives a reduced set, and the report says so. The docstring's
+    claim that the sign came from the elastic envelope was not true and has been removed.
+  - The capacity-limited cases are never swept, even with `--om0` or `--combos all`: Ecl (12.4.3.2; AISC 341-22
+    F2.3/F3.3/F4.3/F5.3) and the OCBF V-beam cases (F1.4a). They carry no lateral pattern, so they used to run as
+    gravity-only sweeps and were judged with the gravity phi_s. They are now listed with the reason in the console,
+    the report and the `ddm_analysis.combination_set` block. The GMNIA models braces and links explicitly.
+- **B14, transfer gate on the analysed model, with equilibrium (`transfer_gate.py`, `model_gmnia.py`,
+  `portal_adapter.py`, `cli.py`, `report_ddm.py`).** Default changes.
+  - The gate builds `GMNIAModel(elastic=True, as_sweep=True)`: the sweep's rigid end stubs, column bracing, X ties,
+    HR gravity geometry, link springs at Ks and panel zones.
+  - When those features exist, the plain transfer rebuild is also compared. Both must pass.
+  - New equilibrium rows (0.5 %, docs/DDM_AGENT_SCOPE.md 5.6): support reactions equal the applied load for both
+    lateral patterns (each non-zero component) and for the gravity of the gate combination. The portal gate gets
+    the eave-load row.
+  - Gate solves are iterated to equilibrium (Newton, relative unbalance 1e-6, then NormDispIncr 1e-12). A single
+    Linear step on Corotational elements left a 0.1 % residual.
+  - **Effect:** with the default 0.05 L stubs, a moment frame's analysed model is stiffer than the HR design model.
+    On the synthetic one-bay SMF frame the roof displacement ratio is 0.929, so the gate FAILS. The hint names the
+    stubs and the remedies. Stubs plus `--panel-zones scissors` give 1.005. **USER DECISION** (see the report to Admin).
+- **B21, optional scissors panel zones (`model_gmnia.py`, `cli.py`), default OFF.**
+  - Options: `--panel-zones scissors [--pz-material elastic|hysteretic]`. The stiffness is
+    `pushover.hinge_models.panel_zone_spec` (K = G tp dc db, a literature idealisation).
+  - tp includes the per-joint HR doubler from `capacity_design.panel_zone.by_joint`. A joint without an HR record
+    uses the bare web and is disclosed.
+  - Disclosed in builder.log, the report and the block. Default results are unchanged.
+- **B22, optional deformation cap on lambda_u (`solver.py`, `cli.py`, `report_ddm.py`), default OFF.**
+  - Options: `--lambda-cap-drift RATIO`, `--lambda-cap-strain STRAIN`. lambda_u becomes the load factor where the
+    cap is first reached, if that is before the peak.
+  - `lambda_u_peak` and `lambda_cap` are reported beside it. A reached cap is not a lower bound. Default results are
+    unchanged.
+- **B27, CFS stud-wall / wall-path packages refused (`cli.py`).** A `calc_package_cfs.json` that is not a portal
+  (`kind cfs_portal` / `structure_kind portal*`) stops the run before the ingest with
+  `DDM NOT EVALUATED -- ...`, the form `snl` parses. The check is repeated with the executed cfg.
+- **B28, engine path (`portal_adapter.py`).** The hard-coded Linux checkout paths are removed. `ensure_engine` raises
+  `EngineNotFound` with a clear message when `cfs_frame` is not importable or `STELTIC_ENGINE_DIR` is not a folder.
+
+### Wording (Group A)
+
+- A13: `model_gmnia.py` docstring. The CLI default `--nsub 2 2 4` is the one that runs. The class default (4, 4, 6)
+  applies only to direct construction and was left unchanged so existing tests keep their meaning.
+- A14: DDM_AGENT_SCOPE hardening b = 0.002 (lines 40, 179, 277).
+- A15: solver fallbacks and post-peak stop (lines 197, 228, 248, 424).
+- A16: imperfection directions (lines 130, 140, 190, 244).
+- A17: notional-load and eigen-mode imperfections marked NOT IMPLEMENTED (lines 193, 223, 244).
+- A18: HR-A not implemented; the mechanism class does not change phi_s. HR-SR-W is not selectable from the CLI
+  (DDM_AGENT_SCOPE 258; PHI_S_SOURCES).
+- A19: the gate loads are those of the first rhoEX/EY t+ combinations, including torsion and the 30 % companion
+  (README_ddm, Skill_ddm_PACKAGED, transfer_gate docstrings).
+- A20: rigid stubs on every non-secondary, non-link beam, clamp(0.05 L, 3 in, 12 in) (model_gmnia docstring and
+  comment, PRODUCT_DEFAULTS rule 9).
+- A21: comment on the Steel02 spec path in `sections_fiber.py`: NLRHA physical-theory brace only.
+- A22: `examples/Ex22_SMF/README.md`. The DDM outputs predate the stubs, the verdict/termination fields, the analysed
+  gate and B13. They were not regenerated.
+- Also: the report's Joints line no longer says the X diagonals never share the crossing (NL-R2-28 ties).
+  Skill_ddm_PACKAGED B27 wording.
+
+### Found, not fixed (outside the ddm items)
+
+- The legacy two-way gravity (`loads.beam_udl`, used only when the HR static model cannot be built) skips the rigid
+  stub elements. On the synthetic frame it applied 26.45 kip instead of 28.75 kip (-8 %). HR packages normally use
+  the static-model path, which loads the stubs by position. Reported to Admin.
+
+Tests: `tests/test_scopefix_ddm_combos_cfs.py`, `tests/test_scopefix_ddm_gate_pz_cap.py` (synthetic one-bay frame only).
+
+## model-a
+
+Grounding: plan nlfix-model-a-001 (Query file manager, 2026-12-11; out file `engineering_rag/queue/out/nlfix-model-a-001.json` and retry `-QFMR1`). The citations below give clause ids only; no specification text is reproduced.
+
+- **B2: IMK ultimate rotation (NSP, NLRHA; every IMK spring: beams, columns, column minor axis, FBC ends, EBF link flexure).**
+  - (Mod)IMKPeakOriented reads its theta_u argument as a total spring rotation. A single-spring probe shows the strength falling to zero at theta_u, not at theta_y + theta_u.
+  - The OpenSees manual pages (q1, q2r1; non-authoritative) do not define it, so the probe is the evidence.
+  - The code passed the plastic rotation b; it now passes b + My/K0 (`hinge_models.imk_theta_u`). The spring therefore loses its strength at plastic rotation b, as the monitors read plastic rotation (d - M/K0).
+  - Effect: the strength-loss point moves later by about 0.1 theta_y (K0 = 10 x 6EI/L). Before the fix it could cut off the capping point where b was close to a.
+  - Test: `tests/test_scopefix_model_a_imk_theta_u.py`.
+- **B4: no gravity share at Z-fixed centre-of-mass nodes (NSP; guard in NLRHA).**
+  - The NSP spread QG over every diaphragm slave, including the HR centre-of-mass node cmtag(k), which is fixed in Z. That share (QG / n slaves per level) went straight into its support, so column P_G and the P-Delta load were understated.
+  - Masters and Z-fixed nodes are now excluded from every gravity distribution (`nlrha/gravity.gravity_excluded_nodes`).
+  - New check: the vertical reactions at the real supports must equal the applied gravity within 1%. `column_gravity_axials` raises otherwise; the nonlinear models record the same check in `loads.meta['checks']`.
+  - Evidence: `jobs/nl-method-summary/fix/evidence/model-a/B4`.
+- **B3: gravity as beam member loads (NSP, NLRHA). On by default; disclosed in both reports.**
+  - Each framed bay of the floor plate (nlrha/gravity.py) is applied to its edge beams as element loads, using the two-way 45-degree tributary (`pushover/member_gravity.py`).
+  - The loads are mapped onto whatever line elements of the current model lie on each package beam (IMK interior, RBS 7-segment, fibre or FBC sub-elements) and projected on each element's local axes.
+  - A zero-increment equilibrium step follows the load steps, because forceBeamColumn element loads are missing from the first-iteration residual.
+  - Bay edges without a beam go to their corner nodes. P_G comes from the same loads. Level totals are unchanged.
+  - `gravity_for_pushover.distribution` / ch16 `gravity.distribution` / `SNL_GRAVITY_DISTRIBUTION` = `"nodal"` keeps the bay-corner point loads.
+  - Not reproduced: one-way decks and modelled infill beams (the HR static-model load path that the DDM uses needs the HR engine inside the NSP/NLRHA). This is disclosed.
+  - Test: `tests/test_scopefix_model_a_gravity.py`.
+- **B30: NSP gravity combination.**
+  - Was QG = 1.1(QD + 0.25 QL), the Eq. 7-1 linear-procedure form, with roof live load included.
+  - Now ASCE 41-23 7.2.3 Eq. 7-3 (q3r1, q4; pdf 108, printed 61): nonlinear procedures use one case, QG = QD + QL + QS.
+  - QL = 25% of the unreduced live load, roof live load excluded except occupiable roofs (7.2.3.2, q7r1).
+  - QS = 15% of the flat roof snow above 45 psf, else permitted zero (7.2.3.3, q7r2).
+  - The bounding pair of Eqs. 7-1/7-2 applies to linear procedures only, so there is no second NSP case.
+  - Job-configurable in `gravity_for_pushover` (multiplier, live_fraction, roof_live, snow_*, distribution). multiplier 1.1 with roof_live true reproduces the old form.
+  - The expression used is printed and reported (`expr_used`). A job file still carrying the old `expr` text gets a note.
+  - Effect: about 9-10% less NSP gravity (no 1.1; no roof live).
+- **B10: model replay.**
+  - `rigidLink` lines are parsed and replayed in the elastic replay and both nonlinear builders (`constraints.apply_rigid_links`).
+  - A link whose constrained node is already constrained (diaphragm slave or master, equalDOF slave) becomes a stiff element, reported.
+  - Every model command of model_opensees.py that no rebuild replays is reported as an ERROR in the model warnings (`package_reader.unreplayed_errors`); analysis and output commands are ignored.
+  - Minor-axis end releases are honoured on the fibre path (a pin oriented on the member's local axes). The IMK path already honoured them through the native release.
+  - Test: `tests/test_scopefix_model_a_replay.py`.
+- **A12: AISC 358-22 RBS plastic modulus cited as Eq. 5.7-4 (was 5.8-4)** in `pushover/hinge_models.py` and `skills/Skill_SNL_PACKAGED.md`.
+
+## model-b
+
+Owner: Steltic Nonlinear · nlfix-model-b. Grounding plan: nlfix-model-b-001 (Query file manager; out-file
+`engineering_rag/queue/out/nlfix-model-b-001.json`, PDF check `nlfix-model-b-001.pdf_fallback.json`).
+
+### B5 per-section material (Fy, Ry) -- NSP, NLRHA, DDM (ON by default: engineering-expected correction)
+
+- New `pushover/material_map.py`. A member's material is resolved in this order: parameter-file
+  `material_map.by_tag` (element tag), `material_map.by_section` (label), the grade the HR package records for the
+  label in `cfg.py` `materials` (rows that name the label), the package's class rows (wide-flange shapes,
+  rectangular / square HSS, round HSS, pipe, built-up box), and last the previous defaults (hinge_params `material`;
+  the HSS groups / `sections_db.HSS_MATERIALS`; built-up box `builtup_box.MATERIAL` = A572 Gr. 50, now a fallback
+  that is flagged in the model warnings). `material_map.package_defaults: false` ignores the package records.
+- Fy comes from the package text (`designed at Fy = ..` wins; several Fy values in one clause are not used) or the
+  map entry. No ASTM Fy table is added (not in the corpus). Ry: the entry's `Ry`, else `RY_TABLE` = AISC 341-22
+  Table A3.2 by grade and product (shape / HSS / plate) (grounded: plan nlfix-model-b-001 q1; A3.2 rule q2; AISC 342-22
+  A5.2a / Table A5.2 q3). Grades not in Table A3.2 (e.g. A572 Gr. 65) get no Ry: the previous default is kept and
+  flagged. An entry's Ry that differs from the table is flagged.
+- A label the package records with two grades (Ex20: W14X873 A913 Gr. 65 chords and A992 columns) is NOT mapped; the
+  conflict is reported so the engineer gives `by_tag`.
+- Consumers: `hinge_models.beam_hinge / column_hinge / _hss_column_hinge / column_hinge_minor / brace_spec /
+  link_specs` (new optional `tag=`), `panel_zone_props` (column Fy by label), `sections_db.hss_material(section,
+  prm=, tag=)`, the fibre builder (W fibre sections and RBS cut sections per Fye; box / HSS per mapped grade), the
+  IMK builder and `nonlinear_model.build_brace` (pass the element tag), `nlrha/acceptance._material` and
+  `ebf_brace_capacity` (force-controlled capacities per section; rectangular / round HSS columns now take their A500
+  values instead of the W-shape `material`), `nlrha/run._column_info` (force-controlled classification per member).
+- DDM: `GMNIAModel(material_map=)` and `steltic_ddm run --params <file>` (reads `material_map` only); nominal Fy per
+  section in the fibre sections and EBF link springs, Ry not applied (unchanged method). An explicit `--fy` replaces
+  only the package's W-shape class record. `snl run` passes `--params` to the DDM step.
+- Disclosure: `stats["materials"]` (census) and model-warning lines (sections with a mapped / package grade, conflicts,
+  missing Ry, box fallback); DDM: special notes in the model log. An explicit map entry without a `source` raises the
+  UNVERIFIED banner (`material_map` group).
+- Template `pushover/hinge_params.json`: new `material_map` block (empty, `package_defaults: true`).
+- Effect on results: unchanged where the package records A992 W shapes / A500 Gr. C HSS at the usual Fy (the class
+  records give the same Fy x Ry). Built-up boxes recorded as A588 (Fy 42 / 46 ksi): Fye 46.2 / 50.6 instead of 55 ksi
+  (-16 % / -8 %) -> lower box column M_CE, P_ye, earlier yielding and possibly more force-controlled columns (P_G/P_ye
+  up). W braces: Fye = A992 1.1 x 50 = 55 instead of brace_axial's 1.3 x 50 = 65 (-15 % tension yield and Pcre when the
+  package records A992 W shapes). A913 Gr. 65 members given by tag: Fye 71.5 instead of 55 (+30 %). NLRHA
+  force-controlled capacities: rectangular HSS columns use Ry 1.3 (M_CE and P_ye +18 %), round HSS Fy 46 (-8 %).
+
+### B9 NLRHA physical-theory braces beyond rectangular HSS; gusset springs
+
+- `hinge_models.brace_physical_theory_support / brace_pt_shape / gusset_spring`; `brace_fatigue_params` per shape.
+- Rectangular HSS: unchanged (Hsiao et al. 2012 eps0 expression or the supplied eps0).
+- Round HSS / pipe (fibre ring matching the tabulated A and I) and W braces (fibre W, web in the frame plane, camber
+  and buckling out of plane about the weak axis) are now physical-theory braces when the parameter file supplies
+  `brace_axial.physical_theory.round_hss` / `.w_shape` = {eps0 or eps0_expr, m, source}. The literature the code
+  cites gives the eps0 expression for rectangular HSS only, so the template has no values for these shapes; without
+  them the brace stays a Hysteretic truss and the model warnings say so (no cyclic degradation, no fracture; ASCE 7-22
+  16.3.1 requires degradation unless shown not to govern -- grounded: plan nlfix-model-b-001 q7). Built-up box braces
+  have no fibre brace. Default results therefore unchanged.
+- Gusset out-of-plane rotational springs: `brace_axial.physical_theory.gusset` {mode off|springs, default, by_section,
+  by_tag}; per brace `K_rot_kip_in_per_rad`, or `t_in`, `Ww_in` (Whitmore width, AISC 360-22 Commentary J4.4 -- plan
+  nlfix-model-b-001 q4, commentary, definition only) and `L_ave_in` -> K = E Ww t^3 / (12 L_ave) (the gusset model of
+  Hsiao et al. 2012 as cited by this repository; literature, not a specification clause; OpenSees documentation has
+  no gusset-spring page, q6 not found). The spring acts on the pin's local rotation about the in-plane axis (out-of-plane
+  buckling rotation); in-plane bending stays released. Default OFF (ends pinned as before) because HR packages do not
+  record gusset geometry (checked: examples/Ex18_R3, Ex20 R13-T3d candidate, HR13-T5C calc_package.json).
+- `finish_stats` degradation text names braces kept as trusses when the model mixes both forms.
+- Template: `physical_theory.round_hss`, `.w_shape`, `.gusset` blocks (null values, mode off).
+- Effect on results: none by default. With supplied round / W fatigue parameters those braces buckle, degrade
+  cyclically and can fracture in the NLRHA (larger drifts, possible unacceptable responses, brace fracture events).
+  With gusset springs on, buckling loads rise (end restraint) and post-buckling hinging moves toward the gussets.
+
+### A1 NSP default model wording
+
+- `skills/Skill_SNL_PACKAGED.md`, `skills/Skill_pushover_analyst_PACKAGED.md`, `docs/README_pushover.md`: the NSP
+  default is fibre (4 forceBeamColumn per member, Lobatto 5, Steel01 at Ry Fy per member, b = 0.01); `--plasticity
+  imk` gives IMKPeakOriented strong-axis springs with independent minor-axis springs on columns; Lambda acts only on
+  load reversals. B9 wording: `docs/README_nlrha.md` limitations line, `skills/Skill_nonlinear_dynamic_PACKAGED.md`
+  facts line. B5: `docs/README_pushover.md` component-parameter section.
+
+### Tests
+
+- `tests/test_scopefix_model_b_material.py` (B5), `tests/test_scopefix_model_b_braces.py` (B9).
+
+## nsp
+
+Pushover (ASCE 41-23 NSP) items B7, B8 (NSP part), B11, B12, B25, B26, B35, A10, A11. Grounding: retrieval plans
+nlfix-nsp-001 (+ QFMR1 retry, PDF fallback) and nlfix-nsp-002 (+ QFMR1); evidence kept in the job folder, not here.
+
+**B7: force-controlled column check (spec-required, ON by default, in the verdict).** New `pushover/column_fc.py`.
+Each push now records the concurrent column end P, major-axis M and minor-axis M at every step (`rec["col_PM"]`).
+At δt of each hazard level the AISC 342-22 C3.4a.2.b check is evaluated for every column in compression: C3-9 (mx = my = 1),
+C3-10 and C3-11. The strengths are MCx by C3-12/C3-13 with uncapped LTB (Cb = 1) or flange local buckling, Mpcex otherwise,
+MCy = Mpcey (C3-5..C3-8), and PCL from Chapter E with FyL. PUF and the force-controlled flexure follow ASCE 41-23 Eq. 7-41,
+using γ from Table 7-8 and χ from 7.5.3.2.3. The γχ product is capped at 1.5 (Exception 2) and the check is repeated with
+γχ = 1.0, keeping the larger D/C.
+Grounding: nlfix-nsp-001 q1b/q12r1/q13/q14/q16, nlfix-nsp-002 q02/q04/q06.
+- Both C3-9 values are always printed, with and without the 0.15 out-of-plane permission (C3.4a.2.a.2). The permission
+  is option `nsp.column_oop_015_permission` and defaults to off.
+- USER DECISION `nsp.column_axial_criticality`: critical (γ 1.3, default) or noncritical (1.0), per ASCE 41-23 7.5.1.2.
+- USER DECISION `nsp.knowledge_factor`: κ, default 1.0. ASCE 41-23 Table 6-1 is written for linear procedures, and the
+  ASCE 41 clause that AISC 342 cites for κ does not exist.
+- USER DECISION: χ for Damage Control / Limited Safety (RC III) is not listed, so 1.3 is used.
+- `nsp.column_fc_check`: `verdict` (default) or `informative`. A D/C above 1.0 makes the level NOT ACCEPTABLE.
+- Not evaluated (disclosed): columns in net tension, Exception 1 of 7.5.3.2.3, connections.
+- The report's open-item sentence ("run the Eq. 7-38 check", which cited the wrong equation) is removed. A per-level
+  column table replaces it.
+
+**B8: directions and accidental torsion (spec-required, ON by default).**
+- `--dirs` now defaults to X X- Y Y-, because 7.4.3.2.1 requires the forces in both the positive and the negative
+  direction (nlfix-nsp-001 q20r1). `pushover()` accepts signed labels. Curves are reported positive in the push sense.
+  This doubles NSP run time.
+- Accidental torsion, new `pushover/torsion.py`, implements 7.2.4.2.3 item 3(b) (q18r1). Three linear analyses (actual,
+  ±5 % eccentricity) give η per level. δt at the centre of mass is multiplied by max(1, η_acc/η_actual), so the target
+  is never reduced. `nsp.accidental_torsion = off` is the item 7 exclusion (USER DECISION). The mass-shift method (a) is
+  not implemented.
+- Multidirectional effects (7.2.6, q19r1), `nsp.multidirectional` auto | on | off. In auto mode the check applies when
+  a column belongs to frames in both directions; plan irregularity is not read, so that remains a USER DECISION.
+  When the check applies, the forces of the orthogonal pushes at 30 % of their target are added to the column check.
+- `snl/compare.py`: the drift figure uses the axis letter for the linear and NLRHA drifts, and the negative pushes get
+  their own curve colours.
+
+**B11: halving counter.** The push stops after more than `numerics.push_max_consecutive_halvings` (8) halvings in a row.
+The counter resets on each converged step. Runaway guards: 200 halvings in total, or a step below dU0/65536. The total
+count, the longest run and the roof displacement at which the pre-fix rule (9th halving in total) would have stopped are
+disclosed. Effect: pushes that previously ended at the 9th scattered halving can now continue.
+
+**B12: C1/C2 and spectrum.**
+- Eqs. 7-30/7-31 print no lower bound (q23). A floor of 1.0 is available as option `nsp.C1_C2_floor_1` (default off),
+  and both values are shown.
+- The spectrum now has the T > TL branch (ASCE 7-22 11.4.5.2 Eq. 11.4-5, nlfix-nsp-002 q01). TL comes from the
+  executed cfg, else 8 s (the NLRHA default), disclosed as a USER DECISION.
+- Site classes BC, CD and DE are not in Eq. 7-30 (q23). They take the a value of the adjacent softer class (USER
+  DECISION; can be overridden in `C1_site_factor_a`). An unknown class is an error; previously it silently became 60.
+
+**B25: display-only keys.** `postprocess.validate_nsp_params` runs before any push:
+- `load_pattern`, `Ke_at_fraction_of_Vy` (0.6) and `fema_p695.delta_u_at_strength_fraction` (0.8) are fixed. Any
+  other value stops the run with an error.
+- `push_to_fraction_of_target` is wired into the reached-check and must be at least 1.5.
+- `numerics.tail_strategies` is used unless `--tail` is given.
+- The report and the package list the settings actually used.
+- The key `gravity_for_pushover` is left to the model-a area (B30).
+
+**B26: site class.** The report states the site class and a that were run, not `default_site_class`.
+
+**B35: provenance groups.** `nsp`, `gravity_for_pushover`, `numerics` (value field `post_cap_ratio` only; solver
+settings excluded) and `fema_p695` are now provenance-checked groups, so template values raise the UNVERIFIED banner.
+The CLI marks nsp, fema_p695 and gravity_for_pushover as used, and numerics on the IMK path.
+
+**A10 / A11.** The `pushover()` docstring now describes the actual stop rule and the δu read-out. The CLI docstring no
+longer claims a `run_log.txt` (the console output is the log).
+
+Expected effect on results:
+- δt rises by the torsion ratio (≥ 1).
+- δt changes only where Te > TL, or for site classes BC, CD, DE.
+- The negative pushes may govern.
+- The new column check may newly fail levels whose hinges pass.
+- B11 may extend pushes that used to stop early.
+
+## nlrha
+
+Branch `fix/nl-scope-nlrha` (base 60c97e2). Grounding: plans nlfix-nlrha-001 (ASCE 7-22 16.2.2, 16.2.4, 16.3.4,
+16.4, 16.4.1.1, 16.4.2, 16.4.2.1, 16.4.2.2, 16.4.2.3, 11.2 action-class definitions, 12.3.2.1, 12.8.4), nlfix-nlrha-002
+(AISC 360-22 E1, D2, F1, H1.1) and nlms-ADM-001 q5 (Table 12.12-1). Spec text is paraphrased only.
+
+Defaults changed (spec-required or modelling corrections, disclosed in every report):
+
+- **B1 force-controlled actions.** Per-group action class (`force_controlled.action_class`: columns, EBF braces,
+  `by_section`, `by_group` "SECTION@z"; CLI `--fc-class KEY=CLASS`), phi from the class (Critical = phi of the material
+  standard, 0.90 for the AISC 360-22 strengths used; Ordinary 0.90; Noncritical 1.0), `B_mode` 1.0 or "expected"
+  (0.9 Rne/Rn). **USER DECISION:** default classes are the previous behaviour (columns Ordinary, EBF braces Critical);
+  the 11.2 definitions make a column whose failure would collapse several bays or storeys Critical. phi is 0.90 either
+  way for steel, so the class changes results only where an action is classed Noncritical.
+  **New default ON (16.4.1.1 item 3):** a record whose own peak demand on a Critical or Ordinary force-controlled action
+  exceeds phi B Rn (Eqs. 16.4-1/-2, or 16.4-3/-4 where Exception 2 is used) is counted as an unacceptable response
+  (`per_record_unacceptable.apply`, basis "equation"). `apply: false` reports the exceedances without counting them.
+  USER DECISION: whether "equation" is the intended per-record basis given the earlier "mean governs" ruling.
+- **B16 damping.** Fibre stages: the Rayleigh stiffness term on the nonlinear forceBeamColumn elements is a1 x the
+  committed (tangent) stiffness (`damping.fibre_stiffness_term` = committed | initial | none). Earlier builds applied a1 x
+  the INITIAL stiffness to every fibre element. ModIMK stages are unchanged (elastic elements a1 x initial stiffness,
+  mass term on all nodes). The report wording ("elastic elements + mass") now states what was applied.
+- **B18 orientation in the verdict.** A suite that misses 16.2.4 (+-10 %) or the 16.2.3.2 90 % floor cannot be
+  ACCEPTABLE: INCOMPLETE (`orientation.in_verdict = false` reproduces earlier builds).
+- **B8 accidental torsion (16.3.4).** `torsion.accidental.mode` auto (default): where the package's
+  `framework_screen.torsion` declares a Type 1 torsional irregularity the suite runs five mass placements (centre and
+  +-5 % of the plan dimension in X and in Y, one at a time); per-placement statistics are reported and the governing
+  placement decides. `on` always, `off` never (INCOMPLETE where required). CLI `--accidental-torsion`.
+- **B20 gravity system (16.4.2.3).** Columns off the SFRS (no FR beam end and no brace on their column line): AISC 360-22
+  H1-1 (phi 0.90, B = 1) with the mean over the acceptable records of the record-peak concurrent compression state.
+  Gravity beams: mean storey drift reported as the shear-connection rotation demand; checked only when
+  `gravity_system.connection_rotation_capacity_rad` is given (USER DECISION; otherwise an open item).
+- **B15 Gate A.** Allowance by Risk Category from the verdict (`unacceptable_allowed`, ch16_params), suite size >= 11,
+  incomplete / not-run records are not accepted; the ladder early abort counts genuine non-convergence only, with the
+  CLI threshold max(early-abort-nc, allowance + 1).
+- **B23 ladder mechanics.** The rung settings (plasticity, member_nseg, fibre_nip, fibre_nf_flange/web) are written into
+  each rung's params copy, so they take precedence over the params file (before: only nseg varied in fibre rungs and the
+  ModIMK workers ran member_nseg 4). NSP metrics: both directions, Te labelled Te. DDM metrics: minimum lambda_u,
+  minimum lambda_G over the gravity runs, minimum product phi_s x lambda_u.
+- **B24 Gate B refine.** ModIMK lock: the probe halves the time step at each refine (dt/2, dt/4, ...); fibre lock: the
+  next mesh rung. Earlier builds re-ran identical settings for ModIMK.
+- **B6 analysis of record.** `snl mesh-converge` writes `ladder_stage.json` in every full-suite rung folder (stage,
+  locked, Gate A/B), re-renders its report with the stage banner and writes `<job>/nlrha/analysis_of_record.json`
+  (and copies the locked stage's package there when the job has no suite of its own). `snl` compare/four_analyses use
+  the locked stage and print the stage and gate results; a single `nlrha run` says it is not mesh-converged.
+
+Options added, default OFF (no change to results):
+
+- **B17** `collapse_drift_stop` (apply false): stop a record at a storey drift and count it unacceptable.
+- **B19** `selection.max_records_per_event` / `--max-records-per-event` (null): ranked selection honours the limit.
+- **B36** `--ch16 <file>` on nlrha scale/run/report/hazard/criteria, `snl run`, `snl mesh-converge`: a job copy of the
+  Chapter 16 rules (must hold every rule); the file, its sha256 and whether it is the repository copy are printed in the
+  report, the 16.1.4 document and the package.
+
+Wording: A25 (one-time check of the Chapter 16 rules, RE-VERIFY note closed with plan nlms-ADM-001 q5), A2 (cyclic
+deterioration on by default, Lignos regressions, cap 3.0), A3 (Newton only, dt/32, > 12 failures, re-run at dt/2,
+`numerics.nlrha_fallback = legacy`), A4 (HHT alpha 0.9 default), A5 (window to 99.5 % Arias + 5 s, trimming only with
+`--trim-records`), A6 (tributary bay gravity), A7 (aligned-point drift), A8 (NLRHA up to 6 suites), A9 (`snl run`
+makes one run; the 10 % rule only under `snl mesh-converge`).
+
+Tests: `tests/test_scopefix_nlrha_core.py`, `tests/test_scopefix_nlrha_ladder.py`, `tests/test_scopefix_nlrha_report.py`;
+`tests/test_nl_r2_16_exception2.py` sets `per_record_unacceptable.apply = false` for its suite-equation cases;
+`tests/test_nl_r2_g2.py` expects the 16.3.4 plan in the criteria document.
+
+## integration
+
+Merged in order: ground, ddm, model-a, model-b, nsp, nlrha (fix/nl-scope-integration). User decision: B37 declined, so
+the agent-transcription input for `snl collect` and the B35 Collect extension for the nsp group were removed (see the
+ground section); no live or run-time specification checking was added.
+
+Follow-ups after the merges:
+
+- **F1 (snl collect).** A template group copied unchanged into a collected file (nsp, gravity_for_pushover, numerics,
+  fema_p695, the nl-elements groups) is marked TEMPLATE. It no longer takes the collected file's top-level source, so
+  its repository values raise the UNVERIFIED banner when a run uses them.
+- **F2 (NSP gravity).** The report prints the expression actually applied (`gravity_for_pushover.expr_used`; already
+  so after the model-a merge). `distribution` (a switch) and `expr_used` (a run record) are not specification values
+  and are no longer listed as unverified values.
+- **F3 (NLRHA provenance).** Any build that makes IMK backbones (member springs, FBC ends, EBF link flexure) marks
+  `numerics` used, so a template `post_cap_ratio` is named in the banner. The NSP and the NLRHA share
+  `nonlinear_model.mark_imk_numerics`.
+- **F4 (member subdivisions).** One precedence for `plasticity` and `member_nseg`: argument > CLI / env
+  (SNL_PLASTICITY, SNL_MEMBER_NSEG) > parameter file `numerics` > default.
+  - Before: `member_nseg` read the parameter file before the env. So with `snl run` NLRHA (`--plasticity imk
+    --member-nseg 1`) and the template (or any job file carrying `numerics.member_nseg = 4`), the record workers,
+    which reload the parameter file, built nseg 4. The main process (modes, period range, census) used 1, and the
+    report's census came from the workers and showed 4. A job file without `numerics.member_nseg` gave 1.
+  - The mesh-convergence rungs were already fixed by B23 (rung settings written into a temporary parameter file).
+  - `build_nonlinear` no longer writes its resolved settings back to os.environ (setdefault). That turned one build's
+    default into an override for every later build in the process.
+  - Each build records `plasticity_source` and `member_nseg_source`. The NLRHA report states the element form and
+    the member subdivisions the records ran, with their sources.
+- **F5 (DDM legacy gravity).** The legacy two-way tributary path (used only without the HR static-model geometry)
+  now loads the rigid end stubs. Every element takes the width at its true mid-point along the member.
+  - Before, with 5 % end offsets, a beam lost the stub lengths' share (-8.0 % on the test frame).
+  - Models without stubs are unchanged.
+- **F6 (skill).** The pushover skill no longer says braces are elastic and FLAGGED. It now states the Table C3.4
+  buckling braces, the Table C3.3 BRBs and the rigid-by-default panel zones. The SNL skill's open items name the
+  default literature Lambda expressions instead of "Lambda = 0".
+- **F7 (material map in the NLRHA).** The column proxy strengths (used only to pick the concurrent force instants)
+  use the member's own Fye (B5). The 16.1.4 criteria document's material row lists the per-member materials where
+  the map or the HR package records them.
+- **F8 (L2 FBC path).** Minor-axis end releases of the package are honoured: a local-axis pin at the joint, as B10
+  does on the fibre path.
+- **F9.** Docstring only (`pushover/performance.py`): the nonstructural letters of Table 2-5 (RC I/II BSE-1N 3-B,
+  RC IV BSE-2N 3-D; retrieval plan nlfix-ground-001).
+- **F10.** `docs/ex22_four_analyses.html`: AISC 358-22 Eq. 5.7-4 (was 5.8-4). The example outputs were not
+  regenerated.
+- **F11.** Every field `snl collect` writes is a key the engine reads, either literally or as a row value in
+  `params_schema.row_value`'s suffix form. No mismatch was found; a test now holds it.
+- **B5 x B21 (DDM panel zones).** The optional scissors springs take the column's mapped nominal Fy, as the NSP panel
+  zones do.
+- **B20 x B29 (NLRHA gravity system).** Gravity-system columns and connection rotations are judged on the acceptance
+  basis (`--acceptance-decimals`; default unrounded, as before).
+- **Test isolation.** `tests/test_pushover.py::test_panel_zones_scissors_push_plausible` builds its K = 1e14 twin as
+  IMK, like the model it is compared with. An earlier test left SNL_PLASTICITY=fibre in the environment.
+  - Model-a's gravity changes moved Ex22's T1 from 0.97479 s to 0.98347 s (IMK) and from 0.97383 s to 0.97296 s
+    (fibre).
+
+Tests: `tests/test_scopefix_integrate_followups.py`.
+
+## C1 items
+
+Branch `fix/nl-scope-c1` (base 18dbd26, the integration commit before F1-F11). Implementer: Steltic Nonlinear ·
+nlfix-c1. Item definitions: job nl-method-summary `c1/C1_proposed_repo_fixes.md` and `c1/C1_constants_check.md`.
+Grounding: plans c1-SNL-001a / c1-SNL-001b (and their retries), the c1-check grounding closure (plans c1-SNL-002x), and
+earlier plans named per item. Spec text is paraphrased only. C1-20 is done by the integrator in F9.
+
+- **C1-11 (ASCE 7-22 16.4.1.1 item 4; grounded: plan c1-SNL-001a q14).** Default ON. The per-record unacceptable-response
+  screen now counts a record whose gravity-beam shear-connection rotation (the record's peak storey drift of the
+  storey below the beam level, the B20 measure) exceeds `gravity_system.connection_rotation_capacity_rad`. With no
+  capacity supplied (the B20 USER DECISION, repository default null) item 4 is reported NOT EVALUATED and counts
+  nothing; `unacceptable_response.item4_gravity_connections.apply = false` switches the count off (disclosed). Effect:
+  none at the defaults; with a capacity supplied it can only add unacceptable records.
+- **C1-12 (16.4.1.1 item 6; grounded: plan c1-SNL-001a q14).** Default ON. For h_n > 240 ft a record whose residual
+  drift in any storey exceeds 0.015 h_sx is an unacceptable response (`unacceptable_response.residual_drift_item6`:
+  height_ft 240, limit 0.015). This is separate from the 16.4.1.3 suite-mean residual check (0.01 h_sx), which is
+  unchanged. Effect: buildings over 240 ft only; can only add unacceptable records. The verdict records both items
+  (`verdict.unacceptable_item4` / `unacceptable_item6`) and the NLRHA report prints them.
+- **C1-13 (ASCE 7-22 16.2.4 near-fault orientation; grounded: plans nlfix-nlrha-001 q11, c1-SNL-001a q08; 11.4.1
+  definition c1-SNL-002a q14).** Default ON. The tool does not rotate pairs to fault-normal / fault-parallel. Where the
+  package's site hazard (`nlrha hazard`, near-fault screen) says the site is near-fault, `gm_scaling.json` records
+  `near_fault` and the suite check "16.2.4 near-fault rotation NOT applied" makes the verdict INCOMPLETE
+  (`orientation.near_fault_rotation.on_near_fault` = "incomplete", default; "stop" stops the run before analysis).
+  Effect: verdict wording only, located near-fault sites only; none for the unlocated example buildings.
+- **C1-14 (ASCE 7-22 16.3.2 names L; grounded: plan c1-SNL-001a q09).** Default changed (the clause names L). The
+  NLRHA gravity no longer applies 0.5 x 0.40 of the ordinary roof live load Lr; occupiable roofs (cfg
+  `occupied_roof_levels`) are L at their `Lr_by_level` / Lr value (80 % factor above 100 psf). Option
+  `gravity.include_roof_live = true` reproduces earlier builds (disclosed in `split.basis.roof_live_in_L`). Effect:
+  slightly less roof gravity (about 0.2 x 20 psf = 4 psf on roof bays): marginally less P-Delta and column compression,
+  slightly more net tension in Eq. 16.4-2; the 16.3.2 no-live exception ratio falls slightly.
+- **C1-15 (D / QD = dead load; grounded: plans c1-SNL-001a q09, c1-SNL-001b q26).** Default changed, both NLRHA and
+  NSP. D (16.3.2) and QD (ASCE 41-23 7.2.3.1) are the recorded seismic weight less the HR seismic-weight-only
+  partition allowance (cfg `seismic_mass_only`, psf x the framed level area). Lumped equipment (`seismic_weight_kip`)
+  is kept as dead load (stated). Storage-live and >45 psf snow shares of the seismic weight are not removed and are
+  listed as open items ("seismic weight used as D" for those shares). Options: `gravity.dead_load_basis` (ch16) and
+  `gravity_for_pushover.dead_load_basis` (hinge params) = "seismic_weight" restore earlier builds. Seismic mass is
+  unchanged. Effect: only where cfg carries `seismic_mass_only` (typically 10 psf): less gravity in both analyses,
+  slightly less P-Delta and column compression, net tension (16.4-2) slightly more critical. Note for integration: F2
+  edits `gravity_expression`; its "QD = recorded seismic weight" wording should defer to the C1-15 basis appended in
+  `gravity_loads`. Existing job copies of `ch16_params.json` must add the new gravity keys.
+- Tests: `tests/test_scopefix_c1_gravity.py`; `tests/test_nlrha_fixes.py` and `tests/test_nl_r2_06_roof_levels.py`
+  keep their Lr-included sums through `include_roof_live = true` and also check the new default.
+- **C1-18 (ASCE 7-22 16.1.2 record; grounded: plan c1-SNL-001a q25).** Documentation. `ch16_params.json`
+  `linear_analysis.further_relief` and a new row of section 7 of the 16.1.4 criteria document record that for RC I-III
+  the 12.12.5 limits are relieved too, that deformation-sensitive nonstructural components are designed for two thirds
+  of the mean NLRHA drifts where these exceed 150 % of the 12.12.1 limits, and that A_x may be 1.0 where accidental
+  torsion is modelled. Effect: none on results.
+- **C1-25 (16.2.2 open item in the verdict).** Wording. The NLRHA verdict table carries a "Ground-motion selection
+  (16.2.2)" row: with a generic record set and no site disaggregation it reads OPEN ITEM (tectonic regime, magnitudes
+  and distances not checked); with `nlrha hazard` it states the disaggregation ranking. Reported, not judged. Effect:
+  none on results.
+- **C1-19 (ASCE 7-22 / ASCE 41-23 Eq. 7-34 alpha_P-Delta; grounded: plan c1-SNL-001b q42).** Default changed
+  (modelling correction, disclosed). alpha_P-Delta = minus the LARGEST storey stability coefficient at the elastic step
+  (theta_j = P_j Delta_j / (V_j h_j): NSP gravity at and above the storey, pattern storey shear, storey drift), not the
+  first storey's. `nsp.alpha_pdelta_storey = "first"` restores earlier builds; other values are rejected (B25). The NSP
+  table prints alpha_P-Delta, its storey and basis, alpha_2, lambda and alpha_e. Effect: alpha_P-Delta can only become
+  more negative, so mu_max can only fall and NSP permission (7.3.2.1 item 1) becomes harder; delta_t is unchanged.
+  Small for regular frames; larger for soft or flexible upper storeys (Ex20 most exposed).
+- **C1-21 (ASCE 41-23 Table 2-5 nonstructural levels; grounded: plan c1-SNL-001b q48).** Wording. The pushover report
+  (component acceptance section) and README state that only the structural BPON levels are evaluated; the BPON
+  nonstructural levels (deemed met at BSE-2N through the ASCE 7 provisions for new nonstructural components) are
+  outside the tool. Effect: none on results.
+- **C1-22 (Damage Control rule; grounded: plan c1-SNL-001b q49 Table 2-1, q51 Section 7.5.3.2.2).** USER DECISION,
+  option. `nsp.dc_rule` = "lower_of_both" (default, earlier builds: lower of half-way IO-LS and the a point) or
+  "a_point" (the a point alone, the nonlinear-procedure clause; half-way IO-LS where a backbone has no a point, e.g.
+  braces). Validated (B25), recorded in each acceptance block (`dc_rule`) and stated in the report for RC III. The
+  module docstring (C1-20) is the integrator's F9 and is not edited here. Effect: none at the default; "a_point" is
+  less conservative where a > (IO+LS)/2. RC III only (none of HR13 / Ex20 / Ex24).
+- **C1-24 (ASCE 41-23 7.5.3.2.3 lower gamma-chi; grounded: plans c1-SNL-001b q52, nlfix-nsp-001 q13/q14).** Default
+  ON (spec requirement). Reduced to the NSP EBF-brace check (`ebf_brace_fc_nsp`): the Eq. 7-41 check is repeated with
+  gamma chi = 1.0 and the larger D/C kept (`gamma_chi_governing` per performance level). The column half was already
+  in `pushover/column_fc.py` on this base (check repeated with gamma chi = 1.0, larger D/C kept); since the D/C is
+  affine in gamma chi, the two ends bound it. Effect: EBF braces only; D/C can only rise, where the seismic action
+  reduces the brace's gravity force.
+- **C1-14 / C1-15 follow-up (Admin ruling).** `gravity_expression` now states the C1-15 QD basis itself (QD = dead
+  load of the level ...), instead of "recorded seismic weight". The B36 loader stays strict; its error now lists the
+  missing rule keys by name and says to copy them from `nlrha/ch16_params.json` (B36 is new in this PR, so no job copy
+  predates the C1 keys).
+- **C1-10 (two spectrum routes; user decision 2026-12-11: "steltic needs to have both routes"; grounded: plans
+  c1-SNL-002a q09-q17 via the c1-check closure, nlfix-c1-001 q1-q3).** New module `nlrha/spectrum_route.py`.
+  - Multi-period route, DEFAULT whenever multi-period values are available (ASCE 7-22 11.4.5 / 11.4.5.1 / 11.4.6 /
+    16.2.1.1; ASCE 41-23 2.3.2 / 2.3.2.1): the 22 USGS MCE_R ordinates + T_L from a job file (`--spectrum-file`), a
+    site (`--lat/--lon` + `--site-class`, the existing USGS design-maps call) or the package's `site_hazard.json`.
+    Linear interpolation in T and Sa; above 10 s Sa(10) 10/T to T_L and Sa(10) 10 T_L/T^2 beyond, as printed (with
+    T_L <= 10 s a step down just past 10 s, flagged in the route notes). NLRHA Method 1 target = the MCE_R ordinates
+    (1.5 x 2/3). NSP: BSE-2N = the MCE_R ordinates, BSE-1N = 2/3 of them (ASCE 41 has no 2/3 factor; 2.3.1.1 /
+    2.3.1.2); the higher-mode check uses the same spectrum; S_XS / S_X1 by ASCE 7-22 21.4 (2.3.2.1 sends them there).
+  - Lambda of Eq. 7-34 on the multi-period route: S_X1 at BSE-2N by 21.4; window 1-2 s (v_s > 1,450 ft/s) or 1-5 s;
+    where v_s is not known (job file without vs30) the 1-5 s window is taken -- the larger S_X1, conservative reading,
+    accepted by Admin, USER DECISION listed. Lambda values per the PDF reading of Eq. 7-34 (QFM repairs-log entry 153;
+    corpus defect not repaired).
+  - Two-period route (fallback, 11.4.5 Exception 2 / ASCE 41-23 2.3.2.2): only where no multi-period values exist
+    (e.g. every unlocated exYY job); the reason is recorded and printed. A site that is given but cannot be fetched
+    STOPS the run (pushover, nlrha, snl); `--allow-two-period-fallback` proceeds on two-period with the failure
+    disclosed in bold. `nlrha --target code` / `pushover --two-period` / `snl --target code` force two-period as an
+    explicit, disclosed choice.
+  - Recorded: `gm_scaling.json` and `nlrha_package.json` (`ground_motions.spectrum_route`), `pushover_package.json`
+    (`spectrum_route`; per level `spectrum_route`, `SXS_SX1_basis`, `lambda_basis`), `snl_summary.json`
+    (`spectrum_route`) and printed in the NLRHA report (section 2 row, section 3 note with the ordinates), the NSP
+    report (site item with the ordinates; NSP-table rows), the 16.1.4 criteria document (section 4) and
+    `four_analyses.html` disclosures (with a warning when the NSP and NLRHA routes differ). `snl run --lat/--lon`
+    fetches once and writes `<job>/spectrum_multi_period.json`, passed to both analyses.
+  - DEFAULT CHANGES: `--target` default `code` -> `auto`: a located job that already has `nlrha/site_hazard.json`
+    now scales to the multi-period target, and its NSP uses it too. The existing `--target mcer` path now interpolates
+    linearly with the long-period rule instead of log-log and flat beyond the last ordinate: on a sample spectrum the
+    target moves by -0.5 % to +6 % between ordinates (higher on the descending branch -> scale factors up by a few
+    percent), and is lower beyond 10 s (0.73 / 0.56 / 0.36 of the old flat value at 10.5 / 12 / 15 s, T_L 8 s) --
+    relevant only where 1.2 x 2 T_max exceeds 10 s. The conditional-spectrum path (`--target cs`, Method 2) is unchanged.
+  - Effect for HR13 / Ex20 / Ex24 and every exYY job: none (no site, two-period under Exception 2, now stated). The
+    USGS call stays a data call; no run-time specification retrieval was added (B37). Tests mock the fetch.
+  - Tests: `tests/test_scopefix_c1_spectrum.py` (interpolation and long-period rule, 21.4, route priority,
+    Exception 2 disclosure, fetch failure stops / warns with the flag, NLRHA scale factors and NSP Sa / delta_t differ
+    by route, BSE-1N = 2/3 BSE-2N, snl fetches once).
+- **C1-16 (Table 12.12-1 row behind the 16.4.1.2 drift limit; grounded: plan c1-SNL-001a q17, c1-SNL-002a q03/q04
+  via the c1-check closure).** `acceptance.drift_table_row`: default unchanged -- the 'all other structures' row
+  (16.4.1.2 sends every system in scope there). New opt-in `ch16 transient_drift.table_12_12_1_row =
+  "four_story_partitions"` (USER DECISION) takes the row for structures of four stories or less whose interior walls,
+  partitions, ceilings and exterior walls are designed for the story drifts (0.025 / 0.020 / 0.015 h_sx, RC I-II / III
+  / IV), applied only where the model has <= 4 stories (otherwise the default row with a note); the row and its
+  condition are printed in the drift-figure caption and the criteria document. The 12.12.1.1 rho division is NOT
+  added: user decision 2026-12-11, "Don't add" -- it is a Chapter 12 design-drift rule that 16.4.1.2 does not cite;
+  the limit stays 2 x Table 12.12-1 with no option (`limits.rho_division_12_12_1_1 = false` recorded). Effect: none by
+  default. Test: `tests/test_scopefix_c1_drift.py`.
+- **C1-17 (tall-building floor; grounded: plan c1-SNL-002a q08, QFM original-PDF check; commentary C16.4.1.2).** No
+  value change. User decision 2026-12-11: "Keep 0.03 hsx (Recommended)". The floor stays 0.03 h_sx and no hn setting is
+  added. Paraphrased explanation in `acceptance.drift_limits`, `ch16 transient_drift.tall_floor_note`, the NLRHA
+  drift-figure caption and the criteria document: the standard prints the floor as 0.03 hn, the commentary describes it
+  as 0.03 h_sx, no errata is available locally; the h_sx reading is the conservative one and the two coincide below
+  hn of about 240 ft (Ex20 161 ft, Ex24 132 ft unaffected). Open item for the user: check the online ASCE 7-22 errata.
+- **C1-23 (column action classes; grounded: plan c1-SNL-002a q01, q02 -- AISC 341-22 Tables A-1.7.1 / A-1.7.2,
+  PDF-checked row by row; Appendix 1 table titles pdf 231-233).** `ch16 force_controlled.action_class.columns` default
+  `ordinary` -> `critical` (and the code fallback): column axial force is force-controlled and Critical at any
+  P_G/P_ye, column flexure Critical where P_G/P_ye > 0.6 (the only case the tool checks column flexure as
+  force-controlled). User decision 2026-12-11: "Use SCBF by analogy (Recommended)" -- OCBF, OMF and IMF take the Table
+  A-1.7.2 (SCBF) rows, labelled "applied by analogy (no AISC 341 App. 1 table for this system)"
+  (`acceptance.fc_class_basis`, recorded as `verdict.fc_action_classes.table_basis` and printed with the action
+  classes). Effect: none numerically (phi 0.90 for Critical and Ordinary; 16.4.1.1 item 3 counts both); labels change
+  from "ordinary" to "critical". A job copy that sets columns = ordinary keeps it (engineer's designation). The NSP
+  already treats column axial force as Critical (`nsp.column_axial_criticality`). Tests: `test_scopefix_c1_drift.py`
+  (C1-23 test); `test_scopefix_nlrha_core` / `test_scopefix_nlrha_report` updated for the new default label.
+
+## User default decisions 2026-12-11
+
+Decisions the user made through Admin on 2026-12-11. Each one is its own commit. The user's choice is quoted.
+
+- **(a) B29 acceptance rounding. User's choice: "Default 2 decimals (Recommended)".**
+  - Acceptance checks are judged at 2 decimals, half-up, by default (`acceptance_rounding.DEFAULT_DECIMALS = 2`): a
+    D/C below 1.005 passes, and a φsλu of 0.995 or more passes.
+  - Applies to:
+    - the NSP level verdict, including the B7 force-controlled columns and the EBF braces;
+    - the NLRHA 16.4 suite checks, including force-controlled actions and the B20 gravity-system columns and
+      connection rotations;
+    - the DDM φsλu ≥ 1 check.
+  - Unrounded judging remains available explicitly: `--acceptance-decimals none` or `--acceptance-unrounded`.
+    Sub-processes inherit it through SNL_ACCEPTANCE_DECIMALS=none.
+  - Every verdict prints the basis together with the computed and judged values.
+  - The 16.4.1.1 per-record classification is not rounded.
+  - Effect: checks between 1.000 and 1.005 (and φsλu from 0.995 to 1.000) now pass. Nothing else changes, and run
+    time is unchanged.
+- **(b) B1 NLRHA per-record force-controlled counting. User's choice: "ON, alongside mean check (Recommended)".**
+  - The default stays ON (`force_controlled.per_record_unacceptable.apply = true`, 16.4.1.1 item 3): a single
+    record's force-controlled exceedance is an unacceptable response. RC I/II allows 1 of 11.
+  - The 16.4.2.1 suite-mean check still governs element acceptance.
+  - The report's verdict table now shows the two as separate rows: "Force-controlled actions — per record (16.4.1.1
+    item 3 ...)", which lists the records, and "Force-controlled columns — suite mean (16.4.2.1; governs element
+    acceptance)". Before this change the per-record figure was a footnote under the unacceptable-response count.
+  - The ch16_params note records the decision.
+  - Effect: none beyond the merged B1 behaviour (default unchanged). Run time unchanged.
+- **(c) B14 DDM transfer gate for moment frames. User's choice: "Stubs + scissors panel zones (Recommended)".**
+  - `steltic_ddm run` now defaults to `--panel-zones scissors`, with elastic springs K = G tp dc db and the HR
+    doublers. The 0.05 L rigid end stubs stay on, and the gate tolerance stays at 5 %.
+  - Springs are built only at moment-connected joints. Braced frames with pinned beams and CFS portals are
+    unaffected.
+  - `--panel-zones rigid` restores the earlier joints. The class default of GMNIAModel (direct construction) is
+    unchanged.
+  - On the synthetic one-bay SMF frame, stubs alone fail the gate (ratio 0.929) and the default combination passes
+    (1.005); there is a test.
+  - Effect on results:
+    - Moment frames have more lateral flexibility, which moves the analysed model back towards the design model.
+      λu under lateral combinations falls slightly; gravity combinations are barely affected.
+    - Moment-frame packages that failed the gate with stubs alone now pass.
+  - Run time: one zeroLength spring per moment joint plane, a few per cent.
+- **(d) "Turn all on by default", B9 part.**
+  - Gusset springs: `brace_axial.physical_theory.gusset.mode` now defaults to `springs`. The springs are built
+    wherever the parameter file gives gusset geometry or K. No value is assumed.
+    - HR packages do not record gusset geometry, so the ends stay pinned by default.
+    - The model warnings say so once per section; the note was previously repeated for every brace.
+  - Round HSS and W physical-theory braces: not changed, because there is no defensible default. The literature this
+    repository cites (Hsiao et al. 2012) gives eps0 for rectangular HSS only, and the model-b branch supplies no
+    values. They become physical-theory braces whenever `round_hss` / `w_shape` eps0 (or eps0_expr), m and a source
+    are supplied; otherwise they remain Hysteretic trusses, which is disclosed.
+  - Effect: none for HR packages as delivered. Where geometry is supplied, buckling loads rise (end restraint) and
+    post-buckling hinging moves toward the gussets.
+  - Run time: one extra zeroLength material per pinned end where the springs are used; negligible.
+- **(d) "Turn all on by default", B19 / B17 / B22 / B21 part.** The thresholds were checked with plan
+  nlfix-defaults-001 (Query file manager; evidence in the job folder).
+  - **B19, records per event: ON with 4.**
+    - The standard's 16.2.2 sets no limit. ASCE 7-22 Commentary C16.2.2 (pdf 841, printed 780; non-mandatory)
+      considers a limit of three or four motions per event reasonable for most cases, and 4 (the upper value) is
+      the default.
+    - `--max-records-per-event 0` or `selection.max_records_per_event = null` removes the limit.
+    - `snl run` now forwards an explicit 0; before, 0 was dropped as falsy.
+    - Effect: none on the shipped P-695 far-field set (at most 2 pairs per event). With a project library that has
+      many records from one event, the ranking skips to the next record, so selection and scale factors can change.
+    - Run time: unchanged.
+  - **B17, collapse-drift stop: NOT turned on, because there is no defensible default.**
+    - Neither the standard nor the commentary gives a fixed collapse drift ratio (q3/q4). 16.4.1.1 only states the
+      relative rules: non-convergence, peak drift above 150 % of the permissible mean, and residual drift above
+      0.015 hsx over 240 ft.
+    - Any value would be invented. The option stays available with an engineer-supplied drift.
+  - **B22, DDM λu deformation cap: NOT turned on, because there is no defensible default.**
+    - AISC 360-22 App. 1 1.3.2 / 1.3.3 and the commentary give no numeric strain or drift cap (q5/q6). The commentary
+      takes the strength at the peak of the load-deflection curve.
+    - The option stays available with an engineer-supplied cap.
+  - **B21, DDM panel zones: ON** through (c).
+
+- **User decision on the three items left off, 2026-12-11: "Keep them off".** B17 (the collapse-drift stop), B22 (the DDM lambda_u caps) and the round-HSS / W physical-theory braces stay OFF by default. Each switches on only when an engineer supplies a value and its source. For these three items this replaces the earlier "Turn all on by default". No code change was needed.

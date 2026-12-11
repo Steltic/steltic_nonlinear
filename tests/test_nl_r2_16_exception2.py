@@ -14,6 +14,9 @@ NS = types.SimpleNamespace
 
 def _ch16(mode=None):
     ch = json.load(open(os.path.join(ROOT, "nlrha", "ch16_params.json")))
+    # B1 (scope fix 2026-12): these tests examine the suite-level 16.4.2.1 equations on identical records; the per-record
+    # unacceptable-response count (16.4.1.1 item 3) is tested in tests/test_scopefix_nlrha_fc_classes.py
+    ch["force_controlled"]["per_record_unacceptable"]["apply"] = False
     if mode:                                                          # NL-R2-16 (round 4, Ch. 16 column check)
         ch["force_controlled"]["column_flexure_interaction"] = mode
     return ch

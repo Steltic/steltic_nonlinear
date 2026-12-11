@@ -21,7 +21,9 @@ DEFAULT_TOL = 0.10
 DEFAULT_MAX_RUNGS = 4
 
 # Keys compared with relative numeric tolerance (per analysis).
-NSP_KEYS = ("T1", "Vy", "Vpeak", "delta_t")
+# B23: both directions; the period is the effective period Te of the NSP (ASCE 41), labelled as such. The legacy
+# single-direction keys stay in the tuple for rows written before the fix (missing keys are skipped).
+NSP_KEYS = ("Te_X", "Vy_X", "Vpeak_X", "delta_t_X", "Te_Y", "Vy_Y", "Vpeak_Y", "delta_t_Y", "T1", "Vy", "Vpeak", "delta_t")
 # Legacy combined NLRHA keys (suite + FC) — kept for evaluate_ladder_step callers.
 NLRHA_KEYS = ("mean_drift_max", "roof_mean_X", "roof_mean_Y", "worst_FC_DC")
 NLRHA_SUITE_KEYS = ("mean_drift_max", "roof_mean_X", "roof_mean_Y", "n_ok", "n_records", "n_unacceptable")
@@ -29,9 +31,13 @@ NLRHA_FC_KEYS = ("worst_FC_DC",)
 NLRHA_STABLE_KEYS = ("ACCEPTABLE", "n_unacceptable")  # legacy stability check
 DDM_KEYS = ("lambda_u", "lambda_G", "phi_s_lambda_u")
 
-# Gate A: ≥10 of 11 Ch.16-accepted (≤1 unacceptable).
+# Gate A: ≥10 of 11 Ch.16-accepted (≤1 unacceptable) -- the RC I/II defaults. B15: a metrics row that carries the
+# verdict's `unacceptable_allowed` (ch16_params.json unacceptable_response by Risk Category: I/II 1, III 0, IV 0) and
+# the suite size uses those instead; incomplete (time-out) and not-run records are NOT accepted (one rule with the
+# nlrha CLI verdict).
 NLRHA_MIN_ACCEPTED = 10
 NLRHA_MAX_UNACCEPTABLE = 1
+NLRHA_MIN_SUITE = 11
 # Gate B: FC D/C acceptance threshold.
 NLRHA_FC_DC_LIMIT = 1.0
 
@@ -129,7 +135,8 @@ def _n_accepted(metrics: Mapping[str, Any]) -> Optional[int]:
     if n_rec is None or n_un is None:
         return None
     try:
-        return int(n_rec) - int(n_un)
+        # B15: incomplete (time-out) records are not accepted
+        return int(n_rec) - int(n_un) - int(metrics.get("n_incomplete") or 0)
     except (TypeError, ValueError):
         return None
 
@@ -137,14 +144,33 @@ def _n_accepted(metrics: Mapping[str, Any]) -> Optional[int]:
 def gate_a_suite(
     metrics: Mapping[str, Any],
     *,
-    min_accepted: int = NLRHA_MIN_ACCEPTED,
-    max_unacceptable: int = NLRHA_MAX_UNACCEPTABLE,
+    min_accepted: Optional[int] = None,
+    max_unacceptable: Optional[int] = None,
 ) -> dict:
-    """Gate A — suite / 10/11: ≥min_accepted Ch.16-accepted (≤max_unacceptable).
+    """Gate A — suite: at least (suite size − allowance) records Ch.16-ACCEPTED.
+
+    B15: the allowance is the row's `unacceptable_allowed` (from the verdict: ch16_params.json by Risk Category),
+    else `max_unacceptable`, else 1 (RC I/II); the suite size is the row's `n_suite` (records planned), else
+    n_records, never below 11 (16.2.2). Accepted = completed AND acceptable: incomplete (time-out), not-run and
+    unacceptable records are not accepted (`n_accepted` from metrics.from_nlrha). Explicit `min_accepted` overrides.
 
     Returns dict with passed, n_accepted, n_unacceptable, n_records, locked_edps
     (suite EDP snapshot when passed, else None).
     """
+    allowed = metrics.get("unacceptable_allowed")
+    try:
+        allowed = int(allowed) if allowed is not None else None
+    except (TypeError, ValueError):
+        allowed = None
+    if max_unacceptable is None:
+        max_unacceptable = allowed if allowed is not None else NLRHA_MAX_UNACCEPTABLE
+    n_suite = metrics.get("n_suite") or metrics.get("n_records")
+    try:
+        n_suite = max(int(n_suite), NLRHA_MIN_SUITE) if n_suite is not None else NLRHA_MIN_SUITE
+    except (TypeError, ValueError):
+        n_suite = NLRHA_MIN_SUITE
+    if min_accepted is None:
+        min_accepted = n_suite - int(max_unacceptable)
     n_rec = metrics.get("n_records")
     try:
         n_rec_i = int(n_rec) if n_rec is not None else None
@@ -159,17 +185,9 @@ def gate_a_suite(
 
     # Prefer explicit counts; also accept ≤1 unacceptable when n_records known as 11.
     passed = False
+    n_inc = int(metrics.get("n_incomplete") or 0); n_nr = int(metrics.get("n_not_run") or 0)
     if n_acc is not None and n_acc >= min_accepted:
         passed = True
-    elif n_un_i is not None and n_un_i <= max_unacceptable and (
-        n_rec_i is None or n_rec_i >= min_accepted
-    ):
-        # ≤1 unacceptable and enough records to imply ≥10/11 when n_records≥10
-        if n_rec_i is not None and (n_rec_i - n_un_i) >= min_accepted:
-            passed = True
-        elif n_rec_i is None and n_un_i <= max_unacceptable:
-            # incomplete row — do not pass without accepted count
-            passed = False
 
     locked = None
     if passed:
@@ -182,6 +200,13 @@ def gate_a_suite(
         gate="A",
         name="suite_10_of_11",
         passed=passed,
+        n_suite=n_suite,
+        unacceptable_allowed=int(max_unacceptable),
+        risk_category=metrics.get("risk_category"),
+        n_incomplete=n_inc,
+        n_not_run=n_nr,
+        rule=("accepted (completed, acceptable) >= %d of %d (allowance %d%s); incomplete / not-run records are not accepted"
+              % (min_accepted, n_suite, int(max_unacceptable), (", RC %s" % metrics["risk_category"]) if metrics.get("risk_category") else "")),
         n_accepted=n_acc,
         n_unacceptable=n_un_i,
         n_records=n_rec_i,

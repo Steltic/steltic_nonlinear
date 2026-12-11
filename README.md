@@ -51,7 +51,7 @@ four-analyses narrative.
 
 See [`docs/PRODUCT_DEFAULTS.md`](docs/PRODUCT_DEFAULTS.md) (rules 1–9) and [`docs/FIBRE_MESH_CONVERGENCE.md`](docs/FIBRE_MESH_CONVERGENCE.md).
 
-- **NSP / HR DDM:** fibre + mesh 10%
+- **NSP / HR DDM:** fibre; the 10 % mesh rule applies only under `snl mesh-converge`. `snl run` makes one run (NSP at rung M1: nseg 4, nip 5; DDM at the CLI mesh: nsub 2/2/4, nip 5) — not mesh-converged, and the record says which was run
 - **NLRHA:** ModIMK → PZ×1 → fibre+mesh; dual-gate; mesh-converge early abort on 2 NC once the 16.4.1.1 allowance is exceeded (plain `nlrha run`: full suite; records not run are always listed)
 - **CFS DDM:** Tier 2 fidelity gate (no shell)
 
@@ -97,15 +97,58 @@ python -m snl report  examples/Ex22_SMF
     python -m snl feedback <job> [--loop ...] [--run]   # the three loops back to HR Steel
 
 ```
-python -m snl run <package.zip | folder> [--out DIR] [--steltic-engine DIR] [--params job_hinge_params.json]
+python -m snl collect <job folder> [--out hinge_params_collected.json]                  # FIRST: pre-run grounding (below)
+python -m snl run <package.zip | folder> [--out DIR] [--steltic-engine DIR] [--params job_hinge_params.json] [--no-collect]
                   [--only pushover nlrha ddm] [--skip ...] [--parallel 2]
                   [--site-class D] [--risk-category IV] [--n-records 11] [--dt 0.01] [--integrator hht|newmark]
-                  [--tail auto|fine_step|arclength|none] [--post-cap-ratio 0.5] [--no-block]
-python -m snl report  <job folder>        # four_analyses.html + snl_summary.json + the viewer hub from what exists
+                  [--tail auto|fine_step|arclength|none] [--post-cap-ratio 0.5] [--no-block] [--acceptance-decimals N]
+python -m snl report  <job folder> [--acceptance-decimals N]   # four_analyses.html + snl_summary.json + the viewer hub from what exists
 python -m snl inspect <package.zip | folder>
-python -m snl review  <job folder> [--focus "..."] [--no-standards] [--max-searches 8]   # the model's review (below)
+python -m snl review  <job folder> [--focus "..."] [--no-standards] [--max-searches N]   # the model's review (below); N = 0 (default) is no cap
+python -m snl revise  <job folder>                                                       # after review: retrieve and record clause citations (below)
 python -m snl confirm <job folder> [--check] [--json] [--by NAME] [--note TEXT]          # user-designed building (below)
 ```
+
+**Grounding: how the component parameters reach the standards (`snl collect`).** The repository
+`pushover/hinge_params.json` is a placeholder (`verified: false`). Before `snl run`, `snl collect` is the pre-run
+grounding step; the hub runs it as "Collect specification values", with `RAG_API_URL` pointing at the Query file
+manager's `rag_server.py`, and keeps Run analyses closed until it succeeds. The code is here (`snl/collect.py`):
+
+- **What it covers -- four groups only:** `material` (R<sub>y</sub>, AISC 341-22 Table A3.2 / AISC 342-22 Table A5.2),
+  `beam_flexure` (AISC 342-22 Table C5.5 for FR moment connections, else Table C2.2), `column_flexure`
+  (Table C3.6 and Sec. C3.4a) and `brace_axial` (Table C3.4, with Table A3.2 for the brace R<sub>y</sub>). Every other
+  value -- `nsp` (C<sub>m</sub>, C<sub>1</sub> site factor *a*, hazard levels, K<sub>e</sub> fraction, push extent), `gravity_for_pushover`, `numerics`, `fema_p695`, `panel_zones`, BRB / EBF and cyclic
+  deterioration groups, and the constants coded in the engines (C<sub>0</sub>, C<sub>2</sub>, K<sub>e</sub> at 0.6 V<sub>y</sub>, the BPON
+  table, Q<sub>G</sub>, the Chapter 16 rules in `nlrha/ch16_params.json`, φ = 0.9) -- is a template value or hard-coded;
+  Collect does not read it and no code compares it with the standard at run time.
+- **How:** the lookups are fixed exact ids (no model chooses what to search); a passage is used only when its
+  document and returned table / section / equation id equal the request (others are recorded as not found); the
+  row is chosen from the building; a model transcribes `{value, quote}` per field; the program
+  accepts a value only when the quote occurs in the passages and every number of the value is in the quote, then
+  validates each group (shape, ranges, ordering, a source naming a table and a page). Table C3.6 is read by the
+  program itself where the converted cells allow exactly one reading.
+- **Outputs (job folder):** `hinge_params_collected.json` with `verified: true` only when every needed group
+  passed, else `hinge_params_collected.partial.json`; `collect_evidence.json` (building facts, every search and
+  passage, problems, `not_found`); `collect_transcript.jsonl`; a dated "snl collect" section appended to
+  `retrieval_log.md` (never overwritten). Without a model connection (MOCK) Collect warns loudly and writes only
+  the `.partial` file with `verified: false`.
+- **`snl run`** uses `--params` if given, else `<job>/hinge_params_collected.json`, else the placeholder;
+  `--no-collect` runs on the placeholder on purpose and the reports say the values were not collected. At run time
+  only provenance is checked (unquoted, template or MOCK fields turn the red UNVERIFIED banner on), never numbers.
+- **States:** *verified* -- values read from the converted standard with table and page; *grounded* -- `snl revise`
+  retrieved and cited a clause per group but did not read values from it ("retrieval is not the check");
+  *unverified* -- placeholders.
+- **The agent route** (QFM plans, then a job parameter file passed with `--params`) is the manual equivalent and
+  covers more than Collect does (see `skills/Skill_SNL_PACKAGED.md`, steps 1-2).
+
+**Acceptance rounding.** The checks are judged at 2 decimals, half-up, by default (user default decision
+2026-12-11): a computed D/C below 1.005 passes, a φ<sub>s</sub>λ<sub>u</sub> of 0.995 or more passes. This applies to the
+pushover level verdict (including the force-controlled column check), the NLRHA 16.4 suite checks (including the
+gravity-system checks) and the DDM φ<sub>s</sub>λ<sub>u</sub> ≥ 1 check. `--acceptance-decimals N` (on `snl run`, `snl
+report`, `pushover run`, `nlrha run/report`, `steltic_ddm run/report`) sets another number of decimals;
+`--acceptance-decimals none` (or `--acceptance-unrounded`) judges unrounded, as earlier builds did. The consoles
+print computed and judged values and the reports disclose the setting. It is a practice setting, not a
+specification rule.
 
 **User-designed building.** A package HR Steel built in build-only mode (a building the user designed, modelled as
 given: `provenance.json` beside `cfg.py`) must be confirmed before the long runs: `snl confirm` checks that nothing is
@@ -164,7 +207,7 @@ reasoning stream). Model `MOCK` writes the review offline from the evidence alon
 searches. While it works the step prints one JSON event per line — `reasoning`, `token`, `tool`, `tool_result`,
 `milestone`, `status`, `usage` — which the hub shows the way it shows HR Steel and CFS: the model's text on the run
 line, its reasoning in the separate box, one line per search. `--focus` puts the engineer's question first;
-`--no-standards` skips the corpus; `--max-searches` caps the tool calls (8 by default).
+`--no-standards` skips the corpus; `--max-searches N` caps the tool calls (default 0: no cap).
 
 The search carries the retrieval skill HR Steel's tool has (`snl/rag.py`), so a zero-hit answer is never left
 for the model to interpret. Before the first search the server's `/healthz` says which documents the corpus on

@@ -11,6 +11,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from . import params_schema as _PS, performance as _PF, postprocess as _PP
+from . import acceptance_rounding as _AR
 
 CSS = """
 body{font-family:Georgia,'Times New Roman',serif;max-width:1050px;margin:32px auto;padding:0 20px;color:#1b1b1b;line-height:1.45}
@@ -226,6 +227,8 @@ def write(outdir, pkg, prm, runs, results, gravity_table, hinge_stats, elapsed_s
                     "s" if len(pending) > 1 else "", "" if len(pending) > 1 else "es"))
     H.append('<div class="note"><b>Not for construction.</b> Prototype output produced by an AI-driven tool from an automatically converted '
              'analysis model. Every result must be independently checked and sealed by a licensed professional engineer.</div>')
+    if _AR.decimals() is not None:                             # B29: a practice setting, disclosed
+        H.append('<div class="note"><b>Acceptance rounding:</b> %s. D/C values are shown as computed.</div>' % _AR.basis())
     if hinge_stats and hinge_stats.get("model_warnings"):      # NL-02/03/10: element-model disclosures from the builder
         H.append('<div class="banner">MODEL LIMITATIONS / FALLBACKS<ul>%s</ul></div>' % "".join("<li>%s</li>" % w for w in hinge_stats["model_warnings"]))
 
@@ -272,7 +275,8 @@ def write(outdir, pkg, prm, runs, results, gravity_table, hinge_stats, elapsed_s
                     if str(hinge_stats.get("column_minor_axis", "hinge")).startswith("hinge") else
                     "ELASTIC (column_flexure.minor_axis_hinge = false)"))
     H.append("<h3>Gravity load present during the push: %s</h3><table><tr><th>Level</th><th>z (in)</th><th>Q<sub>D</sub> (kip)</th>"
-             "<th>0.25 Q<sub>L</sub> (kip)</th><th>Q<sub>G</sub> applied (kip)</th><th>column nodes</th><th>footprint (ft²)</th></tr>" % prm["gravity_for_pushover"]["expr"])
+             "<th>Q<sub>L</sub> (kip)</th><th>Q<sub>G</sub> applied (kip)</th><th>column nodes</th><th>footprint (ft²)</th></tr>"
+             % (prm["gravity_for_pushover"].get("expr_used") or prm["gravity_for_pushover"].get("expr", "")))     # scope fix B30: the applied expression
     for r in gravity_table:
         H.append("<tr><td>%d</td><td>%.0f</td><td>%.0f</td><td>%.0f</td><td>%.0f</td><td>%d</td><td>%d</td></tr>"
                  % (r["level"], r["z_in"], r["WD_kip"], r["QL25_kip"], r["QG_kip"], r["nodes"], r["area_ft2"]))
@@ -299,11 +303,20 @@ def write(outdir, pkg, prm, runs, results, gravity_table, hinge_stats, elapsed_s
                 ("C<sub>0</sub> (Γ<sub>1</sub>φ<sub>roof</sub>) · C<sub>1</sub> · C<sub>2</sub>", lambda n: "%.3f · %.3f · %.3f" % (n["C0"], n["C1"], n["C2"])),
                 ("Strength ratio μ<sub>strength</sub> = S<sub>a</sub>C<sub>m</sub>/(V<sub>y</sub>/W), Eq. (7-32)", lambda n: "%s (C<sub>m</sub> %s, %s)" % (_f(n["mu_strength"], 3), _f(n.get("Cm"), 2), n.get("Cm_basis", ""))),
                 ("μ<sub>max</sub> (Eq. 7-33, α<sub>e</sub> Eq. 7-34) → μ<sub>strength</sub> &lt; μ<sub>max</sub> (§7.3.2.1 item 1)?", lambda n: "%s → %s" % (_f(n["mu_max"], 2), _tag(n.get("nsp_strength_ok", n["nsp_permitted"]), "yes", "NO — use NDP"))),
+                ("α<sub>P-Δ</sub> in Eq. 7-34 (C1-19: governing storey) · α<sub>2</sub> · λ · α<sub>e</sub>",
+                 lambda n: "%s · %s · %s · %s<br><small>%s</small>" % (_f(n.get("alpha_PDelta"), 4), _f(n.get("alpha2"), 4), _f(n.get("lambda_nf"), 1), _f(n.get("alpha_e"), 4),
+                                                                   n.get("alpha_PDelta_basis") or "-theta of storey 1")),
                 ("Higher modes (§7.3.2.1 item 2): max story shear 90%-mass MRSA / first mode (limit 1.30)", _hm_txt),
                 ("<b>NSP applicability (§7.3.2.1)</b>", _nsp_txt),
-                ("<b>Target displacement δ<sub>t</sub> (in) · /H</b>, Eq. (7-29)", lambda n: "<b>%.2f</b> · %.2f%%" % (n["target_disp_in"], 100 * n["target_over_H"])),
+                ("Site class · a (Eq. 7-30) · T<sub>L</sub> (s)", _site_txt),
+                ("Spectrum route (C1-10) · S<sub>XS</sub>/S<sub>X1</sub> basis", lambda n: "%s (%s)<br><small>%s</small>" % (n.get("spectrum_route", "two_period"), n.get("spectrum_source", "—"), n.get("SXS_SX1_basis", "—"))),
+                ("λ (Eq. 7-34) from S<sub>X1</sub> at BSE-2N", lambda n: "%s (S<sub>X1</sub> %s g; %s)" % (_f(n.get("lambda_nf"), 1), _f(n.get("SX1_BSE2N"), 3), n.get("lambda_basis", "—"))),
+                ("C<sub>1</sub>, C<sub>2</sub> lower bound 1.0 (option; Eqs. 7-30/7-31 print none)", lambda n: ("applied (unfloored %.3f · %.3f)" % (n.get("C1_unfloored", n["C1"]), n.get("C2_unfloored", n["C2"]))) if n.get("C1_C2_floor_1") else "not applied"),
+                ("δ<sub>t</sub> at the centre of mass (in), Eq. (7-29)", lambda n: _f(n.get("target_disp_cm_in", n["target_disp_in"]), 2)),
+                ("Accidental torsion (§7.2.4.2.3 item 3(b)): η ratio", _tor_txt),
+                ("<b>Target displacement δ<sub>t</sub> (in) · /H</b>", lambda n: "<b>%.2f</b> · %.2f%%" % (n["target_disp_in"], 100 * n["target_over_H"])),
                 ("Push reached δ<sub>t</sub>? (§7.4.3.3.1)", _reached_txt),
-                ("Curve pushed to ≥ 1.5 δ<sub>t</sub>?", lambda n: _tag(n["reached_150pct"], "yes", "NO — extend push")))
+                ("Curve pushed to ≥ %s δ<sub>t</sub>? (§7.4.3.2.1)" % _f(next(iter(R["nsp"].values())).get("push_to_fraction_of_target", 1.5), 1), lambda n: _tag(n["reached_150pct"], "yes", "NO — extend push")))
         for lab, fn in rows:
             H.append("<tr><td>%s</td>%s</tr>" % (lab, "".join("<td>%s</td>" % fn(n) for n in R["nsp"].values())))
         H.append("</table>")
@@ -338,6 +351,11 @@ def write(outdir, pkg, prm, runs, results, gravity_table, hinge_stats, elapsed_s
         H.append("<h3>Component acceptance at the target displacements</h3>")
         _rc = prm.get("_risk_category") or "I_II"
         H.append("<p>BPON structural performance levels — %s.</p>" % _PF.describe(_rc))
+        H.append('<p class="note">%s</p>' % BPON_SCOPE_NOTE)                                  # C1-21
+        if _rc == "III":                                                                    # C1-22
+            H.append('<p class="note">Damage Control limit rule: <b>%s</b> (nsp.dc_rule; USER DECISION). %s</p>'
+                     % (_PF.dc_rule(prm), "Lower of half-way IO-LS (ASCE 41-23 Table 2-1) and the backbone a point (Section 7.5.3.2.2), the conservative reading"
+                        if _PF.dc_rule(prm) == "lower_of_both" else "The backbone a point alone (Section 7.5.3.2.2, the nonlinear-procedure clause); half-way IO-LS where a backbone has no a point (braces)"))
         for lvl, acc in R["acc"].items():
             perf = _PF.level_for(_rc, lvl)                           # ASCE 41-23 Table 2-5 by Risk Category
             st = acc.get("status", "evaluated")
@@ -356,7 +374,7 @@ def write(outdir, pkg, prm, runs, results, gravity_table, hinge_stats, elapsed_s
                      "max story drift %.2f%% · max column axial %s kip</b> · monitored: %s</p>"
                      % (lvl, acc["roof_disp_in"], acc["step"], perf, _PF.LEVEL_NAMES[perf], _fdc(acc["worst_DC"]["IO"]), _fdc(acc["worst_DC"]["DC"]),
                         _fdc(acc["worst_DC"]["LS"]), _fdc(acc["worst_DC"]["LtdS"]), _fdc(acc["worst_DC"]["CP"]),
-                        _tag(acc["worst_DC"][perf] is not None and acc["worst_DC"][perf] <= 1.0), 100 * acc["max_story_drift"], _f(acc["col_N_max_kip"], 0),
+                        _tag(_PP.level_verdict(acc, perf)), 100 * acc["max_story_drift"], _f(acc["col_N_max_kip"], 0),
                         ", ".join("%s %d" % (k, v) for k, v in (acc.get("monitored") or {}).items() if v)))
             H.append("<table><tr><th>Hinge group</th><th>Section</th><th>elev. (in)</th><th>hinges</th><th>yielded</th><th>θ<sub>pl,max</sub> (rad) · braces: |Δ|<sub>max</sub> (in) · BRB: total |Δ| (in) · links: γ<sub>p</sub>·e (in)</th>"
                      "<th>IO limit</th><th>LS limit</th><th>CP limit</th><th>%s limit</th><th>D/C IO</th><th>D/C LS</th><th>D/C CP</th><th>D/C %s</th></tr>" % (perf, perf))
@@ -367,6 +385,7 @@ def write(outdir, pkg, prm, runs, results, gravity_table, hinge_stats, elapsed_s
                          % ("BRB" if g.get("brb") else ("link (shear, in)" if g["kind"] == "link" else g["kind"] + (" (%s axis)" % g["axis"] if g.get("axis") else "")), g["section"], g["z_in"], g["n"], g["n_yielded"], g["theta_pl_max"], g["IO"], g["LS"], g["CP"], g.get(perf) or 0.0,
                             g["DC_IO"], g["DC_LS"], g["DC_CP"], g.get("DC_" + perf) or 0.0))
             H.append("</table>")
+            H.append(_column_fc_html(acc.get("column_fc"), lvl))                      # B7
             H.append('<figure><img src="%s"><figcaption>Mechanism census at %s — a beam-hinging (strong-column) mechanism shows blue bars at every level and red '
                      'only at the base; red bars mid-height indicate column hinging (story mechanism) and must be reconciled with the AISC 341 SCWB check in the '
                      'main report.</figcaption></figure>' % (fig_hinges(run, R["hinges"], acc, lvl), lvl))
@@ -411,10 +430,13 @@ def write(outdir, pkg, prm, runs, results, gravity_table, hinge_stats, elapsed_s
               % (_PS.unverified_text(prm) or "the file has verified=false")) if not prm.get("verified") else
              "Component parameters: every value the model used is user-supplied (%s)." % str(prm.get("source") or "")[:200],
              "NSP per ASCE 41-23: idealisation §7.4.3.2.5 (Figure 7-3), T<sub>e</sub> Eq. (7-28), δ<sub>t</sub> Eq. (7-29), C<sub>1</sub> (7-30), C<sub>2</sub> (7-31), μ<sub>strength</sub> (7-32), μ<sub>max</sub> (7-33), α<sub>e</sub> (7-34), C<sub>m</sub> Table 7-4, C<sub>0</sub> = Γ<sub>1</sub>φ<sub>roof</sub> (§7.4.3.3.2 first option); α<sub>PΔ</sub> approximated by the first-storey stability coefficient.",
-             "Site class for C<sub>1</sub> assumed %s (a = %d); T<sub>L</sub> ignored in the spectrum; BSE-2N taken as 1.5 × design spectrum — confirm with the project hazard." % (prm["nsp"]["default_site_class"], prm["nsp"]["C1_site_factor_a"][prm["nsp"]["default_site_class"]]),
-             "Gravity in the push distributed equally to column nodes per level (footprint from node extents); replace with tributary loads from model_static.py for irregular plans.",
+             _site_item(prm, results),
+             # scope fix B3/B30: the gravity actually applied (pushover.member_gravity), not the pre-2026-12 equal nodal spread
+             "Gravity in the push: %s. One-way decks and modelled infill beams (HR static-model load path) are not reproduced; the vertical support reactions were checked against the applied gravity." % (prm.get("gravity_for_pushover") or {}).get("expr_used", "per the parameter file"),
              pz_item,
-             "Force-controlled actions (column axial, connection welds/bolts) reported as P/P<sub>ye</sub> only; run the Eq. 7-38 check with γχ factors.",
+             _column_fc_item(results),
+             _directions_item(prm, runs, results),
+             _settings_item(prm, runs),
              "Higher-mode check (ASCE 41-23 §7.3.2.1 item 2), computed here from the pushover model's modes: %s. Where significant, "
              "the NSP is permitted only with a supplementary LDP (not part of this supplement)." % "; ".join(
                  "%s: %s" % (d, (lambda hm: ("max ratio %.2f at story %d → %s" % (hm["max_ratio"], hm["story_max"], hm["status"].replace("_", " ")))
@@ -436,13 +458,19 @@ def write(outdir, pkg, prm, runs, results, gravity_table, hinge_stats, elapsed_s
         pk["existing_structure"] = dict(_exist, statement=_EX.warning_text(_exist, "the pushover (ASCE 41-23 NSP)"))
     if _ud:
         pk["user_designed"] = dict(confirmed=_ud["confirmed"], statement=_UD.warning_text(_ud, "the pushover (ASCE 41-23 NSP)"))
+    pk["nsp_settings_used"] = [list(x) for x in (prm.get("_nsp_settings_used") or [])]          # B25
+    pk["multidirectional"] = prm.get("_multidirectional")                                      # B8 / 7.2.6
+    pk["site_class_run"], pk["TL_s"], pk["TL_source"] = prm.get("_site_class"), prm.get("_TL_s"), prm.get("_TL_source")   # B26 / B12
+    pk["spectrum_route"] = prm.get("_spectrum_route")                                          # C1-10: route, source, ordinates
     for d, run in runs.items():
         R = results[d]
         pk["directions"][d] = dict(T1=run["pattern"]["T1"], mode=run["pattern"]["mode"], meff_frac=run["pattern"]["meff_frac"],
                                    stop_reason=run["stop_reason"], tail=run.get("tail"), curve_u_in=[round(x, 4) for x in run["rec"]["u"]],
                                    curve_V_kip=[round(x, 2) for x in run["rec"]["V"]], nsp=R["nsp"], p695=R["p695"],
                                    acceptance={k: {kk: vv for kk, vv in a.items()} for k, a in R["acc"].items()},
-                                   strength_loss_events=_sle_json(R.get("strength_loss")))
+                                   strength_loss_events=_sle_json(R.get("strength_loss")),
+                                   axis=run.get("axis", d[:1]), sense=run.get("sense", 1), halvings=run.get("halvings"),   # B8 / B11
+                                   torsion=run.get("torsion"))
         with open(os.path.join(outdir, "curve_%s.csv" % d), "w") as f:
             f.write("roof_disp_in,base_shear_kip\n" + "\n".join("%.5f,%.3f" % (u, V) for u, V in zip(run["rec"]["u"], run["rec"]["V"])))
     tmp = os.path.join(outdir, "pushover_package.json.tmp")
@@ -450,3 +478,117 @@ def write(outdir, pkg, prm, runs, results, gravity_table, hinge_stats, elapsed_s
         json.dump(pk, f, indent=1, default=str)
     os.replace(tmp, os.path.join(outdir, "pushover_package.json"))      # atomic: readers never see a half-written file
     return os.path.join(outdir, "pushover_report.html")
+
+
+# --------------------------------------------------------------------------- B7 / B8 / B12 / B25 / B26 text
+def _site_txt(n):
+    sc = n.get("site_class")
+    if sc is None:
+        return "—"
+    a = "%s%s" % (_f(n.get("C1_site_factor_a"), 0), " <span class='warn'>USER DECISION</span>" if n.get("C1_site_factor_user_decision") else "")
+    return "%s · %s · %s" % (sc, a, _f(n.get("TL_s"), 1) if n.get("TL_s") else "not applied")
+
+
+def _tor_txt(n):
+    st = n.get("torsion_status")
+    if st is None:
+        return "—"
+    if st == "evaluated":
+        t = n.get("torsion") or {}
+        return "× %.3f (roof %.3f; max η incl. accidental %.2f)" % (n["torsion_ratio"], t.get("ratio_roof", 1.0), t.get("eta_max_with_accidental") or 0.0)
+    return '<span class="warn">%s</span> — × 1.000: %s' % (str(st).upper().replace("_", " "), (n.get("torsion") or {}).get("reason", ""))
+
+
+def _column_fc_html(cf, lvl):
+    if cf is None:
+        return ""
+    if cf.get("error"):
+        return '<p class="ng">Columns, AISC 342-22 C3-9/C3-10/C3-11 at %s: NOT EVALUATED — %s</p>' % (lvl, cf["error"])
+    if not cf.get("worst"):
+        return '<p class="note">Columns, AISC 342-22 C3-9/C3-10/C3-11 at %s: %s.</p>' % (lvl, cf.get("note", "no column in compression"))
+    w = cf["worst"]
+    rows = "".join("<tr><td>%s</td><td>%s</td><td>%.0f</td><td>%s</td><td>%.0f</td><td>%.0f · %.0f</td><td>%.0f · %.0f</td><td>%.2f</td><td>%.2f / %.2f</td><td>%.2f</td><td>%.2f</td><td><b>%.2f</b></td><td>%s</td></tr>"
+                   % (r["tag"], r["section"], r["z_in"], r["end"], r["PUF"], r["Mmaj"], r["Mmin"], r["MCx"], r["MCy"], r["gamma_chi"],
+                      r["C3_9_without_permission"], r["C3_9_with_permission"], r["C3_10"], r["C3_11"], r["DC"], r["combo"])
+                   for r in cf["rows"][:12])
+    return ("<p><b>Columns in compression — AISC 342-22 C3.4a.2.b at %s (%s, %s): worst %s</b> (C3-9 %.2f, C3-10 %.2f, C3-11 %.2f; "
+            "%d columns, %d in tension not checked). %s. %s.%s</p>"
+            "<table><tr><th>col</th><th>section</th><th>z (in)</th><th>end</th><th>P<sub>UF</sub> (kip)</th><th>M<sub>Ux</sub> · M<sub>Uy</sub> (k-in)</th>"
+            "<th>M<sub>Cx</sub> · M<sub>Cy</sub> (k-in)</th><th>γχ</th><th>C3-9 without / with 0.15 permission</th><th>C3-10</th><th>C3-11</th><th>D/C</th><th>demand</th></tr>%s</table>"
+            % (lvl, cf["perf"], "in the verdict" if cf["mode"] == "verdict" else "INFORMATIVE (nsp.column_fc_check)",
+               _tag(_AR.dc_ok(w["DC"]), "%.2f" % w["DC"], "%.2f — NG" % w["DC"]), w["C3_9"], w["C3_10"], w["C3_11"], cf["n"], cf.get("n_tension", 0),
+               cf["basis"], cf["permission"],
+               (" Orthogonal 30%% forces added (7.2.6.1): %s." % ", ".join(cf["companions"])) if cf.get("companions") else "", rows))
+
+
+def _column_fc_item(results):
+    out = []
+    for d, R in results.items():
+        for lvl, a in R["acc"].items():
+            cf = a.get("column_fc")
+            if cf and cf.get("worst"):
+                out.append("%s %s %s %.2f (C3-9 %.2f without / %.2f with the 0.15 permission)" % (d, lvl, cf["perf"], cf["worst"]["DC"],
+                           cf["worst"]["C3_9_without_permission"], cf["worst"]["C3_9_with_permission"]))
+    return ("Force-controlled column axial force and the column member check (ASCE 41-23 Eq. 7-41; AISC 342-22 C3-9/C3-10/C3-11) "
+            "evaluated at δ<sub>t</sub> from the concurrent P-M of the push: %s. Confirm the column axial criticality (Table 7-8 γ; "
+            "USER DECISION, default critical), the knowledge factor κ (default 1.0) and whether the 0.15 out-of-plane permission is "
+            "claimed. Not evaluated: connection welds/bolts, columns in net tension, Exception 1 of 7.5.3.2.3."
+            % ("; ".join(out) if out else "no evaluated level"))
+
+
+def _directions_item(prm, runs, results):
+    lab = list(runs)
+    both = all(any(x == a + s for x in lab) for a in {d[:1] for d in lab} for s in ("", "-"))
+    md = prm.get("_multidirectional") or {}
+    tors = ["%s × %.3f" % (d, float(((results[d]["nsp"].get("BSE-2N") or {}).get("torsion_ratio") or 1.0))) for d in runs]
+    return ("Directions pushed: %s (%s; ASCE 41-23 7.4.3.2.1 requires both senses). Accidental torsion (7.2.4.2.3 item 3(b)) "
+            "target amplification: %s. Multidirectional effects (7.2.6): %s%s."
+            % (", ".join(lab), "both senses of each axis" if both else "<span class='ng'>NOT both senses — incomplete</span>",
+               ", ".join(tors), ("required, orthogonal 30%% forces in the column check" if md.get("applied") else
+                                 ("required but NOT applied" if md.get("required") else "not applied")),
+               (" — " + md["reason"]) if md.get("reason") else ""))
+
+
+def _settings_item(prm, runs):
+    used = prm.get("_nsp_settings_used") or []
+    hv = ["%s: %d halvings (max %d in a row)%s" % (d, (r.get("halvings") or {}).get("total", 0), (r.get("halvings") or {}).get("consecutive_peak", 0),
+          (", the pre-fix total-count rule would have stopped at u = %.2f in" % r["halvings"]["legacy_stop_u_in"]) if (r.get("halvings") or {}).get("legacy_stop_u_in") is not None else "")
+          for d, r in runs.items()]
+    return ("Procedure settings actually used: %s; tail strategies %s (%s). Solver step halving: %s (stop after more than %s "
+            "consecutive halvings)."
+            % ("; ".join("%s = %s (%s)" % (k, v, how) for k, v, how in used) or "—", prm.get("_tail_strategies", "—"),
+               prm.get("_tail_source", "—"), "; ".join(hv) or "—",
+               next(iter(((r.get("halvings") or {}).get("max_consecutive") for r in runs.values())), 8)))
+
+
+# C1-21 (grounded: plan c1-SNL-001b q48, ASCE 41-23 Table 2-5 and its footnote): only the STRUCTURAL levels are evaluated
+BPON_SCOPE_NOTE = ("Scope: only the structural performance levels of the BPON (ASCE 41-23 Table 2-5) are evaluated here. "
+                   "The BPON also sets nonstructural performance levels at each hazard level (for BSE-2N they are deemed to be met "
+                   "through the ASCE 7 provisions for new nonstructural components); nonstructural components are outside this tool "
+                   "and must be addressed by the design of record.")
+
+
+def _site_item(prm, results):
+    """B26: the site class and T_L actually used (never the parameter file's default_site_class)."""
+    n = next((R["nsp"].get("BSE-1N") for R in results.values() if R.get("nsp")), None) or {}
+    sc = n.get("site_class") or prm.get("_site_class") or (prm.get("nsp") or {}).get("default_site_class")
+    return ("Site class for C<sub>1</sub>: %s (%s, a = %s%s); T<sub>L</sub> = %s (%s). %s"
+            % (sc, "value passed to this run (--site-class)", _f(n.get("C1_site_factor_a"), 0),
+               ("; " + n["C1_site_factor_basis"]) if n.get("C1_site_factor_user_decision") else "",
+               (_f(n.get("TL_s"), 1) + " s") if n.get("TL_s") else "not applied", prm.get("_TL_source", "—"), nsp_route_text(prm)))
+
+
+def nsp_route_text(prm):
+    """C1-10: the NSP spectrum route (ASCE 41-23 2.3.2), its source / reason and the ordinates used."""
+    r = (prm or {}).get("_spectrum_route")
+    if not r:
+        return ("Spectrum route: two-period from S<sub>DS</sub>, S<sub>D1</sub> of the package (route not recorded); BSE-2N = 1.5 × "
+                "the design spectrum, BSE-1N = the design spectrum.")
+    t = r.get("text") or ""
+    if r.get("route") == "multi_period":
+        t += (" BSE-2N = the MCE<sub>R</sub> ordinates, BSE-1N = 2/3 of them (ASCE 41-23 2.3.1.1 / 2.3.1.2); the near-field factor "
+              "λ uses S<sub>X1</sub> at BSE-2N from ASCE 7-22 21.4. Ordinates (s: g): "
+              + ", ".join("%g: %.3f" % (p, a) for p, a in zip(r.get("periods") or [], r.get("sa_mcer") or [])) + ".")
+    else:
+        t += " BSE-2N = 1.5 × the two-period design spectrum, BSE-1N = the design spectrum (ASCE 41-23 2.3.1 / 2.3.2.2)."
+    return ("<b>%s</b>" % t) if r.get("forced_fallback") else t

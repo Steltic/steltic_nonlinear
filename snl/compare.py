@@ -147,7 +147,7 @@ def svg_curves(po, V_design):
     for dn, v in Vd.items():
         if v:
             o.append(f'<line x1="{ml}" y1="{Y(v):.1f}" x2="{ml+pw}" y2="{Y(v):.1f}" stroke="var(--muted)" stroke-dasharray="2,4"/><text class="lab" x="{ml+pw-2}" y="{Y(v)-4:.1f}" text-anchor="end">design V{(" " + dn) if dn else ""} = {v:,.0f} kip (R-reduced)</text>')
-    cols = {"X": "var(--hot)", "Y": "var(--steel)"}
+    cols = {"X": "var(--hot)", "Y": "var(--steel)", "X-": "var(--warm, #d98b3a)", "Y-": "var(--teal)"}   # B8: both senses
     for k, (name, d) in enumerate(dirs.items()):
         col = cols.get(name, "var(--teal)")
         pts = " ".join(f"{X(u):.1f},{Y(v):.1f}" for u, v in zip(d["curve_u_in"], d["curve_V_kip"])); o.append(f'<polyline points="{pts}" fill="none" stroke="{col}" stroke-width="2"/>')
@@ -204,6 +204,26 @@ def svg_lambda(sel):
     o.append("</svg>"); return "".join(o)
 
 
+def nlrha_of_record(job):
+    """B6: (nlrha_package, stage) -- the NLRHA results the sheet reports. <job>/nlrha/analysis_of_record.json (written by
+    `snl mesh-converge`) points to the locked ladder stage: its package is used and the stage and gate results are
+    printed with it; without a pointer <job>/nlrha/nlrha_package.json is a single `nlrha run` (not mesh-converged)."""
+    ptr = _load_json(os.path.join(job, "nlrha", "analysis_of_record.json"))
+    if ptr:
+        src = ptr.get("rung_dir") or ptr.get("last_full_suite_dir")
+        nl = _load_json(os.path.join(src, "nlrha_package.json")) if src else None
+        if nl is None:
+            nl = _load_json(os.path.join(job, "nlrha", "nlrha_package.json"))
+        ga = (ptr.get("gate_a") or {}); gb = (ptr.get("gate_b") or {})
+        txt = ("%s mesh-ladder stage %s (%s) -- Gate A %s, Gate B %s; ladder status %s" % (
+            "LOCKED" if ptr.get("locked") else "NO STAGE LOCKED -- last full suite of the", ptr.get("label") or ptr.get("stage") or "?",
+            src or "?", "passed" if ga.get("passed") else "not passed", "passed" if gb.get("passed") else "not passed", ptr.get("status")))
+        return nl, dict(source="mesh-converge", locked=bool(ptr.get("locked")), stage=ptr.get("stage"), dir=src, gate_a=ga, gate_b=gb, text=txt)
+    nl = _load_json(os.path.join(job, "nlrha", "nlrha_package.json"))
+    return nl, dict(source="single run", locked=False, stage=None, dir=os.path.join(job, "nlrha"),
+                    text="single nlrha run (no snl mesh-converge ladder) -- results not mesh-converged")
+
+
 # --------------------------------------------------------------------------------------------- the sheet
 def build(job, out_name="four_analyses.html", title=None, not_evaluated=None):
     job = os.path.abspath(job)
@@ -211,7 +231,7 @@ def build(job, out_name="four_analyses.html", title=None, not_evaluated=None):
     po = _load_json(os.path.join(job, "pushover", "pushover_package.json"))
     if po:
         _PF.augment_package(po)                                  # DC / LtdS limits for packages written before them
-    nl = _load_json(os.path.join(job, "nlrha", "nlrha_package.json"))
+    nl, nl_stage = nlrha_of_record(job)                             # B6: the mesh-ladder analysis of record, when there is one
     dd = _load_json(os.path.join(job, "ddm_results.json"))
     prm = _load_json(os.path.join(job, "pushover", "hinge_params_used.json"), {})
     name = st["building"]
@@ -334,8 +354,9 @@ def build(job, out_name="four_analyses.html", title=None, not_evaluated=None):
                    + (f"Not evaluated: {'; '.join(V['not_evaluated'])}. " if V.get("not_evaluated") else "")
                    + (f"Deformation-controlled CP D/C {worst_def['DC_CP']:.2f} ({worst_def['kind']} {worst_def['section']}); " if worst_def else "")
                    + (f"force-controlled columns D/C {worst_fc['DC']:.2f}. " if worst_fc else "")
-                   + f"Risk Category {rc.replace('_', '/')} rules (Table 12.12-1 row {L.get('table_12_12_1', 0.02):.3f}).")
-        summary["nlrha"] = dict(verdict=nl_verdict, n_records=V["n_records"], n_unacceptable=V["n_unacceptable"], mean_drift_max=V["mean_drift_max"], mean_limit=L["mean_limit"],
+                   + f"Risk Category {rc.replace('_', '/')} rules (Table 12.12-1 row {L.get('table_12_12_1', 0.02):.3f}). "
+                   + f"<b>Model stage:</b> {html.escape(nl_stage['text'])}.")
+        summary["nlrha"] = dict(stage=nl_stage, verdict=nl_verdict, n_records=V["n_records"], n_unacceptable=V["n_unacceptable"], mean_drift_max=V["mean_drift_max"], mean_limit=L["mean_limit"],
                                 roof_mean_in=roof_mean, worst_DC_CP=(worst_def["DC_CP"] if worst_def else None), worst_DC_force_controlled=(worst_fc["DC"] if worst_fc else None), retried=[r["label"] for r in recs if r.get("retry")])
     else:
         nl_v, nl_vl, nl_foot = "not run", "", "nlrha/nlrha_package.json not found in the job folder."
@@ -414,9 +435,13 @@ def build(job, out_name="four_analyses.html", title=None, not_evaluated=None):
         dirn = "Y"
         if nl and mean_X: dirn = "X" if max(mean_X) > max(mean_Y) else "Y"
         elif po: dirn = max(po["directions"], key=lambda k: po["directions"][k]["acceptance"]["BSE-2N"].get("max_story_drift") or 0.0)
-        stp = (st["drift_X"] if dirn == "X" else st["drift_Y"]) if st["drift_X"] else None
+        ax = dirn[:1]                                     # B8 (nsp): pushes are X, X-, Y, Y-; the linear and NLRHA drifts are per axis
+        if po and dirn not in po["directions"]:           # NLRHA picked the axis: the worse pushover sense of that axis
+            _ds = [k for k in po["directions"] if k[:1] == ax]
+            dirn = max(_ds, key=lambda k: po["directions"][k]["acceptance"]["BSE-2N"].get("max_story_drift") or 0.0) if _ds else dirn
+        stp = (st["drift_X"] if ax == "X" else st["drift_Y"]) if st["drift_X"] else None
         pop = [100 * x["drift_ratio"] for x in po["directions"][dirn]["acceptance"]["BSE-2N"]["story_drifts"]] if po and dirn in po["directions"] else None
-        figs.append(f"<figure>{svg_drifts(stp, pop, (mean_X if dirn == 'X' else mean_Y) if (nl and mean_X) else None, (max_X if dirn == 'X' else max_Y) if (nl and mean_X) else None, 100*nl['limits']['mean_limit'] if nl else None, st['drift_limit_pct'], dirn)}"
+        figs.append(f"<figure>{svg_drifts(stp, pop, (mean_X if ax == 'X' else mean_Y) if (nl and mean_X) else None, (max_X if ax == 'X' else max_Y) if (nl and mean_X) else None, 100*nl['limits']['mean_limit'] if nl else None, st['drift_limit_pct'], dirn)}"
                     f"<figcaption>Storey drift profiles, direction {dirn}: design drift, pushover at δ<sub>t</sub> BSE-2N, Chapter 16 suite mean and record maximum, with the ASCE 7 design limit and the Chapter 16 mean limit.</figcaption></figure>")
     if dd:
         grav = [r for r in dd["runs"] if r["kind"] == "gravity"]; lat = [r for r in dd["runs"] if r["kind"] != "gravity"]
@@ -452,6 +477,19 @@ def build(job, out_name="four_analyses.html", title=None, not_evaluated=None):
 
     # ---------------- disclosures (from the tool outputs)
     disc = []
+    # C1-10: the spectrum route of each nonlinear method (route, source / reason) -- recorded in their packages
+    _routes = {}
+    if po and po.get("spectrum_route"):
+        _routes["pushover (NSP)"] = po["spectrum_route"]
+    if nl and (nl.get("ground_motions") or {}).get("spectrum_route"):
+        _routes["NLRHA target"] = nl["ground_motions"]["spectrum_route"]
+    for k, r in _routes.items():
+        disc.append("Spectrum route, %s: %s" % (k, html.escape(r.get("text") or r.get("route") or "")))
+    if _routes:
+        summary["spectrum_route"] = {k: dict(route=r.get("route"), source=r.get("source"), reason=r.get("reason"), TL_s=r.get("TL_s"),
+                                             forced_fallback=r.get("forced_fallback", False)) for k, r in _routes.items()}
+        if len({r.get("route") for r in _routes.values()}) > 1:
+            disc.append("<b>The NSP and the NLRHA used different spectrum routes</b> -- their target demands are not on the same basis.")
     if po:
         pcr = (po.get("numerics") or {}).get("post_cap_ratio")
         if pcr and pcr > 0.2: disc.append(f"Pushover / NLRHA hinge backbones: post-capping descent spread over {pcr:.2f}a (tail-protocol rung 3, default 0.15a).")

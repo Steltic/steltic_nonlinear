@@ -1,11 +1,17 @@
 """cli.py -- one command turns a Steltic design package into a pushover supplement.
 
-    python -m pushover run  <package.zip | job folder>  [--out DIR] [--dirs X Y] [--max-drift 0.08]
+    python -m pushover run  <package.zip | job folder>  [--out DIR] [--dirs X X- Y Y-] [--max-drift 0.08]
                                                         [--site-class D] [--params hinge_params.json]
     python -m pushover inspect <package.zip | job folder>        # read-only: what is in the package
 
-Outputs (in --out, default <job>/pushover/): pushover_report.html, pushover_package.json, curve_X.csv, curve_Y.csv,
-hinge_params_used.json, run_log.txt.
+Outputs (in --out, default <job>/pushover/): pushover_report.html, pushover_package.json, curve_<dir>.csv per push
+(curve_X.csv, curve_X-.csv, curve_Y.csv, curve_Y-.csv), hinge_params_used.json, pushover_viewer_3d.html. The console
+output is the run log: this command writes no log file of its own (`snl run` keeps it in snl_run.log; redirect stdout
+otherwise).
+
+Directions (B8): by default each axis is pushed in BOTH senses (X, X-, Y, Y-) -- ASCE 41-23 7.4.3.2.1 requires the
+seismic forces in the positive and the negative direction (grounded: plan nlfix-nsp-001 q20r1); `--dirs X Y` keeps
+the former positive-only run and is disclosed in the report.
 """
 from __future__ import annotations
 import argparse, json, os, shutil, sys, time
@@ -29,10 +35,38 @@ def _run(args):
     if missing:
         sys.exit("design basis incomplete (%s) -- add cfg.py to the package or pass --sds/--sd1" % missing)
     prm = HM.load_params(args.params)
+    from . import postprocess as _PP
+    try:                                                          # B25: no silently ignored parameter edit
+        prm["_nsp_settings_used"] = _PP.validate_nsp_params(prm)
+    except ValueError as ex:
+        sys.exit("pushover NOT RUN -- %s" % ex)
+    prm["_TL_s"], prm["_TL_source"] = cfg_TL(pkg)                 # B12: long-period branch of the spectrum
     from . import performance as PF
     rc = PF.risk_category(pkg, getattr(args, "risk_category", None))
     prm["_risk_category"] = rc
     print(">> BPON performance levels: " + PF.describe(rc))
+    # C1-10: the NSP spectrum route -- multi-period (ASCE 41-23 2.3.2.1) whenever multi-period values are available,
+    # else two-period (2.3.2.2) with the reason; a given site that cannot be fetched stops the run (unless the flag)
+    from nlrha import spectrum_route as SR
+    _hz = getattr(args, "site_hazard", None) or os.path.join(str(pkg.root), "nlrha", "site_hazard.json")
+    if getattr(args, "site_hazard", None) and not os.path.exists(_hz):
+        sys.exit("--site-hazard %s: file not found" % _hz)
+    try:
+        _route = SR.resolve(pkg.basis.SDS, pkg.basis.SD1, prm["_TL_s"], spectrum_file=getattr(args, "spectrum_file", None),
+                            site_hazard=(_hz if os.path.exists(_hz) else None), lat=getattr(args, "lat", None), lon=getattr(args, "lon", None),
+                            site_class=str(args.site_class).upper(), risk_category={"I_II": "II"}.get(rc, rc),
+                            allow_two_period_fallback=bool(getattr(args, "allow_two_period_fallback", False)), TL_pkg_source=prm["_TL_source"])
+    except SR.SpectrumRouteError as ex:
+        sys.exit("pushover NOT RUN -- spectrum route: %s" % ex)
+    if getattr(args, "two_period", False) and _route["route"] == "multi_period":
+        _route = SR.two_period_route(pkg.basis.SDS, pkg.basis.SD1, prm["_TL_s"], forced=True,
+                                     reason="--two-period chosen although multi-period values are available (%s): explicit user choice, "
+                                            "not ASCE 41-23 2.3.2.2 / ASCE 7-22 11.4.5 Exception 2" % _route["source"])
+    prm["_spectrum_route"] = SR.record(_route)
+    print(">> " + SR.summary(_route, short=True))
+    from . import acceptance_rounding as AR
+    AR.set_decimals(getattr(args, "acceptance_decimals", None))     # B29 (default: 2 decimals; none = unrounded)
+    print(">> " + AR.basis())
     if getattr(args, "plasticity", None):
         os.environ["SNL_PLASTICITY"] = str(args.plasticity)
         prm.setdefault("numerics", {})["plasticity"] = args.plasticity
@@ -43,14 +77,26 @@ def _run(args):
         prm.setdefault("numerics", {})["post_cap_ratio"] = args.post_cap_ratio
         prm["numerics"]["post_cap_ratio_overridden"] = True
         print("!! post_cap_ratio overridden to %.2f -- a MODELLING CHANGE; the report will disclose it" % args.post_cap_ratio)
-    strategies = {"auto": ("fine_step", "arclength"), "fine_step": ("fine_step",), "arclength": ("arclength",), "none": ()}[args.tail]
+    if args.tail is None:                                         # B25: numerics.tail_strategies is used, not just shown
+        strategies = tuple((prm.get("numerics") or {}).get("tail_strategies", ("fine_step", "arclength")))
+        prm["_tail_source"] = "numerics.tail_strategies"
+    else:
+        strategies = {"auto": ("fine_step", "arclength"), "fine_step": ("fine_step",), "arclength": ("arclength",), "none": ()}[args.tail]
+        prm["_tail_source"] = "--tail %s" % args.tail
+    prm["_tail_strategies"] = list(strategies)
+    prm["_site_class"] = str(args.site_class).upper()             # B26: the value actually run
+    _dirs = [NM.direction_label(d) for d in args.dirs]
+    prm["_dirs"] = _dirs
     if not prm.get("verified"):
         print("!! hinge_params.json is UNVERIFIED -- the report will carry the red banner until the spec lookup is done")
     out = args.out or os.path.join(str(pkg.root), "pushover")
     os.makedirs(out, exist_ok=True)
     loads, gtable = NM.gravity_loads(pkg, prm)
     PG = NM.column_gravity_axials(pkg, loads)
-    runs, results, stats = run_directions(pkg, prm, args.dirs, out, loads, gtable, PG, t0, max_drift=args.max_drift,
+    from . import params_schema as _PS                            # B35: the procedure groups the push uses
+    for _g in ("nsp", "fema_p695", "gravity_for_pushover"):
+        _PS.mark_used(prm, _g)
+    runs, results, stats = run_directions(pkg, prm, _dirs, out, loads, gtable, PG, t0, max_drift=args.max_drift,
                                           site_class=args.site_class, strategies=strategies,
                                           params_src=args.params or os.path.join(os.path.dirname(__file__), "hinge_params.json"))
     if prm.get("_used_unverified"):
@@ -65,13 +111,110 @@ def _run(args):
     print("wrote", html, "(%.0f s)" % (time.time() - t0))
 
 
+def cfg_TL(pkg, default=8.0):
+    """(T_L in s, source): the executed cfg's seis TL, else `default` with a USER DECISION note (B12)."""
+    try:
+        from . import cfg_values as CV
+        v = CV.number(CV.seis_value(CV.executed_cfg(pkg.root)[0], "TL"))
+    except Exception:                                             # noqa: BLE001
+        v = None
+    if v is not None and v > 0:
+        return float(v), "cfg.py seis TL"
+    return float(default), "USER DECISION: T_L not in the package; %.0f s assumed (the NLRHA default) -- confirm from ASCE 7-22 Figs. 22-14 to 22-17" % default
+
+
+def column_fc_levels(pkg, prm, run, acc, companions=None):
+    """B7: AISC 342-22 C3-9 / C3-10 / C3-11 at delta_t of each hazard level, for the BPON performance level of that
+    hazard (column_fc.evaluate). companions: {level: [(label, forces)]} of the orthogonal pushes (7.2.6.1)."""
+    from . import column_fc as CFC, performance as PF, postprocess as PP
+    rc = prm.get("_risk_category") or "I_II"
+    for lvl, a in acc.items():
+        if a.get("status") != PP.EVALUATED:
+            a["column_fc"] = None
+            continue
+        try:
+            a["column_fc"] = CFC.evaluate(pkg, run, a["step"], prm, PF.level_for(rc, lvl), (companions or {}).get(lvl))
+        except Exception as ex:                                   # noqa: BLE001 -- said, never silently a pass
+            a["column_fc"] = dict(n=0, worst=None, mode="error", error=str(ex)[:200], perf=PF.level_for(rc, lvl))
+
+
 def _direction_results(pkg, prm, run, hinges, site_class):
     from . import postprocess as PP, performance as PF
     nsp = {lvl: PP.nsp_target(run, pkg.basis, prm, f, site_class) for lvl, f in prm["nsp"]["hazard_levels"].items()}
     p695 = PP.p695_factors(run, pkg.basis, nsp["BSE-1N"])
-    acc = {lvl: PF.augment(PP.acceptance(run, hinges, n["target_disp_in"], lvl, prm=prm), run, hinges) for lvl, n in nsp.items()}
+    acc = {lvl: PF.augment(PP.acceptance(run, hinges, n["target_disp_in"], lvl, prm=prm), run, hinges, prm) for lvl, n in nsp.items()}
+    column_fc_levels(pkg, prm, run, acc)                          # B7 (companions added after all pushes, 7.2.6.1)
     sle = PP.strength_loss_events(run, hinges)                    # NL-R2-35: what made the curve drop
     return dict(nsp=nsp, p695=p695, acc=acc, hinges=hinges, strength_loss=sle)
+
+
+def multidirectional(pkg, prm):
+    """B8 / ASCE 41-23 7.2.6 (grounded nlfix-nsp-001 q19r1): concurrent effects are required for plan irregularities
+    (7.3.1.1) or primary columns that are part of two or more intersecting frames. nsp.multidirectional = auto (default:
+    on when such shared columns are found; plan irregularity is not read -- USER DECISION, set 'on'), on, off."""
+    md = str((prm.get("nsp") or {}).get("multidirectional", "auto")).strip().lower()
+    if md not in ("auto", "on", "off"):
+        raise ValueError("nsp.multidirectional must be auto, on or off, not %r" % md)
+    shared = shared_frame_columns(pkg)
+    if md == "on":
+        return dict(required=True, mode=md, shared_columns=len(shared), reason="nsp.multidirectional = on")
+    if md == "off":
+        return dict(required=False, mode=md, shared_columns=len(shared),
+                    reason="nsp.multidirectional = off (USER DECISION: no 7.3.1.1 plan irregularity and no column shared by intersecting frames)")
+    return dict(required=bool(shared), mode=md, shared_columns=len(shared),
+                reason=("%d column(s) belong to frames in both X and Y (7.2.6 item 2)" % len(shared)) if shared else
+                       "no column belongs to frames in both directions; 7.3.1.1 plan irregularity NOT read (USER DECISION: set "
+                       "nsp.multidirectional = on if the building has one)")
+
+
+def shared_frame_columns(pkg):
+    """Columns that form part of lateral frames in both plan directions: a moment-connected beam (major axis not
+    released at that end) or a brace framing into the column line along X and another along Y."""
+    from . import nonlinear_model as NM
+    m = pkg.model
+    by_node = {}
+    for e in m.elements:
+        kind = NM.member_kind(pkg, e)
+        if kind not in ("beam", "brace"):
+            continue
+        n1, n2 = e.get("n1"), e.get("n2")
+        if n1 is None or n2 is None:
+            continue
+        p1, p2 = m.nodes[n1], m.nodes[n2]
+        dx, dy = abs(p2[0] - p1[0]), abs(p2[1] - p1[1])
+        if dx < 1e-6 and dy < 1e-6:
+            continue
+        ax = "X" if dx >= dy else "Y"
+        rel = e.get("release") or []
+        relc = int(rel[rel.index("-releasey") + 1]) if (kind == "beam" and "-releasey" in rel) else 0
+        for end, n in ((1, n1), (2, n2)):
+            if kind == "beam" and relc in (end, 3):
+                continue
+            by_node.setdefault(n, set()).add(ax)
+    out = []
+    for e in m.elements:
+        if "etype" in e or NM.member_kind(pkg, e) != "col":
+            continue
+        axes = by_node.get(e["n1"], set()) | by_node.get(e["n2"], set())
+        if {"X", "Y"} <= axes:
+            out.append(e["tag"])
+    return out
+
+
+def companion_forces(runs, results, d, lvl):
+    """7.2.6.1 NSP: the forces of the orthogonal pushes at 30 % of their own target at hazard `lvl` (both senses)."""
+    from . import nonlinear_model as NM, postprocess as PP, column_fc as CFC
+    axis, _ = NM.parse_direction(d)
+    out = []
+    for c, run in runs.items():
+        if NM.parse_direction(c)[0] == axis:
+            continue
+        dt = results[c]["nsp"][lvl]["target_disp_in"]
+        i = PP.step_at(run, 0.3 * dt)
+        F = CFC._step_forces(run, i)
+        if F is not None:
+            out.append((c, F))
+    return out
 
 
 def _print_direction(pkg, d, run, R):
@@ -88,10 +231,32 @@ def _print_direction(pkg, d, run, R):
                  _dc(a["worst_DC"]["IO"]), _dc(a["worst_DC"]["LS"]), _dc(a["worst_DC"]["CP"]), a["monitored"]))
         if a["status"] != PP.EVALUATED:
             print("  !! [%s %s] %s" % (d, lvl, a["note"]))
+        from . import acceptance_rounding as AR
+        if AR.decimals() is not None:                               # B29: computed and judged values side by side
+            print("  [%s %s] %s: worst D/C %s" % (d, lvl, AR.basis(), " ".join(
+                "%s %s" % (p, AR.describe((a.get("worst_DC") or {}).get(p))) for p in ("IO", "LS", "CP"))))
+        cf = a.get("column_fc")                                     # B7
+        if cf and cf.get("worst"):
+            w = cf["worst"]; g = cf["governing"]
+            print("  [%s %s] column C3-9/C3-10/C3-11 (%s, %d columns in compression, %s): worst D/C %.2f -- C3-9 %.2f (without the 0.15 "
+                  "permission %.2f / with %.2f), C3-10 %.2f, C3-11 %.2f; governing %s col %s end %s (%s)"
+                  % (d, lvl, cf["perf"], cf["n"], cf["mode"].upper(), w["DC"], w["C3_9"], w["C3_9_without_permission"],
+                     w["C3_9_with_permission"], w["C3_10"], w["C3_11"], g["section"], g["tag"], g["end"], g["combo"]))
+        elif cf and cf.get("error"):
+            print("  !! [%s %s] column C3-9 check NOT EVALUATED: %s" % (d, lvl, cf["error"]))
         if a.get("ebf_brace_fc"):                                   # NL-R2-22
             w = a["ebf_brace_fc"]["worst_DC"]
             print("  [%s %s] force-controlled EBF braces (%d, critical): worst D/C CP %.2f LS %.2f IO %.2f -- %s"
                   % (d, lvl, a["ebf_brace_fc"]["n"], w["CP"], w["LS"], w["IO"], a["ebf_brace_fc"]["basis"]))
+    tor = run.get("torsion") or {}                                 # B8
+    print("  [%s 7.2.4.2.3 accidental torsion] %s: target x %.3f%s" % (d, tor.get("status", "not_evaluated"), float(tor.get("ratio") or 1.0),
+          (" (roof %.3f, max eta incl. accidental %.3f)" % (tor["ratio_roof"], tor["eta_max_with_accidental"])) if tor.get("status") == "evaluated"
+          else (" -- " + str(tor.get("reason", "")))))
+    hv = run.get("halvings") or {}                                 # B11
+    if hv.get("total"):
+        print("  [%s solver] %d step halvings in total (max %d in a row)%s" % (d, hv["total"], hv.get("consecutive_peak", 0),
+              ("; the pre-fix rule (9th halving in total) would have ended this push at roof u = %.2f in" % hv["legacy_stop_u_in"])
+              if hv.get("legacy_stop_u_in") is not None else ""))
     hm = nsp["BSE-1N"]["higher_modes"]                             # NL-R2-12: same ratios at both hazard levels (same shape)
     print("  [%s NSP 7.3.2.1] higher modes %s: %s; story shear ratio (90%%-mass CQC / mode 1) by story: %s -> %s"
           % (d, hm["status"].upper(), hm.get("reason", ""), " ".join("%d:%.2f" % (r["story"], r["ratio"]) for r in hm["ratios"]) or "-",
@@ -114,12 +279,16 @@ def run_directions(pkg, prm, dirs, out, loads, gtable, PG, t0, max_drift=0.08, s
     """Push each direction in turn. NL-R2-14 (user decision: no time limit): as soon as a direction finishes, its
     results are written (pushover_report.html, pushover_package.json, curve_<d>.csv) with the directions still to run
     marked pending, so a long or stuck later direction never holds back -- or loses -- the finished ones."""
-    from . import nonlinear_model as NM, report_supplement as RS
+    from . import nonlinear_model as NM, report_supplement as RS, torsion as TOR
     push = push or NM.pushover
+    prm.setdefault("_site_class", str(site_class).upper())        # B26
     runs, results, stats = {}, {}, None
     for i, d in enumerate(dirs):
         hinges, stats = NM.build_nonlinear(pkg, prm, PG)
+        NM.mark_imk_numerics(prm, stats)                          # B35: numerics.post_cap_ratio shapes the IMK backbones
         run = push(pkg, hinges, d, loads, prm, max_roof_drift=max_drift, gravity_table=gtable, tail_strategies=strategies)
+        d = run.get("direction", d)
+        run["torsion"] = TOR.for_run(pkg, prm, run)               # B8: ASCE 41-23 7.2.4.2.3 item 3(b) (wipes the domain)
         runs[d] = run; results[d] = _direction_results(pkg, prm, run, hinges, site_class)
         _print_direction(pkg, d, run, results[d])
         pending = list(dirs[i + 1:])
@@ -128,6 +297,21 @@ def run_directions(pkg, prm, dirs, out, loads, gtable, PG, t0, max_drift=0.08, s
               % (d, html, d, ("; still to run: %s" % ", ".join(pending)) if pending else "", time.time() - t0), flush=True)
         if i == 0 and params_src:
             _copy_params(params_src, os.path.join(out, "hinge_params_used.json"))
+    md = multidirectional(pkg, prm)                               # B8: 7.2.6.1 concurrent forces (after all pushes)
+    prm["_multidirectional"] = md
+    axes = {NM.parse_direction(d)[0] for d in runs}
+    if md["required"] and len(axes) == 2:
+        for d, run in runs.items():
+            comp = {lvl: companion_forces(runs, results, d, lvl) for lvl in results[d]["acc"]}
+            column_fc_levels(pkg, prm, run, results[d]["acc"], comp)
+        md["applied"] = True
+    else:
+        md["applied"] = False
+        if md["required"]:
+            md["reason"] += " -- NOT applied: only one axis was pushed"
+    print("  [7.2.6 multidirectional] required=%s applied=%s: %s" % (md["required"], md["applied"], md["reason"]))
+    if runs:
+        RS.write(out, pkg, prm, runs, results, gtable, stats, time.time() - t0, pending=[])
     return runs, results, stats
 
 
@@ -167,12 +351,24 @@ def _copy_params(src, dst):
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="pushover")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    r = sub.add_parser("run"); r.add_argument("package"); r.add_argument("--out"); r.add_argument("--dirs", nargs="+", default=["X", "Y"])
+    r = sub.add_parser("run"); r.add_argument("package"); r.add_argument("--out"); r.add_argument("--dirs", nargs="+", default=["X", "X-", "Y", "Y-"],
+                                                                                                     help="pushes: X, X-, Y, Y- (default all four: ASCE 41-23 7.4.3.2.1 both senses)")
     r.add_argument("--max-drift", type=float, default=0.08); r.add_argument("--site-class", default="D"); r.add_argument("--params")
+    # C1-10: the spectrum route (multi-period default whenever available; see nlrha/spectrum_route.py)
+    r.add_argument("--spectrum-file", help="job file with the multi-period MCE_R ordinates {periods, sa_mcer, TL_s, site_class, vs30_m_s, source}, or a site_hazard.json")
+    r.add_argument("--site-hazard", help="site_hazard.json written by `nlrha hazard` (default <package>/nlrha/site_hazard.json when present)")
+    r.add_argument("--lat", type=float, help="site latitude: fetch the multi-period values now (USGS ASCE 7-22 service; with --lon and --site-class)")
+    r.add_argument("--lon", type=float, help="site longitude")
+    r.add_argument("--allow-two-period-fallback", action="store_true",
+                   help="where a site is given but its USGS values cannot be fetched, proceed on the two-period spectrum (disclosed) instead of stopping")
+    r.add_argument("--two-period", action="store_true", help="use the two-period spectrum even where multi-period values are available (explicit choice, disclosed)")
+    from . import acceptance_rounding as _AR
+    _AR.add_argument(r)                                                                     # B29
     r.add_argument("--system")
     r.add_argument("--risk-category", choices=["I", "II", "III", "IV"],
                    help="ASCE 7 Risk Category -> BPON performance levels, ASCE 41-23 Table 2-5 (default: the executed cfg.py risk_category, else Ie)")
-    r.add_argument("--tail", default="auto", help="descending-branch escalation: auto (fine_step then arclength) | fine_step | arclength | none")
+    r.add_argument("--tail", default=None, choices=["auto", "fine_step", "arclength", "none"],
+                   help="descending-branch escalation: auto (fine_step then arclength) | fine_step | arclength | none (default: numerics.tail_strategies of the parameter file)")
     r.add_argument("--post-cap-ratio", type=float, help="RUNG 3 (modelling change, user consent): fraction of `a` over which hinges descend to residual (default 0.15; try 0.5)")
     r.add_argument("--plasticity", default="fibre", choices=["fibre", "fiber", "imk"], help="fibre=distributed forceBeamColumn (default); imk=concentrated ModIMK")
     r.add_argument("--member-nseg", type=int, default=4, help="member subdivisions (default 4 for fibre)")

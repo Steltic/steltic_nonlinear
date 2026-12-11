@@ -19,7 +19,7 @@ retrieved verbatim from ASCE/SEI 41-23 → ANSI/AISC 342-22 through Query file m
 Steltic package (zip / folder)                      pushover/
   report.html  cfg.py  model_opensees.py   ──►      package_reader   parse (never exec) the elastic model + basis
   design/calc_package.json, member_schedule.csv     hinge_models     a,b,c / IO,LS,CP from hinge_params.json
-                                                    nonlinear_model  IMKPeakOriented hinges, gravity, modal pattern, push
+                                                    nonlinear_model  fibre forceBeamColumn members (default) or IMKPeakOriented springs (--plasticity imk), per-section Fy/Ry, gravity, modal pattern, push
                                                     postprocess      ASCE 41 idealisation, δt (BSE-1N/2N), μmax, P-695 Ω, μT, acceptance
                                                     report_supplement pushover_report.html + pushover_package.json + curves
                                                     viewer3d         pushover_viewer_3d.html (Steltic viewer bundle)
@@ -102,6 +102,16 @@ in the job copy. The schema (`"schema": "ASCE41-23/AISC342-22"`, see the file's 
   `n_expr` in `lam_ratio` (λ/λ<sub>hd</sub>) and `slend` ((L<sub>c</sub>/r)/√(E/F<sub>ye</sub>)), `f`, `IO`, `LS`, `CP`
   (printed), `tension_only` (note [d]). The old stocky/slender ASCE 41-17 form is still read but always reported
   UNVERIFIED. Buckling-restrained braces: `brb_axial` (Table C3.3; acceptance as TOTAL axial deformation Δy + plastic).
+- **Per-section material (`material_map`, scope fix B5).** F<sub>y</sub> and R<sub>y</sub> are resolved per member, in
+  this order: `material_map.by_tag` (element tag), `material_map.by_section` (label), the grade the HR package records
+  for that label in `cfg.py` `materials`, the package's class rows (wide-flange shapes, rectangular / round HSS, pipe,
+  built-up box), and last the previous defaults (`material`; the HSS groups / A500 / A53; built-up box A572 Gr. 50, which
+  is then flagged). F<sub>y</sub> comes from the package text or the entry (ASTM minimums are not tabulated here);
+  R<sub>y</sub> from the entry, else AISC 341-22 Table A3.2 by grade and product (shape / HSS / plate). A label the
+  package records with two grades is not mapped and is reported (give `by_tag`). An entry without a `source` raises
+  the UNVERIFIED banner; `package_defaults: false` ignores the package records. The NSP, the NLRHA (hinges, fibres,
+  force-controlled capacities) and the DDM (nominal F<sub>y</sub> only, `steltic_ddm run --params`) use the same map;
+  the census is in the model warnings.
 - **Groups supplied manually (not collected).** `brb_axial` (BRBs, Table C3.3), `ebf_link` (EBF links, Tables C2.4 / C2.2),
   `cyclic_deterioration` (literature IMK Λ for the NLRHA) and `brace_axial.physical_theory` (NLRHA brace fatigue). A file
   without them uses the template block and the run is reported UNVERIFIED naming the group.
@@ -120,6 +130,12 @@ above the `a` point (Section 7.5.3.2.2); Limited Safety is the average of LS and
 (`risk_category`, `bpon_levels`, per-group `DC`/`LtdS` limits and D/C) and the four-analyses sheet use the same
 mapping (`pushover/performance.py`).
 
+Only the **structural** performance levels of Table 2-5 are evaluated (C1-21). The BPON's nonstructural levels (and,
+at BSE-2N, their deemed compliance through the ASCE 7 provisions for new nonstructural components) are outside the
+tool; the report says so. The Damage Control rule is a setting (C1-22, USER DECISION, RC III only):
+`nsp.dc_rule = "lower_of_both"` (default, the lower of half-way IO-LS and the `a` point) or `"a_point"` (the `a` point
+of Section 7.5.3.2.2 alone; half-way IO-LS where a backbone has no `a` point).
+
 ## Panel zones (opt-in)
 
 Default `panel_zones.mode` is **`rigid`** (centreline model, no behaviour change). Set `"mode": "scissors"` in
@@ -136,6 +152,29 @@ moment-frame joints only (unreleased beam + column ends):
   when scissors is on. This is **not** a full 8-bar Krawinkler rectangle (no geometric rigid offsets of beam/column depth).
 
 Same builder feeds NSP and NLRHA (`nlrha/model.py` imports `pushover.nonlinear_model`).
+
+## Spectrum routes (C1-10)
+
+The NSP spectrum (S<sub>a</sub>(T<sub>e</sub>), the higher-mode check, λ of Eq. 7-34) follows ASCE 41-23 2.3.2:
+
+- **Multi-period (default whenever available)** -- 2.3.2.1: the USGS multi-period ordinates at the hazard level, no
+  2/3 factor: BSE-2N = the MCE<sub>R</sub> ordinates, BSE-1N = 2/3 of them (2.3.1.1 / 2.3.1.2); linear interpolation
+  and the 11.4.5.1 long-period rule; S<sub>XS</sub> / S<sub>X1</sub> (reported, and S<sub>X1</sub> at BSE-2N for λ) from the
+  multi-period spectrum by ASCE 7-22 21.4. The S<sub>X1</sub> window is 1-2 s for v<sub>s</sub> > 1,450 ft/s and 1-5 s
+  otherwise; where the site v<sub>s</sub> is not known the 1-5 s window is taken (the larger S<sub>X1</sub>; conservative
+  reading, USER DECISION). Sources as for the NLRHA: `--spectrum-file`, `--lat/--lon` (+ `--site-class`), or
+  `<package>/nlrha/site_hazard.json` (`--site-hazard`).
+- **Two-period (fallback)** -- 2.3.2.2, S<sub>DS</sub>/S<sub>D1</sub> × the hazard factor, only where no multi-period values
+  are available (unlocated buildings); `--two-period` forces it (disclosed). A given site that cannot be fetched stops
+  the run unless `--allow-two-period-fallback`.
+
+The route, its source or reason and the ordinates are in `pushover_package.json` (`spectrum_route`) and in the report.
+
+## Scope fixes C1 (2026-12)
+
+- **QD is the dead load (C1-15).** The NSP gravity QD is the recorded seismic weight less the HR seismic-weight-only
+  partition allowance (cfg `seismic_mass_only`); `gravity_for_pushover.dead_load_basis = "seismic_weight"` restores the
+  earlier QD. The applied basis is appended to `gravity_for_pushover.expr_used`.
 
 ## Command line
 
@@ -172,8 +211,14 @@ pushover output · `tests/` smoke test · `docs/` the scoping report.
   K = 1 on the recorded brace length); no fracture, no cyclic degradation. Table C3.4 notes [c] and [e] are not applied. EBF links, BRB cores and SPSW panels are
   not modelled. HSS local slenderness is not checked (no wall thickness in aisc_shapes.csv).
 - Panel zones default **rigid**; opt-in `panel_zones.mode=scissors` (joint rotational spring). Bare centreline, no composite slab, no fracture, fixed bases as in the linear model. Full 8-bar Krawinkler is not implemented.
-- Gravity spread equally over each level's column nodes (footprint from node extents); use
-  `model_static.py` tributary loads for irregular plans.
+- Gravity during the push (scope fix B3/B4/B30, 2026-12): ASCE 41-23 Eq. 7-3, QG = QD + QL + QS (QD = the level's
+  recorded seismic weight; QL = 25% of the unreduced floor live load, roof live load excluded except occupiable roofs;
+  QS = 15% of the roof snow above 45 psf, else 0), job-configurable in `gravity_for_pushover` (multiplier, live_fraction,
+  roof_live, snow settings, distribution) and printed as `expr_used`. Each framed bay is applied to its edge beams as
+  element loads (two-way 45-degree tributary), so beam hinges carry the gravity moment; edges without a beam go to their
+  corner nodes; `distribution: "nodal"` keeps the bay-corner point loads. Diaphragm masters and Z-fixed centre-of-mass
+  nodes never carry a share, and the vertical support reactions must equal the applied gravity (1%). One-way decks and
+  modelled infill beams (the HR static-model load path the DDM uses) are not reproduced.
 - Higher-mode (LDP) supplement and the force-controlled Eq. 7-38 check are reported as open items.
 - Descending branch: the tool first checks whether hinges reached rotation *b* (a valid P-695 end point),
   then escalates through a fine-step and an arc-length rung; only if both fail does it flag `lower_bound`

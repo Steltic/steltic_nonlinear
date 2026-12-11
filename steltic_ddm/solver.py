@@ -13,6 +13,12 @@ the sweep ends at a reported limit (limit point or unstable bifurcation, with th
 `termination` (limit / post-peak / plateau / disp-cap / budget / numerical); budget and numerical ends are lower bounds.
 lambda_u is the peak load factor; the run continues into the
 post-peak branch (to `post_peak` * lambda_u) to characterise ductility for the phi_s classification.
+B22 (option, default off): caps = {"drift": ratio, "strain": strain} -- the largest storey drift ratio (load-proportional
+displacements of the diaphragm masters / portal tracking nodes, both directions) and the largest fibre strain estimate
+(solver.yield_state x eps_y: |eps| + |curvature| x half-depth, an upper estimate) are recorded at every converged step;
+`lambda_cap` returns the load factor where a cap is first reached (linear between steps) and lambda_u_capped = the
+largest lambda up to there (the peak itself when the cap is reached after it). The sweep is not stopped at the cap, so
+the peak is still reported beside it; cli.apply_cap makes lambda_u_capped the judged lambda_u.
 
 Mechanism data recorded at the peak: per-integration-point yield ratio (max fibre strain / eps_y,
 from the section deformation and the section extents), per-member "hinge" flags, brace buckling
@@ -220,9 +226,51 @@ def _tangent_ratio(hist, slope, n=3):
     return ((l1 - l0) / abs(d1 - d0)) * abs(slope)
 
 
+def max_storey_drift(model, u_zero=None):
+    """B22: largest storey drift ratio over X and Y of the tracking nodes (diaphragm masters, or portal eave/apex nodes),
+    from the load-proportional displacements (minus the lambda = 0 state)."""
+    u_zero = u_zero or {}
+    nodes = sorted(_track_nodes(model), key=lambda t: model.nm.nodes[t][2])
+    best = 0.0
+    for dof in (1, 2):
+        prev_d, prev_z = 0.0, 0.0
+        for t in nodes:
+            z = model.nm.nodes[t][2]
+            d = ops.nodeDisp(t, dof) - (u_zero.get(t) or [0.0] * 6)[dof - 1]
+            if z - prev_z > 1e-6:
+                best = max(best, abs(d - prev_d) / (z - prev_z))
+            prev_d, prev_z = d, z
+    return best
+
+
+def cap_result(hist, metrics, caps, lam_max):
+    """B22: lambda at the deformation cap. hist [(lam, d)], metrics [dict(drift, strain)] aligned with hist."""
+    out = dict(drift=caps.get("drift"), strain=caps.get("strain"), reached=False, by=None, lam_at_cap=None, hist_i=None,
+               lambda_u_capped=lam_max,
+               max_drift=max((m.get("drift") or 0.0 for m in metrics), default=0.0),
+               max_strain=max((m.get("strain") or 0.0 for m in metrics), default=0.0))
+    for i, m in enumerate(metrics):
+        hit = [(k, m.get(k), caps[k]) for k in ("drift", "strain") if caps.get(k) and (m.get(k) or 0.0) >= caps[k]]
+        if not hit:
+            continue
+        lam_i = hist[i][0]
+        lam_c, by = lam_i, hit[0][0]
+        if i > 0:
+            fr = []
+            for k, v, c in hit:
+                v0 = metrics[i - 1].get(k) or 0.0
+                fr.append(((c - v0) / (v - v0) if v > v0 else 1.0, k))
+            f, by = min(fr)
+            lam_c = hist[i - 1][0] + f * (lam_i - hist[i - 1][0])
+        before = max((l for l, _ in hist[:i]), default=lam_c)
+        out.update(reached=True, by=by, lam_at_cap=lam_c, hist_i=i, lambda_u_capped=max(before, lam_c))
+        break
+    return out
+
+
 def sweep(model, combo, pres, dlam=0.02, max_steps=600, post_peak=0.85, disp_cap_factor=60.0,
           verbose=True, snapshot_every=3, time_limit=None, post_peak_steps=8, plateau_frac=0.02, frame_every=2,
-          max_bridges=10):
+          max_bridges=10, caps=None):
     label, fD, fL, fLr, lat, col_only = combo
     uplift = getattr(combo, "uplift", None)       # NL-R2-L3: 0.9D+1.0W "(roof uplift)" cases carry (dirn, sgn)
     t0 = time.time()
@@ -300,6 +348,16 @@ def sweep(model, combo, pres, dlam=0.02, max_steps=600, post_peak=0.85, disp_cap
     ops.integrator("DisplacementControl", cnode, cdof, du)
 
     hist = [(lam_probe, d_probe)]
+    caps = {k: float(v) for k, v in (caps or {}).items() if v}             # B22 (option)
+    def _metric(ys=None):
+        m = {}
+        if caps.get("drift"):
+            m["drift"] = max_storey_drift(model, u_zero)
+        if caps.get("strain"):
+            ys = ys if ys is not None else yield_state(model, eps_y)
+            m["strain"] = max(ys.values(), default=0.0) * eps_y
+        return m, ys
+    metrics = [_metric()[0]] if caps else []
     lam_max, step_at_max, d_at_max = lam_probe, 0, d_probe; hi_at_max = 0
     first_yield = None
     snap = dict(yield_ratio={}, braces={}, drifts=None, disp=None, step=0)
@@ -419,6 +477,9 @@ def sweep(model, combo, pres, dlam=0.02, max_steps=600, post_peak=0.85, disp_cap
             ys = yield_state(model, eps_y)
             if first_yield is None and max(ys.values(), default=0.0) >= 1.0:
                 first_yield = lam
+        if caps:                                                       # B22: deformation metrics at every converged step
+            mt, ys = _metric(ys)
+            metrics.append(mt)
         if hi % frame_every == 0:
             frames.append(_frame(model, eps_y, hi, lam, d, ys=ys))
         if lam > lam_max:
@@ -481,7 +542,8 @@ def sweep(model, combo, pres, dlam=0.02, max_steps=600, post_peak=0.85, disp_cap
     return dict(label=label, lambda_u=lam_max, step_at_max=step_at_max, d_at_max=d_at_max,
                 first_yield=first_yield, lam_at_1p25d=lam_125, hist=hist, control=(cnode, cdof),
                 lateral=(ldir, lsgn), gravity_kip=W, lam_probe=lam_probe, d_zero=d_zero, probe_slope=slope, steps=len(hist), fails=fails, log=log, plateau=plateau,
-                roof_uplift=(getattr(model, "uplift_note", None) if uplift else None), snapshot=snap, frames=frames, seconds=round(time.time() - t0, 1), termination=termination, bridges=bridges)
+                roof_uplift=(getattr(model, "uplift_note", None) if uplift else None), snapshot=snap, frames=frames, seconds=round(time.time() - t0, 1), termination=termination, bridges=bridges,
+                lambda_cap=(cap_result(hist, metrics, caps, lam_max) if caps else None))
 
 
 def classify(res, model):

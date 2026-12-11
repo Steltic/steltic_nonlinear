@@ -39,6 +39,7 @@ The push re-issues analysis objects only when they change (StaticAnalysis, NL-11
 from __future__ import annotations
 import math, time
 import openseespy.opensees as ops
+from . import material_map as MM
 from . import hinge_models as HM
 from . import sections_db as SDB
 from . import rbs_remesh as RBS
@@ -381,26 +382,136 @@ def com_eigvec(lm, master, mode):
     return ux - rz * (lm["yc"] - lm["ym"]), uy + rz * (lm["xc"] - lm["xm"]), rz
 
 
+GRAVITY_NSP_DEFAULTS = dict(
+    # B30 (scope fix 2026-12): ASCE 41-23 7.2.3 (grounded: plan nlfix-model-a-001 q3r1/q4): for NONLINEAR procedures one
+    # gravity case, Eq. (7-3) QG = QD + QL + QS; the 1.1(..) / 0.9 QD pair of Eqs. (7-1)/(7-2) is for linear procedures.
+    multiplier=1.0,            # on QD + QL + QS; 1.1 reproduces the old (linear-procedure) Eq. 7-1 form -- disclosed
+    live_fraction=0.25,        # 7.2.3.2 (q7r1): 25% of the unreduced live load (not less than the actual live load)
+    roof_live=False,           # 7.2.3.2: roof live load not included (occupiable roofs, cfg occupied_roof_levels, are L)
+    snow_threshold_psf=45.0,   # 7.2.3.3 (q7r2): flat roof snow above 45 psf -> 15% of it; at or below -> permitted zero
+    snow_effective_fraction=0.15,
+    snow_at_or_below_threshold="zero",     # "zero" (permitted) | "include" (15% anyway)
+    distribution="members",    # B3: "members" (beam element loads) | "nodal" (bay corners, the old idealisation)
+)
+
+
+def gravity_settings(prm):
+    """The NSP gravity settings: GRAVITY_NSP_DEFAULTS overridden by the params file's gravity_for_pushover block
+    (job-configurable), then SNL_GRAVITY_DISTRIBUTION for the distribution."""
+    import os
+    g = dict(GRAVITY_NSP_DEFAULTS)
+    blk = (prm or {}).get("gravity_for_pushover") or {}
+    for k in GRAVITY_NSP_DEFAULTS:
+        if k in blk and blk[k] is not None:
+            g[k] = blk[k]
+    if os.environ.get("SNL_GRAVITY_DISTRIBUTION"):
+        g["distribution"] = os.environ["SNL_GRAVITY_DISTRIBUTION"]
+    g["distribution"] = "nodal" if str(g["distribution"]).lower() == "nodal" else "members"
+    return g
+
+
+def gravity_expression(g, snow_note="", qd_basis=None):
+    m = float(g["multiplier"])
+    head = "QG = %sQD + QL + QS%s" % ("%.3g*(" % m if m != 1.0 else "", ")" if m != 1.0 else "")
+    qd = qd_basis or "dead load of the level (recorded seismic weight less the HR seismic-weight-only partition allowance, C1-15)"
+    return ("%s (ASCE 41-23 Eq. 7-3%s); QD = %s; QL = %.3g x unreduced floor live%s; "
+            "QS = %s; distribution: %s"
+            % (head, "" if m == 1.0 else ", x%.3g multiplier (job setting; Eq. 7-3 has none)" % m, qd, float(g["live_fraction"]),
+               " (roof live load included -- job setting)" if g["roof_live"] else " (roof live load excluded, 7.2.3.2)",
+               snow_note or "%.3g x flat roof snow where it exceeds %g psf, else 0" % (float(g["snow_effective_fraction"]), float(g["snow_threshold_psf"])),
+               "beam element loads (two-way bay tributary)" if g["distribution"] == "members" else "nodal at the bay column corners"))
+
+
 def gravity_loads(pkg, prm, verbose=True):
-    """1.1*(QD + 0.25*QL) per level (ASCE 41 7.2.2 form), QD from the recorded seismic mass (D + cladding),
-    QL from cfg L_floor psf x level footprint area; spread equally over that level's column nodes.
-    Returns {node: Pz_kip (negative = down)}, plus a per-level table for the report."""
-    lv = levels(pkg)
-    Lpsf = pkg.basis.L_floor_psf if pkg.basis.L_floor_psf is not None else 50.0
-    Lroof = 20.0
-    table, loads = [], {}
-    for k, z, master, slaves in lv:
-        m = level_mass(pkg, master, slaves)["m"]          # R2 patch: master + CoM node
-        WD = m * G_IN
-        xs = [pkg.model.nodes[n][0] for n in slaves]; ys = [pkg.model.nodes[n][1] for n in slaves]
-        area_ft2 = (max(xs) - min(xs)) * (max(ys) - min(ys)) / 144.0
-        L = (Lroof if k == len(lv) else Lpsf) * area_ft2 / 1000.0
-        QG = 1.1 * (WD + 0.25 * L)
-        per = QG / len(slaves)
-        for n in slaves:
-            loads[n] = loads.get(n, 0.0) - per
-        table.append(dict(level=k, z_in=z, WD_kip=round(WD, 1), QL25_kip=round(0.25 * L, 1), QG_kip=round(QG, 1),
-                          nodes=len(slaves), area_ft2=round(area_ft2)))
+    """NSP gravity QG per ASCE 41-23 Eq. (7-3) (B30), distributed on the beams of the framed floor plate (B3) and
+    never on the diaphragm masters or the Z-fixed centre-of-mass nodes (B4).
+
+    Per level: QD = the recorded seismic mass x g (D + cladding + the cfg's extra mass, as before); QL = live_fraction x
+    the unreduced floor live load of the framed floor bays (nlrha/gravity.py: cfg L_by_level / L_floor; occupiable roof
+    levels, cfg occupied_roof_levels, at their Lr_by_level / Lr as L); roof live load excluded unless roof_live; QS =
+    snow_effective_fraction x the roof snow on the roof bays where the snow exceeds snow_threshold_psf. QD is spread
+    over the bays in proportion to area. A level with no detectable bays falls back to its column nodes (as the NLRHA).
+    Returns (GravityLoads {node: Pz kip, -ve down} + .members, per-level table). The expression actually used is in
+    prm['gravity_for_pushover']['expr_used'] and in every table row."""
+    from nlrha import gravity as GR
+    from . import member_gravity as MG
+    g = gravity_settings(prm)
+    trib, info = GR.tributary(pkg)
+    occ = set(info.get("occupied_roof_levels") or [])
+    lr_by = info.get("Lr_by_level") or {}
+    mult, fL = float(g["multiplier"]), float(g["live_fraction"])
+    lv_all = levels(pkg)
+    excl = MG.gravity_excluded_nodes(pkg)
+    table, dist_levels, snow_notes = [], [], []
+    # C1-15 (grounded: plan c1-SNL-001b q26, ASCE 41-23 7.2.3.1): QD is the dead load -- the recorded seismic weight less
+    # the HR seismic-weight-only partition allowance; gravity_for_pushover.dead_load_basis = "seismic_weight" restores W
+    _d_basis = str(((prm or {}).get("gravity_for_pushover") or {}).get("dead_load_basis") or "dead").lower()
+    _d_parts, _d_items = [], []
+    for lv in trib:
+        k = lv["k"]
+        slaves = [s for (_k, _z, _m, s) in lv_all if _m == lv["master"]][0]
+        WD = level_mass(pkg, lv["master"], slaves)["m"] * G_IN
+        _adj = GR.dead_load_adjustment(info, lv, _d_basis)                 # C1-15: QD = dead load (7.2.3.1)
+        WD = max(WD - _adj["remove_kip"], 0.0); _d_parts += _adj["parts"]; _d_items += [x for x in _adj["open_items"] if x not in _d_items]
+        S_psf = float((info.get("snow_by_level") or {}).get(k, info.get("snow") or 0.0) or 0.0)
+        if S_psf > float(g["snow_threshold_psf"]) or (S_psf > 0 and str(g["snow_at_or_below_threshold"]).lower() == "include"):
+            fS = float(g["snow_effective_fraction"])
+        else:
+            fS = 0.0
+        if S_psf > 0:
+            snow_notes.append("L%d %g psf -> %s" % (k, S_psf, "%.3g x S" % fS if fS else "0 (<= %g psf, permitted zero)" % float(g["snow_threshold_psf"])))
+        bays = lv.get("bay_list") or []
+        A = sum(b["area_ft2"] for b in bays)
+        QL = QS = 0.0
+        out_bays = []
+        for b in bays:
+            if b["roof"]:
+                Lr_k = float(lr_by.get(k, b["Lr_psf"]) or 0.0)
+                live = fL * Lr_k * b["area_ft2"] / 1000.0 if (k in occ or g["roof_live"]) else 0.0
+                snow = fS * S_psf * b["area_ft2"] / 1000.0
+            else:
+                live = fL * b["L0_psf"] * b["area_ft2"] / 1000.0
+                snow = 0.0
+            QL += live; QS += snow
+            out_bays.append(dict(b, W_kip=mult * (WD * b["area_ft2"] / A + live + snow)))
+        nodal = {}
+        if not bays:                                            # no orthogonal bays: column nodes (Z-fixed excluded)
+            tgt = [n for n in lv["node_area"] if n not in excl] or [n for n in slaves if n not in excl]
+            Lk = fL * (lv["L0_kip"] + (lv["Lr_kip"] if (k in occ or g["roof_live"]) else 0.0))
+            Sk = fS * S_psf * lv["roof_ft2"] / 1000.0
+            QL, QS = Lk, Sk
+            for n in tgt:
+                nodal[n] = mult * (WD + Lk + Sk) / len(tgt)
+        QG = mult * (WD + QL + QS)
+        dist_levels.append(dict(k=k, z=lv["z"], bays=out_bays, nodal=nodal))
+        table.append(dict(level=k, z_in=lv["z"], WD_kip=round(WD, 1), QL25_kip=round(QL, 1), QS_kip=round(QS, 1),
+                          QG_kip=round(QG, 1), nodes=len(lv["node_area"]) or len(nodal), area_ft2=round(lv["area_ft2"]),
+                          method=lv["method"]))
+    loads = MG.distribute(pkg, dist_levels, mode=g["distribution"])
+    for row, dl in zip(table, dist_levels):
+        row.update(members_kip=round(dl["members_kip"], 1), nodal_kip=round(dl["nodal_kip"], 1),
+                   edge_nodal_kip=round(dl["edge_nodal_kip"], 1))
+    _qd = (("dead load of the level (C1-15): recorded seismic weight less the HR seismic-weight-only partition allowance"
+            + (" (" + "; ".join(_d_parts) + ")" if _d_parts else " (none in cfg)")) if _d_basis == "dead"
+           else "recorded seismic weight of the level (dead_load_basis = seismic_weight, earlier builds)")
+    expr = gravity_expression(g, "; ".join(snow_notes), _qd)
+    if _d_items:
+        expr += "; open: " + "; ".join(_d_items)
+    blk = prm.setdefault("gravity_for_pushover", {}) if isinstance(prm, dict) else {}
+    if blk.get("expr") and "1.1" in str(blk.get("expr")) and float(g["multiplier"]) == 1.0:
+        loads.meta["expr_mismatch"] = ("params gravity_for_pushover.expr %r is display text from an older template; the applied "
+                                       "combination is ASCE 41-23 Eq. 7-3 (set multiplier = 1.1 to reproduce the old form)" % blk["expr"])
+        if verbose:
+            print("[gravity] NOTE: " + loads.meta["expr_mismatch"])
+    blk["expr_used"] = expr
+    loads.meta.update(expr=expr, settings=g, table=table)
+    tot = sum(r["QG_kip"] for r in table)
+    if abs(loads.total_kip() - tot) > 1e-3 * max(tot, 1.0):
+        raise RuntimeError("NSP gravity distribution lost load: %.1f kip distributed vs %.1f kip QG" % (loads.total_kip(), tot))
+    if verbose:
+        print("[gravity] %s" % expr)
+        print("[gravity] QG = %.0f kip: %.0f kip as beam element loads, %.0f kip nodal (%.0f kip of it on bay edges without a beam)"
+              % (tot, loads.member_total_kip(), loads.nodal_total_kip(), sum(r["edge_nodal_kip"] for r in table)))
     return loads, table
 
 
@@ -427,35 +538,72 @@ def build_elastic(pkg):
 
 
 def _equal_dofs(m, stats=None):
-    """NL-R2-36: replay the recorded equalDOF ties (pushover.constraints) after the rigid diaphragms."""
+    """NL-R2-36: replay the recorded equalDOF ties (pushover.constraints) after the rigid diaphragms.
+    B10 (scope fix 2026-12): then the recorded rigidLink constraints (a link whose constrained node is already
+    constrained becomes a stiff element, reported), and every model command of model_opensees.py that no rebuild
+    replays is reported as an ERROR in the model warnings (package_reader.unreplayed_errors)."""
     from . import constraints as CN
+    from . import package_reader as PR
     rd = [s for _, _, sl in m.diaphragms for s in sl]
     n, skipped = CN.apply(ops, getattr(m, "equal_dofs", None), rd)
+    cons = set(rd) | {slv for _mst, slv, _d in CN.normalise(getattr(m, "equal_dofs", None))}
+    n_rl, n_conv, rl_msgs = CN.apply_rigid_links(ops, getattr(m, "rigid_links", None), cons, {mst for _, mst, _ in m.diaphragms})
+    errs = PR.unreplayed_errors(m)
     if stats is not None:
         stats["equal_dofs"] = n
-        if skipped:
-            stats.setdefault("model_warnings", []).extend(skipped)
+        stats["rigid_links"] = dict(constraints=n_rl, converted=n_conv)
+        if skipped or rl_msgs or errs:
+            stats.setdefault("model_warnings", []).extend(list(skipped) + list(rl_msgs) + errs)
+    elif errs or rl_msgs:
+        for w in errs + rl_msgs:
+            print("  !! " + w)
     return n, skipped
 
 
 def _apply_gravity(loads, nsteps=10):
+    """Gravity stage (NSP and, through nlrha.run, NLRHA): nodal loads plus the beam element loads of a GravityLoads
+    (B3, pushover.member_gravity), then one zero-increment equilibrium step when element loads are present (a
+    forceBeamColumn's element loads are not in the first-iteration residual). The applied-vs-support reaction check
+    (B4) is recorded in loads.meta['checks']."""
+    from . import member_gravity as MG
     ops.timeSeries("Linear", 1); ops.pattern("Plain", 1, 1)
     for n, pz in loads.items():
         ops.load(n, 0.0, 0.0, pz, 0.0, 0.0, 0.0)
+    mrep = MG.apply_member_loads(ops, loads)
     ops.constraints("Transformation"); ops.numberer("RCM"); ops.system("UmfPack")
     ops.test("NormDispIncr", 1e-8, 50); ops.algorithm("Newton")
     ops.integrator("LoadControl", 1.0 / nsteps); ops.analysis("Static")
     ok = ops.analyze(nsteps)
+    if ok == 0 and getattr(loads, "members", None):
+        ops.integrator("LoadControl", 0.0)
+        ok = ops.analyze(1)
     ops.loadConst("-time", 0.0)
+    if isinstance(loads, MG.GravityLoads) and ok == 0:
+        chk = MG.check_reactions(ops, loads)
+        chk.update(member_elements=mrep["elements"], unmapped_beams=mrep["unmapped"], fallback_nodal_kip=round(mrep["fallback_nodal_kip"], 3))
+        loads.meta.setdefault("checks", []).append(chk)
+        if not chk["ok"] or mrep["unmapped"]:
+            print("  !! gravity check: applied %.1f kip, supports %.1f kip (%.2f%% not at the supports)%s"
+                  % (chk["applied_kip"], chk["support_kip"], chk["lost_pct"],
+                     ("; %d beam(s) not found in the model, loaded at their end nodes" % len(mrep["unmapped"])) if mrep["unmapped"] else ""))
     return ok
 
 
 def column_gravity_axials(pkg, loads):
     """PG (compression positive, kip) for every column element under the pushover gravity load."""
+    from . import member_gravity as MG
     build_elastic(pkg)
     ok = _apply_gravity(loads)
     if ok != 0:
         raise RuntimeError("elastic gravity analysis failed (%d)" % ok)
+    # B4: every kip of gravity must reach the real supports (not a diaphragm master / Z-fixed centre-of-mass node)
+    chk = MG.check_reactions(ops, loads, MG.support_nodes(pkg))
+    if hasattr(loads, "meta"):
+        loads.meta["reaction_check"] = chk
+    if not chk["ok"]:
+        raise RuntimeError("gravity equilibrium check failed: %.1f kip applied, %.1f kip at the supports (%.2f%% lost; reactions "
+                           "at other fixed nodes: %s) -- a load share is going into a non-foundation support"
+                           % (chk["applied_kip"], chk["support_kip"], chk["lost_pct"], dict(list(chk["other_supports"].items())[:6])))
     PG = {}
     for e in pkg.model.elements:
         if "etype" in e or member_kind(pkg, e) != "col":
@@ -616,14 +764,20 @@ def build_brace(pkg, e, sec, prm, mat, hinges, stats, ctx):
     if ebf_brace_force_controlled(pkg, ctx, prm, e):             # NL-R2-22: EBF brace = force-controlled, elastic
         return _build_ebf_brace(pkg, e, sec, prm, mat, stats, ctx, p1, p2, L)
     Lc, lc_src = brace_Lc(pkg, ctx, prm, e, L)                   # NL-R2-19: the design's buckling length
-    spec = HM.brace_spec(sec, L, prm, Lc_in=Lc)
+    spec = HM.brace_spec(sec, L, prm, Lc_in=Lc, tag=e["tag"])                # B5: per-member material
     _note(stats, "buckling braces: buckling length from %s" % lc_src.split(" x ")[0] if " x " in lc_src else "buckling braces: " + lc_src)
     if HM.brace_element_form(prm) == "physical_theory":
-        if str(sec).upper().startswith("HSS") and HM._hss_outside_and_tdes(sec)[0]:
+        ok, shape, why = HM.brace_physical_theory_support(sec, prm)     # B9: rectangular / round HSS, pipe, W
+        if ok:
             mat = _build_physical_theory_brace(pkg, e, sec, prm, spec, L, p1, p2, mat, hinges, stats, ctx)
             stats["brace_nonlinear"] += 1
+            if shape != "rect":
+                stats["brace_physical_theory_%s" % shape] = stats.get("brace_physical_theory_%s" % shape, 0) + 1
             return mat
-        _note(stats, "physical-theory brace needs a rectangular HSS; %s kept as Hysteretic truss (no cyclic degradation)" % sec)
+        stats["brace_truss_not_physical"] = stats.get("brace_truss_not_physical", 0) + 1
+        _note(stats, "physical-theory brace not built for %s (%s): kept as Hysteretic truss on the Table C3.4 backbone -- no "
+                     "cyclic degradation and no fracture for this brace (ASCE 7-22 16.3.1 degradation NOT modelled for it)"
+              % (sec, why))
     mat += 1; HM.make_brace_material(mat, spec, prm)
     ops.element("corotTruss", e["tag"], e["n1"], e["n2"], spec.A, mat)
     hinges[e["tag"]] = _brace_hinge(e, sec, p1, p2, spec, mat, E_KSI_AL(spec))
@@ -787,6 +941,9 @@ def _pt_unit(tag, c, gA, pA, gB, pB, eA, eB, sign, w, cam, nseg, st, tr, tr_rigi
                     c["A"], 29000.0, 11200.0, 1.0e5, 1.0e5, 1.0e5, tr_rigid)   # gusset zone: brace EA (axial
                                                                               # stiffness as in the HR model), rigid in bending
     def pin(n_frame, n_chain):
+        # B9: with brace_axial.physical_theory.gusset.mode = "springs" the pin also carries the gusset's out-of-plane
+        # rotational stiffness c["K_gusset"] on its local dir 6 (rotation about local z: local y = yv is the out-of-plane
+        # direction, so this is the rotation of out-of-plane buckling); in-plane bending (dir 5) stays released.
         # NL-R2-20 (R5): pin springs scaled to the brace -- pin_factor x E A / L_clear on the translations, 100 x that on
         # torsion -- instead of the global RIGID_T / RIGID_R (1e9 / 1e11). Next to a buckled chain whose lateral stiffness
         # is ~0, the 1e9 penalty made the effective tangent numerically singular (Ex24 Gilroy #3: one Newton
@@ -796,8 +953,14 @@ def _pt_unit(tag, c, gA, pA, gB, pB, eA, eB, sign, w, cam, nseg, st, tr, tr_rigi
         mt, mr = PT_PINMAT_BASE + tag * 10 + 2 * c["z"] - 1, PT_PINMAT_BASE + tag * 10 + 2 * c["z"]
         ops.uniaxialMaterial("Elastic", mt, kt); ops.uniaxialMaterial("Elastic", mr, 100.0 * kt)
         c.setdefault("pin_k", []).append(kt)
-        ops.element("zeroLength", PT_ZL_BASE + tag * 100 + c["z"], n_frame, n_chain, "-mat", mt, mt, mt, mr, "-dir", 1, 2, 3, 4,
-                    "-orient", *ax, *yv)                        # translations + torsion; bending released
+        if c.get("K_gusset"):
+            mg = PT_PINMAT_BASE + tag * 10 + 4 + c["z"]           # same 10-tag block as the pin springs (z <= 2 -> 5, 6)
+            ops.uniaxialMaterial("Elastic", mg, float(c["K_gusset"]))
+            ops.element("zeroLength", PT_ZL_BASE + tag * 100 + c["z"], n_frame, n_chain, "-mat", mt, mt, mt, mr, mg,
+                        "-dir", 1, 2, 3, 4, 6, "-orient", *ax, *yv)   # + gusset out-of-plane rotational spring
+        else:
+            ops.element("zeroLength", PT_ZL_BASE + tag * 100 + c["z"], n_frame, n_chain, "-mat", mt, mt, mt, mr, "-dir", 1, 2, 3, 4,
+                        "-orient", *ax, *yv)                    # translations + torsion; bending released
     startA = gA
     if eA > 1e-6:
         startA = new_node(pt(eA)); rigid(gA, startA)
@@ -860,8 +1023,16 @@ def _build_physical_theory_brace(pkg, e, sec, prm, spec, L, p1, p2, mat, hinges,
     key = (str(sec).upper(), round(spec.Fye_ksi, 3), round(fp["eps0"], 5), fp["m"])
     if key not in ctx["pt_secs"]:
         st = PT_SEC_BASE + len(ctx["pt_secs"]) + 1
-        bld.hss_rect(st, str(sec).upper(), n_per_side=8, n_thick=2, residual="none",
-                     material=dict(kind="Steel02", Fy=spec.Fye_ksi, b=fp["b"], R0=fp["R0"], fatigue=(fp["eps0"], fp["m"])))
+        fmat = dict(kind="Steel02", Fy=spec.Fye_ksi, b=fp["b"], R0=fp["R0"], fatigue=(fp["eps0"], fp["m"]))
+        shape = fp.get("shape", "rect")
+        if shape in ("round", "pipe"):                           # B9: ring matching the tabulated A and I
+            bld.hss_round(st, str(sec).upper(), n_circ=16, n_thick=2, material=fmat)
+        elif shape == "W":
+            # B9: depth along local y, flange width along local z (= the out-of-plane camber direction w): the camber
+            # bends the W about its WEAK axis, out of the frame plane (web assumed in the frame plane -- disclosed)
+            bld.w_shape(st, str(sec).upper(), axis="y", nf_flange=(8, 2), nf_web=(8, 1), residual="none", material=fmat)
+        else:
+            bld.hss_rect(st, str(sec).upper(), n_per_side=8, n_thick=2, residual="none", material=fmat)
         ops.beamIntegration("Lobatto", st, st, max(3, fp["nip"]))
         ctx["pt_secs"][key] = st
     st = ctx["pt_secs"][key]
@@ -884,6 +1055,11 @@ def _build_physical_theory_brace(pkg, e, sec, prm, spec, L, p1, p2, mat, hinges,
     cr = g["cross"].get(tag)
     ptp = (prm.get("brace_axial") or {}).get("physical_theory") or {}
     c = dict(n=0, e=0, z=0, s=0, A=A_in2, pin_factor=float(ptp.get("pin_stiffness_factor", 1000.0)))
+    K_g, g_basis = HM.gusset_spring(sec, tag, prm)                # B9: gusset out-of-plane springs (default mode springs; pinned without geometry)
+    if K_g:
+        c["K_gusset"] = K_g
+        stats["brace_gusset_springs"] = stats.get("brace_gusset_springs", 0) + 1
+    _note(stats, "physical-theory braces: " + g_basis)
     units = []                                                    # NL-R2-20 (round 4): what a through-fracture removes
 
     def unit(gA, pA, gB, pB, eA, eB, sign, pinA, pinB):
@@ -932,6 +1108,9 @@ def _build_physical_theory_brace(pkg, e, sec, prm, spec, L, p1, p2, mat, hinges,
     stats.setdefault("pt_geometry", []).append(geom + "; pin springs %s kip/in" % "/".join("%.3g" % k for k in c.get("pin_k", [])))
     for f in fp["flags"]:
         _note(stats, "physical-theory brace %s: %s" % (sec, f))
+    if fp.get("shape") == "W":
+        _note(stats, "physical-theory W braces: web taken in the frame plane, camber and buckling out of plane about the weak "
+                     "axis (B9; the HR model's brace orientation is not read)")
     return mat
 
 
@@ -945,7 +1124,7 @@ def build_link_imk(pkg, e, sec, prm, mat, hinges, stats, ctx, beam_side=None):
     registered as kind 'beam' with section '<sec> link'."""
     m = pkg.model
     tag = e["tag"]; p1, p2 = m.nodes[e["n1"]], m.nodes[e["n2"]]; _, L = _dir_vec(p1, p2)
-    shear, flex, info = HM.link_specs(sec, L, prm)
+    shear, flex, info = HM.link_specs(sec, L, prm, tag=e["tag"])
     sn = HN_BASE + tag * 10 + LINK_END
     ops.node(sn, *p1)
     mat += 1; HM.make_link_shear_material(mat, shear, prm)
@@ -992,7 +1171,7 @@ def link_shear_spring(e, p1, p2, sec, prm, mat, hinges, stats, tiny=None):
     the fibre chain from s to n2 (flexural yielding is distributed in the fibres)."""
     tag = e["tag"]
     L = math.dist(p1, p2)
-    shear, flex, info = HM.link_specs(sec, L, prm)
+    shear, flex, info = HM.link_specs(sec, L, prm, tag=e["tag"])
     sn = HN_BASE + tag * 10 + LINK_END
     ops.node(sn, *p1)
     if tiny:
@@ -1090,6 +1269,9 @@ def fibre_strength_loss_sources(stats, n_buckling=None):
 
 def finish_stats(stats, ctx, prm, plasticity):
     """Census + degradation disclosure common to both builders (NL-02 / NL-03 / NL-10)."""
+    for w in MM.disclosure_lines(prm):   # B5: per-section material census
+        _note(stats, w)
+    stats["materials"] = MM.census(prm)
     links = ctx.get("links") or {}
     stats["link_census"] = HM.link_census_summary(links)
     for n in ctx.get("link_notes") or []:                       # NL-R2-13: brace-point beam segments kept as beams
@@ -1133,6 +1315,9 @@ def finish_stats(stats, ctx, prm, plasticity):
         deg["braces"] = ("physical-theory fibre braces with Steel02 + Fatigue: buckling, cyclic degradation and low-cycle-fatigue "
                          "fracture (%d braces)" % stats.get("brace_physical_theory", 0)) if stats.get("brace_physical_theory") else \
             "Hysteretic truss on the Table C3.4 backbone: in-cycle post-buckling loss only, NO cyclic degradation (damage = 0)"
+        if stats.get("brace_physical_theory") and stats.get("brace_truss_not_physical"):     # B9: mixed brace models
+            deg["braces"] += ("; %d other brace(s) kept as Hysteretic trusses on the Table C3.4 backbone (no cyclic degradation, no "
+                              "fracture) -- see the model warnings for the shape and the reason" % stats["brace_truss_not_physical"])
     if stats.get("brb"):
         deg["brb"] = ("BRB (%d): no cyclic degradation modelled -- AISC 342-22 Commentary E3: BRBs 'are expected to withstand significant "
                       "inelastic deformations without strength or stiffness degradation'; strength is lost beyond b (Table C3.3)" % stats["brb"])
@@ -1142,6 +1327,19 @@ def finish_stats(stats, ctx, prm, plasticity):
                         "per ebf_link.shear.damage1/2" % stats["links"])
     stats["degradation"] = deg
     return stats
+
+
+def mark_imk_numerics(prm, stats) -> bool:
+    """B35 / F3: numerics.post_cap_ratio shapes every (Mod)IMK backbone (member springs, FBC ends, EBF link flexure).
+    A build that made any IMK material therefore USES the group: record it so the UNVERIFIED banner names the
+    template value. Called by the pushover CLI and by the NLRHA model build. Returns True when marked."""
+    if not isinstance(stats, dict):
+        return False
+    if stats.get("plasticity") == "imk" or stats.get("links") or stats.get("fbc_cp_members"):
+        from . import params_schema as _PS
+        _PS.mark_used(prm, "numerics")
+        return True
+    return False
 
 
 def build_nonlinear(pkg, prm, PG, verbose=True, member_nseg=None, plasticity=None,
@@ -1158,20 +1356,34 @@ def build_nonlinear(pkg, prm, PG, verbose=True, member_nseg=None, plasticity=Non
     if why:
         raise HM.UnsupportedSystem("NOT EVALUATED -- " + why)
     prm.setdefault("_system", getattr(pkg.basis, "system", None) or "")   # web case of AISC 341-22 Table D1.1b (params_schema)
+    MM.attach(prm, pkg)                                          # B5: grades the HR package records (cfg['materials'])
     num = prm.get("numerics") or {}
+    # F4 (integration 2026-12): one precedence for both settings -- argument > CLI/env (SNL_PLASTICITY,
+    # SNL_MEMBER_NSEG) > parameter file numerics > default. Before, member_nseg read the parameter file BEFORE the
+    # env, so the NLRHA record workers (which reload the parameter file) built the template's member_nseg 4 although
+    # `--member-nseg 1` was given (the main process, modes and report used 1). The resolved values are no longer
+    # written back to os.environ (os.environ.setdefault), which turned one build's default into an override of the
+    # parameter file for every later build in the process.
+    plasticity_source = "argument"
     if plasticity is None:
-        # CLI/env overrides hinge_params numerics (product ladder may force imk).
-        plasticity = os.environ.get("SNL_PLASTICITY") or num.get("plasticity") or "fibre"
+        if os.environ.get("SNL_PLASTICITY"):
+            plasticity, plasticity_source = os.environ["SNL_PLASTICITY"], "CLI / env SNL_PLASTICITY"
+        elif num.get("plasticity"):
+            plasticity, plasticity_source = num["plasticity"], "parameter file numerics.plasticity"
+        else:
+            plasticity, plasticity_source = "fibre", "default"
     plasticity = str(plasticity).lower()
     if plasticity in ("fiber", "distributed"):
         plasticity = "fibre"
+    nseg_source = "argument"
     if member_nseg is None:
-        member_nseg = num.get("member_nseg") or os.environ.get("SNL_MEMBER_NSEG")
-        if member_nseg is None:
-            member_nseg = 4 if plasticity == "fibre" else 1
+        if os.environ.get("SNL_MEMBER_NSEG"):
+            member_nseg, nseg_source = os.environ["SNL_MEMBER_NSEG"], "CLI / env SNL_MEMBER_NSEG"
+        elif num.get("member_nseg"):
+            member_nseg, nseg_source = num["member_nseg"], "parameter file numerics.member_nseg"
+        else:
+            member_nseg, nseg_source = (4 if plasticity == "fibre" else 1), "default (4 fibre / 1 imk)"
     member_nseg = int(member_nseg)
-    os.environ.setdefault("SNL_PLASTICITY", plasticity)
-    os.environ.setdefault("SNL_MEMBER_NSEG", str(member_nseg))
     if plasticity == "fibre":
         from . import fibre_model as FM
         def _pair(env_key, default):
@@ -1195,8 +1407,11 @@ def build_nonlinear(pkg, prm, PG, verbose=True, member_nseg=None, plasticity=Non
             nf_web = tuple(num["fibre_nf_web"])
         if num.get("fibre_residual"):
             residual = str(num["fibre_residual"])
-        return FM.build_fibre(pkg, prm, PG, verbose=verbose, nseg=max(1, member_nseg),
-                              nip=nip, nf_flange=nf_flange, nf_web=nf_web, residual=residual)
+        hinges, stats = FM.build_fibre(pkg, prm, PG, verbose=verbose, nseg=max(1, member_nseg),
+                                       nip=nip, nf_flange=nf_flange, nf_web=nf_web, residual=residual)
+        if isinstance(stats, dict):                              # F4: disclose where the settings came from
+            stats.update(plasticity_source=plasticity_source, member_nseg_source=nseg_source)
+        return hinges, stats
     m = pkg.model
     ops.wipe(); ops.model("basic", "-ndm", m.ndm, "-ndf", m.ndf)
     for t, xyz in m.nodes.items():
@@ -1220,7 +1435,8 @@ def build_nonlinear(pkg, prm, PG, verbose=True, member_nseg=None, plasticity=Non
     mat = MAT_BASE
     stats = dict(col=0, beam=0, brace=0, brace_nonlinear=0, force_controlled=0, released_ends=0,
                  panel_zones=0, panel_zone_mode="rigid", rbs_remesh_beams=0, elastic_ele_tags=[],
-                 plasticity="imk", member_nseg=member_nseg)
+                 plasticity="imk", member_nseg=member_nseg,
+                 plasticity_source=plasticity_source, member_nseg_source=nseg_source)   # F4: disclosed
     pz_mode = HM.panel_zone_mode(prm)
     stats["panel_zone_mode"] = pz_mode
     beam_side = {}       # joint_node -> scissors FR-beam attachment node
@@ -1267,10 +1483,10 @@ def build_nonlinear(pkg, prm, PG, verbose=True, member_nseg=None, plasticity=Non
         hinge_i = relz not in (1, 3); hinge_j = relz not in (2, 3)
         prm_m = prm
         if kind == "col":
-            spec = HM.column_hinge(sec, L, PG.get(e["tag"], 0.0), prm)
+            spec = HM.column_hinge(sec, L, PG.get(e["tag"], 0.0), prm, tag=e["tag"])      # B5: per-member material
         else:                                               # per-beam RBS cut and Lb from the package (NL-07)
             prm_m, binfo = beam_params_for(pkg, prm, sec, fr=any(fr_column_ends(pkg, e)))
-            spec = HM.beam_hinge(sec, L, prm_m)
+            spec = HM.beam_hinge(sec, L, prm_m, tag=e["tag"])
             for note in binfo.get("notes", ()):
                 if note not in stats.setdefault("beam_detail_notes", []):
                     stats["beam_detail_notes"].append(note)
@@ -1289,7 +1505,7 @@ def build_nonlinear(pkg, prm, PG, verbose=True, member_nseg=None, plasticity=Non
         # (-releasey); a minor-axis release at an end means no minor spring there.
         spec_mn, mn_i, mn_j, mslot = None, False, False, None
         if kind == "col" and not spec.force_controlled:
-            spec_mn = HM.column_hinge_minor(sec, L, PG.get(e["tag"], 0.0), prm, major=spec)
+            spec_mn = HM.column_hinge_minor(sec, L, PG.get(e["tag"], 0.0), prm, major=spec, tag=e["tag"])
             if spec_mn is not None:
                 mslot = "Iy" if slot == "Iz" else "Iz"
                 mflag = "-releasey" if mslot == "Iy" else "-releasez"
@@ -1594,7 +1810,7 @@ def _tail_recovery(an, rec, snapshot, roof, dof, dU0, umax, Vmax, strategies, ve
                 if progress:
                     progress("tail fine_step", steps, rec["u"][-1], rec["V"][-1], Vmax)
         elif strat == "arclength":
-            s_arc = dU0 / 20.0; back = 0
+            s_arc = abs(dU0) / 20.0; back = 0          # B8: dU0 carries the push sense; the arc length is positive
             while not reached() and fails < 6 and steps < 4000 and back < 20:
                 integ = ("ArcLength", s_arc, 0.0)
                 an.set(tst, ("KrylovNewton",), integ)
@@ -1620,13 +1836,44 @@ def _tail_recovery(an, rec, snapshot, roof, dof, dU0, umax, Vmax, strategies, ve
     return tail
 
 
+PUSH_MAX_CONSECUTIVE_HALVINGS = 8     # B11: a 9th consecutive halving (no converged step in between) ends the push
+PUSH_MAX_TOTAL_HALVINGS = 200         # B11: runaway guard only (disclosed); far above what a recovering push needs
+PUSH_MIN_STEP_FRACTION = 2.0 ** -16   # B11: absolute floor on the step, dU0 / 65536 (runaway guard)
+LEGACY_TOTAL_HALVINGS = 8             # B11: the pre-fix rule stopped at the 9th halving counted over the WHOLE push
+
+
+def parse_direction(direction):
+    """B8: push label -> (axis 'X'|'Y', sense +1|-1). 'X', 'X+', '+X' -> ('X', 1); 'X-', '-X' -> ('X', -1).
+    ASCE 41-23 7.4.3.2.1 (grounded: plan nlfix-nsp-001 q20r1) requires the seismic forces in both the positive and the
+    negative sense; the canonical labels are 'X', 'X-', 'Y', 'Y-'."""
+    s = str(direction or "").strip().upper()
+    sgn = -1 if ("-" in s) else 1
+    axis = s.replace("+", "").replace("-", "")
+    if axis not in ("X", "Y"):
+        raise ValueError("push direction %r: expected X, X-, Y or Y-" % (direction,))
+    return axis, sgn
+
+
+def direction_label(direction):
+    axis, sgn = parse_direction(direction)
+    return axis if sgn > 0 else axis + "-"
+
+
 def pushover(pkg, hinges, direction, loads, prm, max_roof_drift=0.08, dU0=None, verbose=True, gravity_table=None,
              tail_strategies=("fine_step", "arclength"), progress_s=None):
     """Gravity (load control) then displacement-controlled push at the roof master in `direction`
-    with the first-mode force pattern. Records the capacity curve, story displacements and every
-    hinge's plastic rotation at each step. Stops at max_roof_drift*H, at 20% strength loss past the
-    peak, or when the solver gives up after step-halving -- in which case the descending-branch
-    escalation ladder (`tail_strategies`, in order) is tried before giving up. Pass () to disable.
+    ('X', 'Y', or 'X-' / 'Y-' for the negative sense, B8) with the first-mode force pattern. Records the capacity curve
+    (u and V positive in the push sense), story displacements, every hinge's plastic rotation and the concurrent column
+    end forces (P, |M major|, |M minor|; B7, column_fc) at each step.
+    The push continues until the roof reaches max_roof_drift*H, until the base shear falls below 0.2 Vmax once the roof
+    is beyond 0.3 x that cap, or until the solver gives up after step-halving (A10: the push does NOT stop at 20%
+    strength loss; delta_u is read at 0.8 Vmax afterwards, postprocess.p695_factors). On a solver stop above 0.8 Vmax
+    the descending-branch escalation ladder (`tail_strategies`, in order) is tried. Pass () to disable.
+    B11: the solver stop counts CONSECUTIVE step halvings (reset on every converged step): more than
+    numerics.push_max_consecutive_halvings (default 8) in a row ends the push; runaway guards (disclosed in the stop
+    reason): more than numerics.push_max_total_halvings (default 200) in total, or a step below dU0 / 65536. The total
+    number of halvings is disclosed (run["halvings"]), with the roof displacement at which the pre-fix rule (9th
+    halving counted over the whole push) would have stopped.
 
     The analysis objects are created once and changed only when the step or algorithm changes
     (StaticAnalysis, NL-11). `run["n_moment_frame_members"]` and `run["monitored"]` let the acceptance
@@ -1639,20 +1886,24 @@ def pushover(pkg, hinges, direction, loads, prm, max_roof_drift=0.08, dU0=None, 
     if ok != 0:
         raise RuntimeError("gravity stage failed in nonlinear model (%d)" % ok)
     ops.wipeAnalysis()                                      # free the gravity analysis before the eigen solve
-    pat = modal_pattern(pkg, direction)
-    lv = levels(pkg); dof = 1 if direction.upper() == "X" else 2
+    axis, sgn = parse_direction(direction)                  # B8: signed push (both senses, ASCE 41-23 7.4.3.2.1)
+    direction = direction_label(direction)
+    pat = modal_pattern(pkg, axis)
+    lv = levels(pkg); dof = 1 if axis == "X" else 2
     roof = lv[-1][2]; H = lv[-1][1]
     dU0 = dU0 or H / 1500.0
     ops.timeSeries("Linear", 2); ops.pattern("Plain", 2, 2)
     for k, z, master, s in lv:
-        f = [0.0] * 6; f[dof - 1] = pat["F"][k]
+        f = [0.0] * 6; f[dof - 1] = sgn * pat["F"][k]
         ops.load(pat.get("load_node", {}).get(k, master), *f)       # R2 patch: at the level CoM (ASCE 41 7.4.3.2.3)
     ops.wipeAnalysis()                                      # drop the gravity / eigen analysis objects
     an = StaticAnalysis()
-    an.set(("NormDispIncr", 1e-5, 100, 0), ("Newton",), ("DisplacementControl", roof, dof, dU0))
+    an.set(("NormDispIncr", 1e-5, 100, 0), ("Newton",), ("DisplacementControl", roof, dof, sgn * dU0))
     fixed = [t for t, fl in pkg.model.fixes.items() if fl[dof - 1] == 1]
     cols = [e["tag"] for e in pkg.model.elements if "etype" not in e and member_kind(pkg, e) == "col"]
-    rec = dict(u=[], V=[], story_u=[], hinge_pl=[], hinge_M=[], col_N=[])
+    from . import column_fc as CFC                                # B7: concurrent column end forces at every step
+    col_meta = CFC.column_meta(pkg, axis)
+    rec = dict(u=[], V=[], story_u=[], hinge_pl=[], hinge_M=[], col_N=[], col_PM=[])
     hz = sorted(hinges)
     B = [max(hinges[t]["spec"].b_pl, 1e-9) for t in hz]
     A = [max(hinges[t]["spec"].a_pl, 1e-9) for t in hz]
@@ -1664,9 +1915,9 @@ def pushover(pkg, hinges, direction, loads, prm, max_roof_drift=0.08, dU0=None, 
         rec["ebf_N"] = []
     def snapshot():
         ops.reactions()
-        V = -sum(ops.nodeReaction(t, dof) for t in fixed)
-        rec["u"].append(ops.nodeDisp(roof, dof)); rec["V"].append(V)
-        rec["story_u"].append([ops.nodeDisp(m, dof) for k, z, m, s in lv])
+        V = -sgn * sum(ops.nodeReaction(t, dof) for t in fixed)          # B8: positive in the push sense
+        rec["u"].append(sgn * ops.nodeDisp(roof, dof)); rec["V"].append(V)
+        rec["story_u"].append([sgn * ops.nodeDisp(m, dof) for k, z, m, s in lv])
         pl, MM = [], []
         for t in hz:
             v, M = hinge_plastic_deformation(t, hinges[t])
@@ -1676,31 +1927,46 @@ def pushover(pkg, hinges, direction, loads, prm, max_roof_drift=0.08, dU0=None, 
         rec["a_ratio"].append(max([abs(pl[i]) / A[i] for i in range(len(pl)) if grav[i]] or [0.0]))
         rec["brace_b_ratio"].append(max([abs(pl[i]) / B[i] for i in range(len(pl)) if not grav[i]] or [0.0]))
         rec["col_N"].append([ops.eleResponse(c, "localForce")[0] for c in cols])
+        rec["col_PM"].append(CFC.record(col_meta))
         if ebf_tags:                                              # axial force, + tension (first entry = gravity state)
             rec["ebf_N"].append([(ops.eleResponse(b, "axialForce") or [0.0])[0] for b in ebf_tags])
     snapshot()
-    dU, umax, Vmax, halvings, step = dU0, max_roof_drift * H, 0.0, 0, 0
+    dU, umax, Vmax, step = dU0, max_roof_drift * H, 0.0, 0
+    num = prm.get("numerics") or {}
+    max_consec = int(num.get("push_max_consecutive_halvings", PUSH_MAX_CONSECUTIVE_HALVINGS))
+    max_total = int(num.get("push_max_total_halvings", PUSH_MAX_TOTAL_HALVINGS))
+    dU_floor = dU0 * PUSH_MIN_STEP_FRACTION
+    halv = dict(consecutive=0, consecutive_peak=0, total=0, max_consecutive=max_consec, max_total=max_total, dU0_in=dU0, dU_floor_in=dU_floor,
+                legacy_stop_u_in=None, legacy_rule="pre-fix rule: stop at the %dth halving counted over the whole push" % (LEGACY_TOTAL_HALVINGS + 1))
     if progress_s is None:
-        progress_s = float((prm.get("numerics") or {}).get("progress_interval_s", 60.0))
+        progress_s = float(num.get("progress_interval_s", 60.0))
     progress = _Progress(direction, H, progress_s, verbose)
     progress.t0 = t_entry                                       # elapsed counts gravity + eigen too
     stop_reason = "reached max roof drift %.1f%% of H" % (100 * max_roof_drift)
     while rec["u"][-1] < umax * (1.0 - 1e-6):                  # relative tolerance: a step landing on the cap within round-off stops there
-        if not _try_analyze(an, dU, roof, dof):
-            halvings += 1; dU /= 2.0
-            progress("push", step, rec["u"][-1], rec["V"][-1], Vmax, "not converged: step halved (%d), dU %.3g in" % (halvings, dU))
-            if halvings > 8:
-                stop_reason = "solver non-convergence at roof u=%.2f in (after %d step halvings)" % (rec["u"][-1], halvings)
+        if not _try_analyze(an, sgn * dU, roof, dof):
+            halv["consecutive"] += 1; halv["total"] += 1; dU /= 2.0       # B11: consecutive counter + disclosed total
+            halv["consecutive_peak"] = max(halv["consecutive_peak"], halv["consecutive"])
+            if halv["total"] == LEGACY_TOTAL_HALVINGS + 1 and halv["legacy_stop_u_in"] is None:
+                halv["legacy_stop_u_in"] = rec["u"][-1]
+            progress("push", step, rec["u"][-1], rec["V"][-1], Vmax, "not converged: step halved (%d in a row, %d in total), dU %.3g in"
+                     % (halv["consecutive"], halv["total"], dU))
+            if halv["consecutive"] > max_consec or halv["total"] > max_total or dU < dU_floor * (1.0 - 1e-9):
+                why = ("total halvings above the %d runaway cap" % max_total) if halv["total"] > max_total else \
+                      ("step below dU0/65536" if dU < dU_floor * (1.0 - 1e-9) else "consecutive limit %d" % max_consec)
+                stop_reason = ("solver non-convergence at roof u=%.2f in (after %d consecutive step halvings, %d in total; %s; "
+                               "smallest step %.3g in)" % (rec["u"][-1], halv["consecutive"], halv["total"], why, 2.0 * dU))
                 break
             continue
+        halv["consecutive"] = 0                              # B11: recovery resets the consecutive count
         step += 1
         snapshot()
         Vmax = max(Vmax, rec["V"][-1])
         progress("push", step, rec["u"][-1], rec["V"][-1], Vmax)
         if rec["V"][-1] < 0.2 * Vmax and rec["u"][-1] > 0.3 * umax:
             stop_reason = "strength dropped below 20%% of Vmax at u=%.2f in" % rec["u"][-1]; break
-        if halvings and step % 20 == 0 and dU < dU0:
-            dU *= 2.0                                        # try to speed back up
+        if step % 20 == 0 and dU < dU0:
+            dU = min(2.0 * dU, dU0)                          # try to speed back up
     if verbose:
         print("[pushover %s] T1=%.3fs (mode %d, %.0f%% mass) steps=%d Vmax=%.0f kip u_end=%.2f in  -- %s  [analysis objects: %s] elapsed %s"
               % (direction, pat["T1"], pat["mode"], 100 * pat["meff_frac"], step, Vmax, rec["u"][-1], stop_reason, an.issued,
@@ -1721,7 +1987,7 @@ def pushover(pkg, hinges, direction, loads, prm, max_roof_drift=0.08, dU0=None, 
         stop_reason += "; component rotation limit b reached (max theta_pl/b = %.2f)" % rec["b_ratio"][-1]
     elif stop_reason.startswith("solver") and not captured_main:
         if tail_strategies:
-            tail = _tail_recovery(an, rec, snapshot, roof, dof, dU0, umax, Vmax, tail_strategies, verbose, progress)
+            tail = _tail_recovery(an, rec, snapshot, roof, dof, sgn * dU0, umax, Vmax, tail_strategies, verbose, progress)
             Vmax = max(Vmax, max(rec["V"]))
             if tail["captured"]:
                 stop_reason += "; descending branch recovered by %s" % "+".join(t["strategy"] for t in tail["tried"])
@@ -1737,7 +2003,7 @@ def pushover(pkg, hinges, direction, loads, prm, max_roof_drift=0.08, dU0=None, 
     ops.wipeAnalysis()
     if verbose:
         print("[pushover %s] done: %d steps, roof u %.2f in, elapsed %s" % (direction, len(rec["u"]) - 1, rec["u"][-1], progress.elapsed()), flush=True)
-    return dict(direction=direction, H=H, col_tags=cols, tail=tail, elapsed_s=round(time.time() - progress.t0, 1),
+    return dict(direction=direction, axis=axis, sense=sgn, halvings=halv, col_fc_meta=col_meta, H=H, col_tags=cols, tail=tail, elapsed_s=round(time.time() - progress.t0, 1),
                 gravity_table_QG=[r["QG_kip"] for r in (gravity_table or [])], heights=[lv[0][1]] + [lv[i][1] - lv[i - 1][1] for i in range(1, len(lv))],
                 pattern=pat, rec=rec, hinge_tags=hz, stop_reason=stop_reason, Vmax=Vmax, roof_node=roof,
                 n_moment_frame_members=moment_frame_members(pkg), monitored=kinds, analysis_objects=dict(an.issued),

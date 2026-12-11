@@ -24,6 +24,7 @@ import json, math, os
 from dataclasses import dataclass, asdict
 from . import sections_db as SDB
 from . import params_schema as PS
+from . import material_map as MM
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 E_KSI = 29000.0
@@ -141,17 +142,19 @@ def _ductility_class(p: dict, Fye: float, prm: dict, Ca: float = 0.0) -> tuple:
     return cls, el["flange"][1] if cls == "highly" else el["flange"][2], el["web"][1] if cls == "highly" else el["web"][2]
 
 
-def beam_hinge(section: str, L_in: float, prm: dict) -> HingeSpec:
-    p = SDB.props(section); bp = prm["beam_flexure"]; mt = prm["material"]
-    Fye = mt["Fy_ksi"] * mt["Ry_expected"]
-    flags = []
+def beam_hinge(section: str, L_in: float, prm: dict, tag=None) -> HingeSpec:
+    """tag (B5): element tag for the per-section material map (pushover.material_map); None = by section label."""
+    p = SDB.props(section); bp = prm["beam_flexure"]
+    Fy_m, Ry_m, msrc = MM.w_material(prm, section, tag)           # B5: mapped grade, else hinge_params material
+    Fye = Fy_m * Ry_m
+    flags = [] if msrc == "hinge_params material" else ["material: Fye = %.1f x %.2f = %.1f ksi (%s)" % (Fy_m, Ry_m, Fye, msrc)]
     duct, lam_f, lam_w = _ductility_class(p, Fye, prm)
     compact = duct == "highly"
     if p.get("h_tw_approx"):
         flags.append("h/tw approximated as (d-2tf)/tw")
     if bp.get("mode") == "fr_connection":
         # AISC 342 Table C5.5 form: a = X(section, span, bracing) <= a_max (rad), b and c absolute; IO/LS/CP as fractions of a / b.
-        # The hinge represents the FR connection + beam end (RBS: plastic section Z_RBS = Zx - 2 c tf (d - tf), AISC 358 Eq. 5.8-4).
+        # The hinge represents the FR connection + beam end (RBS: plastic section Z_RBS = Zx - 2 c tf (d - tf), AISC 358-22 Eq. 5.7-4).
         c_rbs = float(bp.get("rbs_c_in", 0.0)) or float(bp.get("rbs_c_frac_bf", 0.0)) * p["bf"]      # RBS flange cut depth c
         Z = p["Zx"] - 2.0 * c_rbs * p["tf"] * (p["d"] - p["tf"]) if c_rbs > 0 else p["Zx"]
         Lb = L_in / bp["Lb_divisor"] if bp.get("Lb_divisor") else min(L_in, bp["Lb_over_ry"] * p["ry"])
@@ -264,7 +267,7 @@ def _hss_row_from_library(cp: dict, tmpl_group: dict):
     return g, "column_flexure.other_lines.rect_HSS_builtup_box (verified library row)"
 
 
-def _hss_column_hinge(section: str, p: dict, L_in: float, PG_kip: float, prm: dict) -> HingeSpec:
+def _hss_column_hinge(section: str, p: dict, L_in: float, PG_kip: float, prm: dict, tag=None) -> HingeSpec:
     """NL-R2-28: HSS column flexural hinge.
 
     Rectangular HSS: AISC 342-22 Table C3.6 line 4 ("Rectangular HSS and built-up box shapes", columns in
@@ -292,8 +295,14 @@ def _hss_column_hinge(section: str, p: dict, L_in: float, PG_kip: float, prm: di
         Fy, Ry = float(prm["brace_axial"]["Fy_ksi"]), float(prm["brace_axial"].get("Ry_expected", 1.0)); src = "brace_axial (HSS)"
     else:
         Fy, Ry = float(mt["Fy_ksi"]), float(mt["Ry_expected"]); src = "material (W-shape values)"
-    hm = SDB.hss_material(section)
-    if hm and hm.get("built_up"):                        # NL-R2-37: built-up box -- A572 Gr. 50 plates (Ry 1.1)
+    hm = SDB.hss_material(section, prm=prm, tag=tag)     # B5: the per-section material map first (material_map)
+    if hm and hm.get("mapped"):
+        Fy, Ry, src = hm["Fy"], hm["Ry"], hm["spec"]
+        if hm.get("built_up"):
+            flags[0] = "built-up box column: AISC 342-22 Table C3.6 line 4 (rectangular HSS and built-up box shapes)%s" % (
+                " -- column_flexure_hss not in the parameter file: repository TEMPLATE values" if tmpl else
+                (" -- from the parameter file's %s" % lib) if lib else "")
+    elif hm and hm.get("built_up"):                      # NL-R2-37: built-up box not in the map -- A572 Gr. 50 plates (Ry 1.1)
         Fy, Ry, src = hm["Fy"], hm["Ry"], hm["spec"]
         flags[0] = "built-up box column: AISC 342-22 Table C3.6 line 4 (rectangular HSS and built-up box shapes)%s" % (
             " -- column_flexure_hss not in the parameter file: repository TEMPLATE values" if tmpl else
@@ -353,14 +362,16 @@ def _hss_column_hinge(section: str, p: dict, L_in: float, PG_kip: float, prm: di
                      flags=tuple(flags), Lambda=lam_c, c_det=cdet)
 
 
-def column_hinge(section: str, L_in: float, PG_kip: float, prm: dict) -> HingeSpec:
-    p = SDB.props(section); cp = prm["column_flexure"]; mt = prm["material"]
+def column_hinge(section: str, L_in: float, PG_kip: float, prm: dict, tag=None) -> HingeSpec:
+    """tag (B5): element tag for the per-section material map (pushover.material_map); None = by section label."""
+    p = SDB.props(section); cp = prm["column_flexure"]
     if p.get("hss"):                                     # NL-R2-28: HSS / pipe -- no W-shape fields (d, tf, tw, bf)
-        return _hss_column_hinge(section, p, L_in, PG_kip, prm)
-    Fye = mt["Fy_ksi"] * mt["Ry_expected"]
+        return _hss_column_hinge(section, p, L_in, PG_kip, prm, tag=tag)
+    Fy_m, Ry_m, msrc = MM.w_material(prm, section, tag)           # B5: mapped grade, else hinge_params material
+    Fye = Fy_m * Ry_m
     Pye = p["A"] * Fye
     r = max(0.0, PG_kip) / Pye
-    flags = []
+    flags = [] if msrc == "hinge_params material" else ["material: Fye = %.1f x %.2f = %.1f ksi (%s)" % (Fy_m, Ry_m, Fye, msrc)]
     env = dict(PG=max(0.0, PG_kip), Pye=Pye, L=L_in, ry=p["ry"], h=p["d"] - 2 * p["tf"], tw=p["tw"],
                bf=p["bf"], tf=p["tf"], d=p["d"], math=math)
     if r >= cp["force_controlled_above_P_over_Pye"]:
@@ -405,7 +416,7 @@ def minor_axis_hinge_on(prm: dict) -> bool:
     return bool(v)
 
 
-def column_hinge_minor(section: str, L_in: float, PG_kip: float, prm: dict, major: HingeSpec = None):
+def column_hinge_minor(section: str, L_in: float, PG_kip: float, prm: dict, major: HingeSpec = None, tag=None):
     """NL-R2-32: the minor-axis (y-axis) flexural hinge of a column, or None (switched off, or the column's flexure
     is force-controlled / has no Table C3.6 row -- then neither axis gets a hinge).
 
@@ -418,7 +429,7 @@ def column_hinge_minor(section: str, L_in: float, PG_kip: float, prm: dict, majo
     and theta_y by Eq. C3-15 with Iy. `column_flexure.Mpce_axial_reduction_minor` overrides the W-shape reduction."""
     if not minor_axis_hinge_on(prm):
         return None
-    maj = major if major is not None else column_hinge(section, L_in, PG_kip, prm)
+    maj = major if major is not None else column_hinge(section, L_in, PG_kip, prm, tag=tag)
     if maj.force_controlled:
         return None
     p = SDB.props(section); cp = prm["column_flexure"]
@@ -458,8 +469,18 @@ def modimk_args(h: HingeSpec, K0: float, post_cap_ratio: float = 0.15) -> list:
     drop = h.Mc_over_My - h.c_res
     theta_pc = max(post_cap_ratio * h.a_pl * h.Mc_over_My / max(drop, 1e-3), 1e-3)
     lam = float(getattr(h, "Lambda", 0.0) or 0.0); c = float(getattr(h, "c_det", 1.0) or 1.0)
+    theta_u = imk_theta_u(h, K0)
     return [K0, a_s, a_s, My, -My, lam, lam, lam, lam, c, c, c, c,
-            h.a_pl, h.a_pl, theta_pc, theta_pc, h.c_res, h.c_res, h.b_pl, h.b_pl, 1.0, 1.0]
+            h.a_pl, h.a_pl, theta_pc, theta_pc, h.c_res, h.c_res, theta_u, theta_u, 1.0, 1.0]
+
+
+def imk_theta_u(h: HingeSpec, K0: float) -> float:
+    """B2 (scope fix 2026-12): the ultimate-rotation argument of (Mod)IMKPeakOriented is a TOTAL spring rotation
+    (single-spring probe, jobs/nl-method-summary/fix/evidence/model-a/B2: strength falls to zero at theta_u itself,
+    not at theta_y + theta_u; the OpenSees manual pages, plan nlfix-model-a-001 q1, do not say which). The ASCE 41 /
+    AISC 342 b is a PLASTIC rotation measured from yield, and the monitors read plastic deformation as d - M/K0, so
+    the spring must lose its strength at b + My/K0. Passing b alone (as before) dropped the hinge My/K0 early."""
+    return float(h.b_pl) + float(h.Mpe_kipin) / float(K0)
 
 
 def make_imk_material(tag: int, h: HingeSpec, K0: float, post_cap_ratio: float = 0.15):
@@ -525,14 +546,17 @@ def _hss_outside_and_tdes(section: str):
     return max(g["B"], g["H"]), g["t_des"]
 
 
-def brace_spec(section: str, L_in: float, prm: dict, Lc_in: float = None) -> BraceSpec:
+def brace_spec(section: str, L_in: float, prm: dict, Lc_in: float = None, tag=None) -> BraceSpec:
     """Lc_in (NL-R2-19): the buckling length the HR design used (brace_length / brace_length_factor, X crossing);
     default K_effective x L_in. L_in (work-point length) still sets the axial stiffness."""
     p = SDB.props(section); bp = prm["brace_axial"]
     Fye = bp["Fy_ksi"] * bp["Ry_expected"]
-    hm = SDB.hss_material(section)
-    if hm and hm["kind"] != "rect":                      # review D3: round HSS A500 Gr. C 46 / pipe A53 Gr. B 35 ksi
+    hm = SDB.hss_material(section, prm=prm, tag=tag)     # B5: the per-section material map first (material_map)
+    if hm and (hm.get("mapped") or hm["kind"] != "rect"):   # review D3: round HSS A500 Gr. C 46 / pipe A53 Gr. B 35 ksi
         Fye = hm["Fye"]
+    elif not hm:                                         # B5: W / other braces take their mapped grade (e.g. A992 Ry 1.1)
+        Fy_b, Ry_b, _src = MM.resolve(prm, section, tag, float(bp["Fy_ksi"]), float(bp["Ry_expected"]), "brace_axial")
+        Fye = Fy_b * Ry_b
     A, r = p["A"], min(p["rx"], p["ry"])
     KLr = (Lc_in if Lc_in else bp["K_effective"] * L_in) / r
     Fe = math.pi ** 2 * E_KSI / KLr ** 2
@@ -672,7 +696,7 @@ def panel_zone_props(col_section: str, beam_sections: list, prm: dict) -> dict:
     tp = float(cp["tw"]) + doubler
     dbs = [float(SDB.props(s)["d"]) for s in beam_sections if s]
     db = sum(dbs) / len(dbs) if dbs else dc
-    Fy = float((prm.get("material") or {}).get("Fy_ksi", 50.0))
+    Fy = float(MM.resolve(prm, col_section, None, float((prm.get("material") or {}).get("Fy_ksi", 50.0)), 1.0)[0])   # B5
     K_override = pz.get("K_theta")
     if K_override is not None:
         K_theta = float(K_override)
@@ -1025,7 +1049,7 @@ def _interp_factors(rho: float, g: dict):
     return 1.0 - f_flex, f_flex
 
 
-def link_specs(section: str, e_in: float, prm: dict):
+def link_specs(section: str, e_in: float, prm: dict, tag=None):
     """(LinkShearSpec, HingeSpec for the two flexural end springs, info dict) for an EBF link of length e.
 
     Expected strengths (C2.3a): Fye = Ry*Fy (hinge_params material); V_CE = 0.6 Fye Alw (Alw = (d-2tf) tw), M_CE = Zx Fye.
@@ -1040,8 +1064,8 @@ def link_specs(section: str, e_in: float, prm: dict):
     so the spring stays numerically regular."""
     g, tmpl = param_group(prm, "ebf_link")
     PS.mark_used(prm, "ebf_link", from_template=tmpl); PS.mark_used(prm, "material")
-    mt = prm.get("material") or {}
-    Fye = float(mt.get("Fy_ksi", 50.0)) * float(mt.get("Ry_expected", 1.1))
+    Fy_l, Ry_l, _src = MM.w_material(prm, section, tag)           # B5: mapped grade, else hinge_params material
+    Fye = Fy_l * Ry_l
     lp = SDB.link_shear_props(section, Fye)
     p = SDB.props(section)
     Vp, Mp = lp["Vp"], lp["Mp"]
@@ -1310,30 +1334,142 @@ def brace_element_form(prm: dict) -> str:
     return "physical_theory" if str(v).lower() in ("physical_theory", "fibre", "fiber", "fatigue") else "truss"
 
 
+# B9 (scope fix 2026-12): which brace shapes get the physical-theory brace. The Fatigue eps0 expression the repository
+# cites (Hsiao, Lehman & Roeder 2012, JCSR 73) is for RECTANGULAR HSS (its w/t is the flat-wall ratio). The cited
+# literature gives this repository no expression for round HSS / pipe or W braces, so those shapes are modelled with the
+# physical-theory brace only when the parameter file supplies their Fatigue parameters with a source
+# (brace_axial.physical_theory.round_hss / .w_shape: eps0 or eps0_expr, m); otherwise they keep the Hysteretic truss
+# (no cyclic degradation, no fracture) and the run says so.
+PT_SHAPE_KEYS = {"rect": None, "round": "round_hss", "pipe": "round_hss", "W": "w_shape"}
+
+
+def _pt_group(prm: dict) -> dict:
+    pt = dict((template_params().get("brace_axial") or {}).get("physical_theory") or {})
+    pt.update(((prm or {}).get("brace_axial") or {}).get("physical_theory") or {})
+    return pt
+
+
+def brace_pt_shape(section: str) -> str | None:
+    """'rect' / 'round' / 'pipe' / 'W' for a brace section the physical-theory fibre brace can mesh, else None."""
+    g = SDB.parse_hss_label(section)
+    if g:
+        if g.get("built_up"):
+            return None
+        if g["kind"] == "rect":
+            return "rect" if _hss_outside_and_tdes(section)[0] else None
+        return g["kind"]
+    s = str(section or "").strip().upper()
+    if s.startswith(("W", "HP")) and not s.startswith("WT"):
+        try:
+            p = SDB.props(s)
+            return "W" if all(isinstance(p.get(k), float) for k in ("d", "tw", "bf", "tf")) else None
+        except KeyError:
+            return None
+    return None
+
+
+def brace_physical_theory_support(section: str, prm: dict) -> tuple:
+    """(True, shape, basis) when brace `section` can be a physical-theory brace, else (False, shape, reason)."""
+    shape = brace_pt_shape(section)
+    if shape is None:
+        return False, None, "no fibre section for %s (rectangular HSS, round HSS / pipe and W braces only)" % section
+    key = PT_SHAPE_KEYS[shape]
+    if key is None:
+        return True, shape, "rectangular HSS: Hsiao et al. (2012) eps0 expression (or the supplied eps0)"
+    g = _pt_group(prm).get(key) or {}
+    if g.get("eps0") is None and not g.get("eps0_expr"):
+        return False, shape, ("no Fatigue eps0 for %s braces: the literature this repository cites (Hsiao et al. 2012) gives "
+                              "the expression for rectangular HSS only -- supply brace_axial.physical_theory.%s {eps0 or "
+                              "eps0_expr, m, source} to model it" % ("round HSS / pipe" if key == "round_hss" else "W-shape", key))
+    if g.get("m") is None:
+        return False, shape, "brace_axial.physical_theory.%s has no Coffin-Manson slope m" % key
+    return True, shape, "brace_axial.physical_theory.%s (%s)" % (key, g.get("source") or "NO SOURCE")
+
+
 def brace_fatigue_params(section: str, KLr: float, Fye: float, prm: dict) -> dict:
     """Fatigue (Coffin-Manson) parameters for the physical-theory brace fibres: brace_axial.physical_theory.{eps0, m}
     or the eps0 expression (template: Hsiao, Lehman & Roeder 2012 for rectangular HSS,
-    eps0 = 0.291 (KL/r)^-0.484 (w/t)^-0.613 (E/Fy)^0.303, m = -0.3). Flagged as literature values."""
+    eps0 = 0.291 (KL/r)^-0.484 (w/t)^-0.613 (E/Fy)^0.303, m = -0.3). Flagged as literature values.
+    B9: round HSS / pipe and W braces take brace_axial.physical_theory.round_hss / .w_shape (eps0 or eps0_expr with
+    KLr, Dt = OD/t, bf_2tf, h_tw, E, Fy; m) -- never the rectangular-HSS expression."""
     bp = prm.get("brace_axial") or {}
-    pt = dict((template_params().get("brace_axial") or {}).get("physical_theory") or {})
-    pt.update(bp.get("physical_theory") or {})
+    pt = _pt_group(prm)
     if not bp.get("physical_theory"):
         PS.mark_used(prm, "brace_axial", ["physical_theory (not in the parameter file: repository TEMPLATE literature values)"])
     else:
         PS.mark_used(prm, "brace_axial")
     flags = []
-    B, tdes = _hss_outside_and_tdes(section)
-    wt = ((B - 3.0 * tdes) / tdes) if (B and tdes) else 20.0
-    if pt.get("eps0") is not None:
-        eps0 = float(pt["eps0"]); flags.append("Fatigue eps0=%.4f (supplied)" % eps0)
+    shape = brace_pt_shape(section) or "rect"
+    key = PT_SHAPE_KEYS.get(shape)
+    if key is None:                                      # rectangular HSS: unchanged
+        B, tdes = _hss_outside_and_tdes(section)
+        wt = ((B - 3.0 * tdes) / tdes) if (B and tdes) else 20.0
+        if pt.get("eps0") is not None:
+            eps0 = float(pt["eps0"]); flags.append("Fatigue eps0=%.4f (supplied)" % eps0)
+        else:
+            env = dict(KLr=max(KLr, 1.0), wt=max(wt, 1.0), E=E_KSI, Fy=Fye, math=math)
+            eps0 = float(eval(pt.get("eps0_expr", "0.091"), {"__builtins__": {}}, env))
+            flags.append("Fatigue eps0=%.4f from %s (literature; verify)" % (eps0, pt.get("eps0_expr")))
+        m = float(pt.get("m", -0.3))
     else:
-        env = dict(KLr=max(KLr, 1.0), wt=max(wt, 1.0), E=E_KSI, Fy=Fye, math=math)
-        eps0 = float(eval(pt.get("eps0_expr", "0.091"), {"__builtins__": {}}, env))
-        flags.append("Fatigue eps0=%.4f from %s (literature; verify)" % (eps0, pt.get("eps0_expr")))
-    m = float(pt.get("m", -0.3))
+        g = pt.get(key) or {}
+        p = SDB.props(section)
+        env = dict(KLr=max(KLr, 1.0), E=E_KSI, Fy=Fye, math=math, bf_2tf=p.get("bf_2tf") or 1.0, h_tw=p.get("h_tw") or 1.0)
+        if key == "round_hss":
+            from steltic_ddm.sections_fiber import round_hss_dims
+            dims = round_hss_dims(section)
+            env["Dt"] = (dims[0] / dims[1]) if dims else 1.0
+        if g.get("eps0") is not None:
+            eps0 = float(g["eps0"]); how = "supplied"
+        else:
+            eps0 = float(eval(g["eps0_expr"], {"__builtins__": {}}, env)); how = "from %s" % g["eps0_expr"]
+        m = float(g["m"])
+        src = str(g.get("source") or "").strip()
+        flags.append("Fatigue eps0=%.4f %s, m=%.3f (brace_axial.physical_theory.%s; %s)" % (eps0, how, m, key, src or "NO SOURCE"))
+        if not src:
+            PS.mark_used(prm, "brace_axial", ["physical_theory.%s (no source)" % key])
     return dict(eps0=eps0, m=m, camber=float(pt.get("camber_over_L", 1.0 / 1000.0)), nseg=int(pt.get("nseg", 4)),
                 nip=int(pt.get("nip", 4)), b=float(pt.get("hardening", 0.003)), R0=float(pt.get("R0", 20.0)), flags=flags,
+                shape=shape,
                 element="forceBeamColumn" if str(pt.get("element", "dispBeamColumn")).lower().startswith("force") else "dispBeamColumn")
+
+
+GUSSET_MODES = ("off", "springs")
+
+
+def gusset_spring(section: str, tag, prm: dict):
+    """B9: out-of-plane rotational stiffness (kip-in/rad) of the gusset at each pinned end of a physical-theory brace, or
+    (None, reason) when brace_axial.physical_theory.gusset.mode is 'off' or no geometry is given (the brace ends stay
+    pinned in both bending planes, as before). Default mode 'springs' (user default decision 2026-12-11, "turn all on"):
+    the springs are built wherever geometry is supplied, nothing is assumed where it is not. HR packages do not record gusset geometry, so the engineer gives it per brace tag or
+    section (by_tag / by_section, else `default`): either K_rot_kip_in_per_rad, or the plate thickness t_in, the
+    Whitmore width Ww_in (AISC 360-22 Commentary J4.4 defines the Whitmore section; grounded plan nlfix-model-b-001 q4)
+    and the average free length L_ave_in, giving the elastic flexural stiffness of that strip E (Ww t^3 / 12) / L_ave
+    -- the form used by Hsiao, Lehman & Roeder (2012), the literature this model already cites (a literature modelling
+    choice, no specification clause; verify). Returns (K, basis)."""
+    g = _pt_group(prm).get("gusset") or {}
+    mode = str(g.get("mode", "off")).strip().lower()
+    if mode not in GUSSET_MODES:
+        raise ValueError("brace_axial.physical_theory.gusset.mode must be one of %s, not %r" % (GUSSET_MODES, mode))
+    if mode == "off":
+        return None, "gusset out-of-plane springs OFF (brace ends pinned in both bending planes)"
+    ent = ((g.get("by_tag") or {}).get(str(tag)) or
+           {str(k).upper().replace(" ", ""): v for k, v in (g.get("by_section") or {}).items()}.get(str(section).upper().replace(" ", ""))
+           or g.get("default"))
+    if not ent:     # one note per section (stats de-duplicate it); the default since 2026-12-11 is mode "springs"
+        return None, ("gusset springs ON (default) but no gusset geometry for %s braces in the parameter file (HR packages do "
+                      "not record it): ends kept pinned; give brace_axial.physical_theory.gusset by_tag / by_section / default"
+                      % section)
+    src = str(ent.get("source") or "").strip()
+    if not src:
+        PS.mark_used(prm, "brace_axial", ["physical_theory.gusset (no source)"])
+    if ent.get("K_rot_kip_in_per_rad") is not None:
+        K = float(ent["K_rot_kip_in_per_rad"])
+        return K, "gusset K_rot %.4g kip-in/rad supplied (%s)" % (K, src or "NO SOURCE")
+    t, Ww, La = (float(ent[k]) for k in ("t_in", "Ww_in", "L_ave_in"))
+    K = E_KSI * Ww * t ** 3 / 12.0 / La
+    return K, ("gusset K_rot = E Ww t^3 / (12 L_ave) = %.4g kip-in/rad (t %.3g, Ww %.3g, L_ave %.3g in; %s)"
+               % (K, t, Ww, La, src or "NO SOURCE"))
 
 
 def brace_axial_force(tag: int, h: dict) -> float:

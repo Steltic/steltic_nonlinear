@@ -45,7 +45,9 @@ def test_gather_reads_the_building_and_nothing_else():
 
 
 # ---------------------------------------------------------------- the step, offline
-def test_collect_writes_a_verified_file_the_engines_accept(tmp_path):
+def test_collect_mock_writes_only_a_partial_unverified_file_the_engines_accept(tmp_path):
+    """B32: MOCK values are the Ex22 example's, not read from this building: loud warning, .partial file,
+    verified=false, gate closed (before: a silent verified hinge_params_collected.json)."""
     job = _job(tmp_path)
     FakeRAG.queries.clear()
     R = _Server(FakeRAG)
@@ -54,15 +56,17 @@ def test_collect_writes_a_verified_file_the_engines_accept(tmp_path):
         os.environ["STELTIC_LLM_MODEL"] = "MOCK"; os.environ.pop("STELTIC_LLM_BASE_URL", None)
         buf = io.StringIO()
         r = collect.run(job, emit=collect.Emitter(buf))
-        assert r["ok"] and r["verified"] and r["missing"] == []
-        assert os.path.basename(r["path"]) == collect.OUT_NAME
+        assert not r["ok"] and not r["verified"] and set(r["missing"]) == {"material", "beam_flexure", "column_flexure"}
+        assert os.path.basename(r["path"]) == collect.PARTIAL_NAME and not os.path.exists(os.path.join(job, collect.OUT_NAME))
         d = json.load(open(r["path"], encoding="utf-8"))
-        assert d["verified"] is True
+        assert d["verified"] is False
+        assert any(e["type"] == "warning" and "MOCK" in e["text"] for e in _events(buf))
         for g in ("material", "beam_flexure", "column_flexure"):
-            assert "Table" in d[g]["source"] and ("p." in d[g]["source"] or "pdf" in d[g]["source"]), g
-        # the untouched groups keep the repository values
+            assert d[g]["source"].startswith("MOCK"), g
+        # the untouched groups keep the repository values, marked TEMPLATE (integration F1: no inherited citation)
         tpl = json.load(open(os.path.join(ROOT, "pushover", "hinge_params.json"), encoding="utf-8"))
-        assert d["nsp"] == tpl["nsp"] and d["numerics"] == tpl["numerics"]
+        for g in ("nsp", "numerics"):
+            assert {k: v for k, v in d[g].items() if k != "source"} == tpl[g] and d[g]["source"].startswith("TEMPLATE"), g
         # the engines build hinges from it
         from pushover import hinge_models as HM
         prm = HM.load_params(r["path"])
@@ -72,9 +76,9 @@ def test_collect_writes_a_verified_file_the_engines_accept(tmp_path):
         assert os.path.exists(os.path.join(job, collect.EVIDENCE_NAME))
         assert os.path.exists(os.path.join(job, "retrieval_log.md"))
         ev = json.load(open(os.path.join(job, collect.EVIDENCE_NAME), encoding="utf-8"))
-        assert ev["verified"] and ev["needed"] == ["material", "beam_flexure", "column_flexure"] and len(ev["searches"]) >= 2
+        assert not ev["verified"] and ev["needed"] == ["material", "beam_flexure", "column_flexure"] and len(ev["searches"]) >= 2
         types = [e["type"] for e in _events(buf)]
-        assert "tool" in types and "tool_result" in types and types[-1] == "milestone"
+        assert "tool" in types and "tool_result" in types and types[-1] == "error"      # the gate stays closed, and says so
     finally:
         R.close(); os.environ.pop("RAG_API_URL", None); os.environ.pop("STELTIC_LLM_MODEL", None); rag._status_cache = None
 
@@ -103,7 +107,7 @@ def test_a_group_the_corpus_cannot_answer_keeps_the_gate_closed(tmp_path, monkey
         _rag_env(R)
         os.environ["STELTIC_LLM_MODEL"] = "MOCK"; os.environ.pop("STELTIC_LLM_BASE_URL", None)
         r = collect.run(job, emit=collect.Emitter(io.StringIO()))
-        assert not r["ok"] and r["missing"] == ["brace_axial"]
+        assert not r["ok"] and "brace_axial" in r["missing"]
         assert os.path.basename(r["path"]) == collect.PARTIAL_NAME
         assert not os.path.exists(os.path.join(job, collect.OUT_NAME))
         d = json.load(open(r["path"], encoding="utf-8"))
@@ -224,7 +228,8 @@ class TableRAG(BaseHTTPRequestHandler):
         hits = []
         for tid, doc, sec, page in (("C5.5", "AISC_342_22", "C5.4b", "110"), ("C3.6", "AISC_342_22", "C3.4a", "78"), ("A3.2", "AISC_341_22", "A3.2", "60")):
             if (body.get("type") == "exact_table" and q == tid) or (body.get("clause") == tid):
-                hits.append({"text": TableRAG.texts.get(tid, FX[tid]), "doc": doc, "section_id": sec, "title": "Table " + tid, "printed_label": page, "score": 20, "authoritative": True})
+                hits.append({"text": TableRAG.texts.get(tid, FX[tid]), "doc": doc, "section_id": sec, "table_id": tid, "part": "standard",
+                             "title": "Table " + tid, "printed_label": page, "score": 20, "authoritative": True})
         out = json.dumps({"results": hits, "collection": body.get("collection", ""), "count": len(hits), "matched": "exact_table" if hits else ""}).encode("utf-8")
         self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(out))); self.end_headers(); self.wfile.write(out)
 

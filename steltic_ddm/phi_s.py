@@ -176,10 +176,12 @@ def check(phi, lam_u, cls=None, lower_bound=False):
         return None, "NOT EVALUATED"        # NL-R2-02: a solver/control stop is never a structural PASS or FAIL
     if phi is None or lam_u is None:
         return None, "n/a"
+    from pushover import acceptance_rounding as AR          # B29: 2 decimals by default; --acceptance-decimals none = unrounded
     v = phi * lam_u
-    if lower_bound and v < 1.0:
+    ok = AR.capacity_ok(v)
+    if lower_bound and not ok:
         return None, "NOT EVALUATED"
-    return round(v, 3), ("PASS" if v >= 1.0 else "FAIL")
+    return round(v, 3), ("PASS" if ok else "FAIL")
 
 
 def is_lower_bound(res):

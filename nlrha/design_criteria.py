@@ -12,6 +12,7 @@ from __future__ import annotations
 import datetime, html as H, json, os, re
 
 from . import docx_writer as DW
+from . import ch16 as C16
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 REVIEW_SCOPE = [
@@ -39,12 +40,54 @@ def _rc(pkg, calc, cfg_text, override=None):
     return AC.risk_category(pkg, override)
 
 
-def gather(job, params_path=None, risk_category=None):
+def _torsion_basis(g, pkg, ch16):
+    """B8: 16.3.4 as planned / run -- from the NLRHA on file (ch16.torsion.plan) or from the package's screen."""
+    plan = (((g.get("nl") or {}).get("ch16") or {}).get("torsion") or {}).get("plan")
+    if not plan:
+        try:
+            from . import model as MD
+            plan = MD.torsion_plan(pkg, ch16)
+        except Exception:                                           # noqa: BLE001
+            plan = None
+    if not plan:
+        return "inherent eccentricity of the package masses; 16.3.4 applicability not established [engineer to confirm]"
+    pl = plan.get("placements") or ["centre"]
+    return ("16.3.4 accidental torsion (%s): %s; mass placements %s%s" % (
+        plan.get("mode"), plan.get("note"), ", ".join(pl),
+        " -- the suite is run once per placement (centre of mass shifted 5% of the plan dimension, X and Y separately) and the governing placement decides"
+        if len(pl) > 1 else (" -- REQUIRED but not run: the verdict is INCOMPLETE" if plan.get("required") else "")))
+
+
+def member_materials(pkg, prm, limit=8):
+    """F7 (integration 2026-12): the per-member materials of the package (B5 material map: parameter-file material_map,
+    else the HR package's cfg['materials'] records) for the criteria document's material row; '' when every member
+    takes the hinge_params `material` (previous behaviour). Reads the records only -- nothing is computed here."""
+    from pushover import material_map as MM
+    view = dict(prm or {}); view.pop("_material_pkg", None); view["_material_used"] = {}
+    try:
+        MM.attach(view, pkg)
+        for t, row in sorted((getattr(pkg, "schedule", None) or {}).items(), key=lambda kv: str(kv[0])):
+            sec = (row or {}).get("section")
+            if sec:
+                MM.lookup(view, sec, t)
+    except Exception as ex:                                       # noqa: BLE001
+        return "per-member material not read (%s)" % ex
+    used = MM.census(view)["used"]
+    if not used:
+        return ""
+    items = sorted(used.items())
+    txt = "; ".join("%s %s Fy %s x Ry %s" % (k, v.get("grade") or "", ("%g" % v["Fy"]) if v.get("Fy") is not None else "default",
+                                            ("%g" % v["Ry"]) if v.get("Ry") is not None else "default") for k, v in items[:limit])
+    return "per-member material (B5 material map, %d section(s)): %s%s" % (len(items), txt, " ..." if len(items) > limit else "")
+
+
+def gather(job, params_path=None, risk_category=None, ch16_path=None):
     """Everything the document reads, with a source for each item."""
     from pushover import package_reader as PR, hinge_models as HM
     job = os.path.abspath(job)
     pkg = PR.load(job)
-    ch16 = json.load(open(os.path.join(_HERE, "ch16_params.json"), encoding="utf-8"))
+    from . import ch16 as C16                                     # B36: job copy of the Chapter 16 rules
+    ch16 = C16.load(ch16_path)
     prm_path = params_path or next((p for p in (os.path.join(job, "pushover", "hinge_params_used.json"), os.path.join(job, "hinge_params_base.json")) if os.path.exists(p)), None)
     prm = HM.load_params(prm_path) if prm_path else HM.load_params(None)
     cfg_text = open(os.path.join(job, "cfg.py"), encoding="utf-8", errors="replace").read() if os.path.exists(os.path.join(job, "cfg.py")) else ""
@@ -291,6 +334,11 @@ def content(g, project=None, engineer=None, reviewer=None):
 
     s = Section("4. Target spectrum, ground motions, scaling (16.2)"); S.append(s)
     gm = g["gm"] or (g["nl"] or {}).get("ground_motions")
+    _rt = (gm or {}).get("spectrum_route")                         # C1-10: the route, its source / reason
+    s.p("Spectrum route (C1-10): " + (_rt.get("text") if _rt else
+        "not yet recorded -- the multi-period MCE_R spectrum (ASCE 7-22 11.4.5.1) is used whenever multi-period values are available "
+        "(job spectrum file, site latitude / longitude, or a site hazard file); otherwise the two-period spectrum under 11.4.5 Exception 2. "
+        "[State the site location and site class, or that the building is not located.]"))
     s.t([["Criterion", "Rule adopted", "Clause"],
          ["Target spectrum", (gm.get("target_label") if gm and gm.get("target_label") else ch16["target_spectrum"]["rule"]), ch16["target_spectrum"]["clause"]],
          ["Number of motions", "%d pairs of orthogonal horizontal components (minimum %d)" % ((len(gm["selected"]) if gm else 11), ch16["n_motions"]["min"]), ch16["n_motions"]["clause"]],
@@ -328,6 +376,7 @@ def content(g, project=None, engineer=None, reviewer=None):
     if bf.get("modifier_checks"):
         adj += "; checks: " + _readable(bf.get("modifier_checks"))
     mat = prm.get("material") or {}
+    mm_txt = member_materials(g.get("pkg"), prm)                     # F7: the members' own grades (B5)
     u = _used(g)                                                     # NL-R2-05: what the run actually built
     deg_txt, deg_src = _degradation_row(g, u)
     pz_mode = (u["nls"] or u["pos"] or {}).get("panel_zone_mode") or (prm.get("panel_zones") or {}).get("mode", "rigid")
@@ -337,9 +386,10 @@ def content(g, project=None, engineer=None, reviewer=None):
     nl_damp = ((g["nl"] or {}).get("ch16") or {}).get("damping") or ch16["damping"]
     s.t([["Aspect", "Criterion adopted", "Source / clause"],
          ["Model", "three-dimensional model of the package (nodes, elements, diaphragms and masses replayed from model_opensees.py); hysteretic behaviour per AISC 342 component models", ch16["modeling"]["clause"]],
-         ["Expected material", "F_ye = R_y F_y = %s x %s ksi%s%s" % (mat.get("Ry_expected"), mat.get("Fy_ksi"), (" (grade %s)" % mat["active_grade"]) if mat.get("active_grade") else "",
-                                                                  ("; braces %s x %s ksi" % (br.get("Ry_expected"), br.get("Fy_ksi"))) if (u["n_brace"] and br.get("Fy_ksi")) else ""),
-          "component parameters material.Fy_ksi / Ry_expected (AISC 342 A5.2)"],
+         ["Expected material", "F_ye = R_y F_y = %s x %s ksi%s%s%s" % (mat.get("Ry_expected"), mat.get("Fy_ksi"), (" (grade %s)" % mat["active_grade"]) if mat.get("active_grade") else "",
+                                                                  ("; braces %s x %s ksi" % (br.get("Ry_expected"), br.get("Fy_ksi"))) if (u["n_brace"] and br.get("Fy_ksi")) else "",
+                                                                  ("; " + mm_txt) if mm_txt else ""),
+          "component parameters material.Fy_ksi / Ry_expected (AISC 342 A5.2)%s" % ("; material_map / HR package cfg['materials'] (B5)" if mm_txt else "")],
          ["Beam hinges", _hinge_row(bf, u, "beam") if u["n_beam"] else "no beams in the package schedule", "AISC 342 Table C5.5 / C2.2"],
          ["Adjustments to beam hinges", adj, "AISC 342 C5.4a.1.a.1"],
          ["Column hinges", (_hinge_row(cf, u, "col") + _minor_axis_text(cf, u)) if u["n_col"] else "no columns in the package schedule",
@@ -352,8 +402,11 @@ def content(g, project=None, engineer=None, reviewer=None):
          ["Cyclic deterioration", deg_txt, deg_src],
          ["Gravity loads", ch16["gravity"]["rule"], ch16["gravity"]["clause"]],
          ["P-delta", ch16["p_delta"]["rule"], ch16["p_delta"]["clause"]],
-         ["Torsion", "inherent eccentricity of the package masses; accidental torsion is NOT applied by the analysis (16.3.4 requires it where a Type 1 horizontal irregularity exists) [engineer to confirm]", ch16["torsion"]["clause"]],
-         ["Damping", "%.1f%% Rayleigh on the elastic elements and mass at T_1 and 0.2 T_1 (cap %.1f%%)" % (100 * nl_damp.get("xi_used", 0.025), 100 * nl_damp.get("xi_max", 0.025)), ch16["damping"]["clause"]],
+         ["Torsion", _torsion_basis(g, pkg, ch16), ch16["torsion"]["clause"]],
+         ["Damping", "%.1f%% Rayleigh at T_1 and 0.2 T_1 (cap %.1f%%): mass term on all nodes, a1 x initial stiffness on the elastic elements; nonlinear fibre elements: %s (B16)"
+          % (100 * nl_damp.get("xi_used", 0.025), 100 * nl_damp.get("xi_max", 0.025),
+             {"committed": "a1 x committed tangent stiffness", "initial": "a1 x initial stiffness (earlier builds)", "none": "mass term only"}.get(
+                 str(nl_damp.get("fibre_stiffness_term", ch16["damping"].get("fibre_stiffness_term", "committed"))), "?")), ch16["damping"]["clause"]],
          ["Integration", "%s, dt %s s, adaptive sub-stepping on non-convergence, free vibration after the record window (section 4)" % (str(nl_damp.get("integrator", "hht")).upper(), nl_damp.get("dt_s", 0.01)), "analysis settings"],
          ["Diaphragms / foundations", "%s; column bases as replayed from the package model (%s); no soil-structure interaction" % (("%d rigid diaphragm(s) as in the linear model" % len(pkg.model.diaphragms)) if pkg.model.diaphragms else "no rigid-diaphragm constraint in the package model", _base_text(pkg)), "16.3.6 [engineer to confirm]"],
          ["Component parameters file", os.path.basename(g["prm_path"]) if g["prm_path"] else "repository template (UNVERIFIED)",
@@ -365,7 +418,9 @@ def content(g, project=None, engineer=None, reviewer=None):
     C39_BASIS = ("ASCE 7-22 16.4.2 takes only the classification of actions from ASCE 41; 16.4.2.1 checks the force-controlled column "
                  "axial force and 16.4.2.2 judges deformation-controlled flexure by its valid range of modelling, so AISC 342-22 "
                  "C3.4a.2b (C3-9 with m = 1 and M_CE, C3-10) is not part of the Chapter 16 verdict")
-    tab = ch16["transient_drift"]["table_12_12_1_all_other"].get(rc, 0.02)
+    from . import acceptance as _AC                                  # C1-16: the Table 12.12-1 row actually used
+    _nst = len(b.heights_in) if getattr(b, "heights_in", None) else None
+    tab, _row, _row_note = _AC.drift_table_row(ch16, _nst, rc)
     mean_lim = ch16["transient_drift"]["factor_on_table_12_12_1"] * tab
     tall = None
     if hn_ft and hn_ft > ch16["transient_drift"]["tall_height_ft"]:
@@ -373,7 +428,9 @@ def content(g, project=None, engineer=None, reviewer=None):
     s.t([["Criterion", "Rule adopted for Risk Category %s" % rcs, "Clause"],
          ["Suite statistic", ch16["results_basis"]["rule"], ch16["results_basis"]["clause"]],
          ["Unacceptable response", ch16["unacceptable_response"]["rule"] + " -- permitted here: %d" % ch16["unacceptable_response"]["max_unacceptable"].get(rc, 0), ch16["unacceptable_response"]["clause"]],
-         ["Mean transient story drift", "<= %.1f%% of h_sx (2 x the Table 12.12-1 value %.3f)%s; peak per record <= %.1f%%" % (100 * mean_lim, tab, (" and <= %.2f%% by the height formula" % (100 * tall)) if tall else "", 150 * mean_lim)
+         ["Mean transient story drift", "<= %.1f%% of h_sx (2 x the Table 12.12-1 value %.3f, row: %s%s)%s; peak per record <= %.1f%%" % (100 * mean_lim, tab, _row, (" -- " + _row_note) if _row_note else "",
+                                         (" and <= %.2f%% by the height formula, not taken below 0.03 h_sx (the printed floor reads 0.03 hn; the commentary gives 0.03 h_sx and no errata is available locally -- the conservative h_sx reading is used, user decision 2026-12-11; the online errata may be checked later)" % (100 * tall)) if tall else "", 150 * mean_lim)
+          + "; the 12.12.1.1 rho division is a Chapter 12 design-drift rule not cited by 16.4.1.2 and is not applied (user decision 2026-12-11)"
           + ((" -- per direction (mixed systems, 12.2.2): %s; each takes the 'all other structures' row of Table 12.12-1 (16.4.1.2), so the limit is the same in both directions"
               % ", ".join("%s %s" % (d, x.get("system")) for d, x in sorted((getattr(b, "by_dir", None) or {}).items()))) if getattr(b, "by_dir", None) else ""), ch16["transient_drift"]["clause"]],
          ["Residual drift", ("<= %.1f%% of h_sx (h_n > %d ft)" % (100 * ch16["residual_drift"]["limit"], ch16["residual_drift"]["height_ft"])) if (hn_ft and hn_ft > ch16["residual_drift"]["height_ft"]) else "not applicable (h_n <= %d ft)" % ch16["residual_drift"]["height_ft"], ch16["residual_drift"]["clause"]],
@@ -383,7 +440,8 @@ def content(g, project=None, engineer=None, reviewer=None):
          ["Force-controlled actions limited by a yield mechanism", ((x2c.get("rule") or "") + ". APPLIED to: " + (x2c.get("implemented_for") or "") + " (" + (x2c.get("decision") or "") + ")")
           if x2c.get("apply", True) else "16.4.2.1 Exception 2 NOT used: every force-controlled action by the default equations", x2c.get("clause", "16.4.2.1 Exception 2")],
          ["Gravity system", ch16["gravity_system"]["rule"], ch16["gravity_system"]["clause"]]])
-    s.n("Table 12.12-1 values for Risk Category III and IV are transcribed in ch16_params.json and marked RE-VERIFY through Query file manager before use in a deliverable.")
+    # A25: the RC III/IV row was verified 2026-12-11 (plan nlms-ADM-001 q5, PDF-verified reading); the note is closed
+    s.n("Table 12.12-1 'all other structures' values (0.020 / 0.015 / 0.010 h_sx for Risk Category I-II / III / IV) were verified on 2026-12-11 against the PDF-verified reading of ASCE 7-22 Table 12.12-1 (plan nlms-ADM-001 q5). The Chapter 16 rules of ch16_params.json were checked once against the converted ASCE 7-22 text (2026-09-04); they are not re-checked at run time. Rule file used: " + C16.source_text(ch16) + ".")
     s.p("Element classification for this building:", style=None)
     dc_items = [x for x in (("beam flexural hinges (%s)" % str(bf.get("basis") or bf.get("table") or "AISC 342 Table C2.2 / C5.5")[:120]) if u["n_beam"] else None,
                             "column hinges with P_G/P_ye <= 0.6 (Table C3.6)" if u["n_col"] else None,
@@ -413,7 +471,13 @@ def content(g, project=None, engineer=None, reviewer=None):
          ["Story drift limit of the linear design", (("%.3f h_sx" % g["drift_limit"]) if g["drift_limit"] else "[Table 12.12-1]") if not (bdir and all(x.get("drift_limit") for x in bdir.values())) else
           " · ".join("%s %.3f h_sx" % (d, x["drift_limit"]) for d, x in sorted(bdir.items())), "cfg.py drift_limit" if not bdir else "per direction"],
          ["16.1.2 drift relief", ("IN FORCE: linear target %s from the Chapter 16 result of job %s (mean drift %s vs %s); the relaxed design is provisional until the Chapter 16 analysis is re-run on it" % (rel.get("linear_target"), rel.get("nlrha_job"), rel.get("nlrha_mean_drift"), rel.get("nlrha_limit"))) if rel else ("not applicable (Risk Category IV keeps the 12.12.1 limits)" if rc == "IV" else "not applied -- the 12.12.1 limits govern the linear design"), "cfg.py drift_relief_16_1_2"],
-         ["Capacity design", "; ".join("%s: %s" % (k, _readable(v, 160)) for k, v in cd.items() if k in ("SCWB", "panel_zone", "redundancy")) or "[per AISC 341]", "calc_package.json capacity_design"]])
+         ["Capacity design", "; ".join("%s: %s" % (k, _readable(v, 160)) for k, v in cd.items() if k in ("SCWB", "panel_zone", "redundancy")) or "[per AISC 341]", "calc_package.json capacity_design"],
+         # C1-18 (grounded: plan c1-SNL-001a q25): the rest of the 16.1.2 record
+         ["16.1.2 further relief and conditions",
+          ("not applicable (Risk Category IV)" if rc == "IV" else
+           "the 12.12.5 limits are relieved with the 12.12.1 limits; where the Chapter 16 mean storey drifts exceed 150% of the 12.12.1 limits, "
+           "design deformation-sensitive nonstructural components for two thirds of the mean drifts (paraphrase) [engineer to confirm]")
+          + "; A_x may be taken as 1.0 where accidental torsion is modelled in the Chapter 16 analysis (16.3.4)", "16.1.2"]])
 
     s = Section("8. Independent design review (16.5)"); S.append(s)
     s.p(ch16["design_review"]["rule"] + ". The reviewer's scope, agreed before the analysis:")
@@ -438,7 +502,7 @@ def content(g, project=None, engineer=None, reviewer=None):
              (("Component parameters not supplied/verified by the user: %s. Check them against the printed AISC 342-22 / ASCE 41-23 tables and re-issue." % unv_txt)
               if not prm_ok else "Component backbones were verified against %s." % ((prm.get("source") or "")[:160])),
              ("Ground motions are ranked against the site disaggregation; the tectonic regime and any pulse content rest on the library's metadata -- confirm against the project hazard report." if (gm and gm.get("deagg")) else "Ground-motion selection uses spectral-shape fit to the code spectrum; 16.2.2 consistency with the site's controlling M, R and tectonic regime needs the project hazard (run `nlrha hazard`)."),
-             "Accidental torsion is not applied by the analysis; 16.3.4 requires it where a Type 1 horizontal irregularity exists -- the engineer of record confirms there is none. Gravity follows the framed floor plate (floors at L0, roofs at Lr, quarter-bay tributaries); the 1.0 D analysis without live load is required unless the 16.3.2 exception (sum 0.5L <= 25% sum D and L0 < 100 psf over >= 75% of the area) applies -- the verdict is withheld (INCOMPLETE) if it is required and was not run. " + nlc_txt,
+             _torsion_basis(g, pkg, ch16) + ". Gravity follows the framed floor plate (floors at L0, roofs at Lr, quarter-bay tributaries); the 1.0 D analysis without live load is required unless the 16.3.2 exception (sum 0.5L <= 25% sum D and L0 < 100 psf over >= 75% of the area) applies -- the verdict is withheld (INCOMPLETE) if it is required and was not run. " + nlc_txt,
              ("The force-controlled column check (16.4.2.1, both equations) is the column AXIAL force where its flexure is deformation-controlled (P_G/P_ye <= 0.6; the moments are a deformation-controlled action judged by 16.4.2.2) and axial force with the transformed concurrent flexure (AISC 360 H1-1) where its flexure is force-controlled. AISC 342-22 C3.4a.2b (C3-9, m = 1, M_CE, compression; C3-10) is reported as INFORMATIVE: " + C39_BASIS + " (ch16_params force_controlled.column_flexure_interaction = informative; user decision, NL-R2-16 round 4)."
               if c39 == "informative" else
               "The force-controlled column check (16.4.2.1, both equations) combines axial force with concurrent flexure (AISC 360 H1-1; a deformation-controlled moment by AISC 342-22 C3.4a.2b C3-9, m = 1 and M_CE, only with compression, and C3-10) -- ch16_params force_controlled.column_flexure_interaction = verdict (default informative: " + C39_BASIS + ").")
@@ -489,7 +553,7 @@ def content(g, project=None, engineer=None, reviewer=None):
         s.p("[No retrieval_log.md in the job folder. The analyst bots keep one per the SNL skill; attach it here so the reviewer can see which clauses and tables were read, and which could not be found.]")
     s = Section("Appendix C. Sources of the numbers in this document", 1); S.append(s)
     for src in ("cfg.py and design/calc_package.json of the HR Steel package (system, hazard parameters, R / C_d / Omega_0 / I_e, drift limit, capacity design)",
-                "nlrha/ch16_params.json (clauses, pdf pages and the numeric rules the tool implements)",
+                "Chapter 16 rule file -- %s (clauses, pdf pages and the numeric rules the tool implements)" % C16.source_text(g["ch16"]),
                 "%s (component models)" % (os.path.basename(g["prm_path"]) if g["prm_path"] else "repository template pushover/hinge_params.json (UNVERIFIED)"),
                 ("nlrha/nlrha_package.json model_stats / degradation_16_3_1 and pushover/pushover_package.json hinge_stats (what the analyses built)"
                  if (u["nl"] or u["po"]) else "no analysis output on file yet: section 5 states the parameter file, not a run"),
@@ -500,9 +564,9 @@ def content(g, project=None, engineer=None, reviewer=None):
 
 
 # --------------------------------------------------------------------------- outputs
-def write(job, out=None, project=None, engineer=None, reviewer=None, params_path=None, risk_category=None):
+def write(job, out=None, project=None, engineer=None, reviewer=None, params_path=None, risk_category=None, ch16_path=None):
     from pushover import existing as EX                           # NL-R2-04 (warning only)
-    g = gather(job, params_path, risk_category)
+    g = gather(job, params_path, risk_category, ch16_path=ch16_path)
     S = content(g, project, engineer, reviewer)
     out = out or g["job"]
     os.makedirs(out, exist_ok=True)

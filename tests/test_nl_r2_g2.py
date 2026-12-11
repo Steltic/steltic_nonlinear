@@ -239,7 +239,8 @@ def test_criteria_document_states_the_run_not_fixed_strings():
     assert "Table C2.2" in r["Beam hinges"][1] and "348 beam hinges, imk" in r["Beam hinges"][1] and "[beam hinge model]" not in r["Beam hinges"][1]
     assert "Table C3.6" in r["Column hinges"][1] and "[column hinge model]" not in r["Column hinges"][1]
     assert "long library" not in " ".join(r["Expected material"]) and "1.1 x 50.0 ksi (grade A992)" in r["Expected material"][1]
-    assert "NOT applied" in r["Torsion"][1]
+    # B8 (scope fix 2026-12): the row states the 16.3.4 plan (mode, the package's declaration, the placements run)
+    assert "16.3.4 accidental torsion" in r["Torsion"][1] and "mass placements centre" in r["Torsion"][1]
     _, items = _rows(S, "9.")
     assert not any("Lambda = 0" in i or "not modelled" in i.lower() and "deterioration" in i.lower() for i in items)
     _, bullets = _rows(S, "6.")

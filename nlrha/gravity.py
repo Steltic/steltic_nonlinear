@@ -21,12 +21,12 @@ Here the framed floor plate is rebuilt from the package's own geometry, the same
     dead load would put the floor density on a light roof girder as a point load (Ex16: the 56-ft gym girder yields
     under gravity alone, because the level's seismic weight averages the 75 psf classroom floors with the 24 psf gym
     roof); the girders' own gravity moments are not part of this nodal idealisation (as before).
-The level dead load D stays the recorded seismic weight of the level (mass x g: D + cladding + the cfg's extra mass),
-distributed in proportion to the tributary floor area.
+The level dead load D is the recorded seismic weight of the level (mass x g: D + cladding + the cfg's extra mass) less
+the HR seismic-weight-only inputs (C1-15, dead_load_adjustment), distributed in proportion to the tributary floor area.
 
-Roof live load Lr is NOT "L" in ASCE 7 terms; 16.3.2 speaks of L only. It is included here at the 40% factor
-(conservative for column compression, P-delta and the 25% exception screen) and listed separately in the table so the
-engineer can see its share. A level without detectable bays (skewed or non-orthogonal grids) falls back to the convex
+Roof live load Lr is NOT "L" in ASCE 7 terms; 16.3.2 speaks of L only (C1-14). nlrha/model.py leaves it out of the
+16.3.2 case by default (gravity.include_roof_live = false); occupiable roofs (cfg occupied_roof_levels) are L. The
+roof live load is still tabulated here so the engineer can see it. A level without detectable bays (skewed or non-orthogonal grids) falls back to the convex
 hull of its slaves, loaded on its column nodes only, and says so in the table (`method`).
 """
 from __future__ import annotations
@@ -71,11 +71,65 @@ def cfg_loads(pkg):
         out["sources"]["roof_levels"] = "cfg.py"
     if out["snow_by_level"]:
         out["sources"]["snow_by_level"] = "cfg.py"
+    # B30 (scope fix 2026-12): occupiable roofs (HR static_model.occupied_roof_levels): their roof-bay live load
+    # (cfg Lr_by_level / Lr) is an occupancy live load L, not a roof live load Lr (ASCE 41-23 7.2.3.2)
+    orl = CV.get(cfg, "occupied_roof_levels")
+    try:
+        out["occupied_roof_levels"] = sorted({int(x) for x in (orl.keys() if isinstance(orl, dict) else orl)}) if orl else []
+    except (TypeError, ValueError, AttributeError):
+        out["occupied_roof_levels"] = []
+    out["Lr_by_level"] = CV.num_map(CV.get(cfg, "Lr_by_level"))
+    # C1-15: the HR engine's seismic-weight-only inputs (engine3d.floor_w: added to W, never to gravity) and the 12.7.2
+    # live / snow shares that W can carry -- read so that D can be the dead load, not the seismic weight
+    out["seismic_mass_only"] = _level_values(CV.get(cfg, "seismic_mass_only"))
+    out["seismic_weight_kip"] = _level_values(CV.get(cfg, "seismic_weight_kip"))
+    out["storage_in_W"] = bool(CV.get(cfg, "storage") or CV.get(cfg, "storage_levels"))
     if cfg is None:
         out["sources"]["cfg"] = why
     if out["L_floor"] is None and getattr(pkg.basis, "L_floor_psf", None) is not None:
         out["L_floor"] = float(pkg.basis.L_floor_psf); out["sources"]["L_floor"] = pkg.basis.sources.get("L_floor_psf", "package basis")
     return out
+
+
+def _level_values(v):
+    """{int level: value} or {"all": value} from a cfg per-level input (a number applies to every level)."""
+    from pushover import cfg_values as CV
+    n = CV.number(v)
+    if n is not None:
+        return {"all": n}
+    return CV.num_map(v)
+
+
+def _lvl(m, k):
+    return float(m.get(k, m.get("all", 0.0)) or 0.0)
+
+
+def dead_load_adjustment(info, lv, basis="dead"):
+    """C1-15 -- the dead load D (ASCE 7-22 16.3.2; ASCE 41-23 7.2.3.1 QD) of level lv from its recorded seismic weight
+    (grounded: plans c1-SNL-001a q09, c1-SNL-001b q26: D / QD is the dead load). The recorded mass is the HR seismic
+    weight W (12.7.2): dead + cladding + member self-weight + the cfg's seismic-weight-only inputs (engine3d.floor_w:
+    cfg seismic_mass_only {k: psf} -- e.g. the 12.7.2 item-2 partition allowance, which the floor live load already
+    carries as L -- and seismic_weight_kip {k: kip}, lumped equipment), which the HR engine never applies as gravity.
+    basis "dead" (default) removes seismic_mass_only (psf x the level's framed area); lumped equipment is dead load
+    physically and is kept (stated); "seismic_weight" keeps W unchanged (earlier builds, disclosed). Storage live (12.7.2 item 1) and roof snow
+    (item 4) shares that W may also carry are NOT removed: they are listed as open items. Returns
+    dict(remove_kip, parts [text], open_items [text])."""
+    k = lv["k"]
+    parts, items, rem = [], [], 0.0
+    if str(basis).lower() == "dead":
+        psf = _lvl(info.get("seismic_mass_only") or {}, k)
+        if psf:
+            kip = psf * lv["area_ft2"] / 1000.0
+            rem += kip; parts.append("L%d: seismic-weight-only %.3g psf x %.0f ft2 = %.1f kip removed" % (k, psf, lv["area_ft2"], kip))
+    kip = _lvl(info.get("seismic_weight_kip") or {}, k)
+    if kip:                                                         # lumped equipment: physically dead load -> kept
+        parts.append("L%d: cfg seismic_weight_kip %.1f kip (lumped equipment) kept in D" % (k, kip))
+    if info.get("storage_in_W"):
+        items.append("cfg declares storage: the 12.7.2 item-1 storage live share in the recorded seismic weight is not removed from D (open item)")
+    sn = max([float(info.get("snow") or 0.0)] + [float(x) for x in (info.get("snow_by_level") or {}).values()])
+    if sn > 45.0:
+        items.append("roof snow %.0f psf: the 12.7.2 item-4 snow share in the recorded seismic weight is not removed from D (open item)" % sn)
+    return dict(remove_kip=rem, parts=parts, open_items=items)
 
 
 # --------------------------------------------------------------------------- geometry
@@ -109,14 +163,25 @@ def _hull_area(pts):
     return abs(sum(h[i][0] * h[(i + 1) % len(h)][1] - h[(i + 1) % len(h)][0] * h[i][1] for i in range(len(h)))) / 2.0
 
 
+def gravity_excluded_nodes(pkg):
+    """B4 (scope fix 2026-12): nodes that must never take a gravity share -- the rigid-diaphragm masters and every node
+    whose vertical translation is fixed (the HR centre-of-mass node cmtag(k) and the masters are written with
+    fix(0, 0, 1, 1, 1, 0)): a load there goes straight into its support instead of down the columns."""
+    out = {master for _p, master, _s in pkg.model.diaphragms}
+    out.update(t for t, fl in pkg.model.fixes.items() if len(fl) > 2 and int(fl[2]) == 1)
+    return out
+
+
 def level_bays(pkg):
     """Per diaphragm level: dict(k, z, master, slaves, bays=[dict(corners=(n00, n10, n01, n11), x0, x1, y0, y1, area_in2)],
-    grid_nodes, column_nodes)."""
+    grid_nodes, column_nodes). Z-fixed nodes (centre-of-mass nodes) and masters never become grid nodes (B4)."""
     from pushover import nonlinear_model as NM
     nodes = pkg.model.nodes
     cols = _column_nodes(pkg)
+    excl = gravity_excluded_nodes(pkg)
     out = []
     for k, z, master, slaves in NM.levels(pkg):
+        slaves = [n for n in slaves if n not in excl]
         xy = {}
         for n in slaves:
             xy.setdefault((_k(nodes[n][0]), _k(nodes[n][1])), n)
@@ -172,6 +237,7 @@ def tributary(pkg, live_psf=None, roof_live_psf=None):
         above = [b for lb2 in LB[i + 1:] for b in lb2["bays"]] if not top else []
         roof_level = top or (k in rl)
         node_area, node_L0, node_Lr, node_roof = {}, {}, {}, {}
+        bay_list = []                                            # B3: per-bay records for the member-load distribution
         colset = set(lb["column_nodes"])
         floor_in2 = roof_in2 = 0.0
         if lb["bays"]:
@@ -184,6 +250,8 @@ def tributary(pkg, live_psf=None, roof_live_psf=None):
                 else:
                     floor_in2 += b["area_in2"]
                 tgt = [n for n in b["corners"] if n in colset] or list(b["corners"])
+                bay_list.append(dict(b, area_ft2=a_ft2, roof=bool(roof), L0_psf=(0.0 if roof else Lf), Lr_psf=(Lr if roof else 0.0),
+                                     column_corners=tgt))
                 sh = a_ft2 / len(tgt)
                 for n in tgt:
                     node_area[n] = node_area.get(n, 0.0) + sh
@@ -196,7 +264,7 @@ def tributary(pkg, live_psf=None, roof_live_psf=None):
             method = "convex-hull fallback (no orthogonal bays found)"
             pts = [(nodes[n][0], nodes[n][1]) for n in lb["slaves"]]
             a_in2 = _hull_area(pts)
-            tgt = lb["column_nodes"] or lb["slaves"]
+            tgt = lb["column_nodes"] or lb["slaves"]                  # (Z-fixed / master nodes already excluded, B4)
             if roof_level or not any(lb2["slaves"] for lb2 in LB[i + 1:]):
                 roof_in2 = a_in2
             else:
@@ -211,7 +279,7 @@ def tributary(pkg, live_psf=None, roof_live_psf=None):
         out.append(dict(k=k, z=lb["z"], master=lb["master"], slaves=lb["slaves"], area_ft2=(floor_in2 + roof_in2) / 144.0,
                         floor_ft2=floor_in2 / 144.0, roof_ft2=roof_in2 / 144.0, L0_floor_psf=Lf, Lr_psf=Lr,
                         L0_kip=sum(node_L0.values()), Lr_kip=sum(node_Lr.values()), node_area=node_area, node_L0=node_L0, node_Lr=node_Lr, node_roof_ft2=node_roof,
-                        method=method, bays=len(lb["bays"])))
+                        method=method, bays=len(lb["bays"]), bay_list=bay_list))
     return out, info
 
 

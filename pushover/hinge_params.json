@@ -21,6 +21,12 @@
     ],
     "note": "A992 W-shapes: Fye = Ry Fy, AISC 342-22 Section A5.2 / Table A5.2 -> AISC 341-22 Table A3.2 (A992: Ry = 1.1). Confirm the expected-to-specified factors for the project materials."
   },
+  "material_map": {
+    "package_defaults": true,
+    "by_section": {},
+    "by_tag": {},
+    "note": "B5 per-section material (NSP, NLRHA; the DDM reads Fy only). Order: by_tag (element tag) > by_section (label) > the grade the HR package records for the label (cfg.py materials rows naming it) > the package's class rows (Wide-flange shapes, Rectangular / square HSS, Round HSS, Pipe, Built-up box) > the previous defaults (material above; HSS groups / A500 / A53; built-up box A572 Gr. 50). Entry: {\"grade\": \"A588\", \"Fy_ksi\": 42, \"Ry\": 1.1 (optional; default from AISC 341-22 Table A3.2 by grade and product), \"source\": \"...\"}. An entry without a source raises the UNVERIFIED banner. package_defaults=false ignores the package records."
+  },
   "beam_flexure": {
     "mode": "member",
     "table": "AISC 342-22 Table C2.2 (beams subjected to flexure)",
@@ -153,7 +159,28 @@
       "eps0": null,
       "eps0_expr": "0.291*KLr**-0.484*wt**-0.613*(E/Fy)**0.303",
       "m": -0.3,
-      "note": "LITERATURE values (Hsiao et al. 2012 rectangular HSS: eps0 expression with KLr = KL/r, wt = (B-3t)/t, m = -0.3) -- the user verifies or supplies eps0/m. Used only by the NLRHA; the NSP keeps the Table C3.4 backbone. Set nlrha_element='truss' to keep the Hysteretic truss in the NLRHA (then 16.3.1 brace degradation is reported as NOT modelled)."
+      "note": "LITERATURE values (Hsiao et al. 2012 rectangular HSS: eps0 expression with KLr = KL/r, wt = (B-3t)/t, m = -0.3) -- the user verifies or supplies eps0/m. Used only by the NLRHA; the NSP keeps the Table C3.4 backbone. Set nlrha_element='truss' to keep the Hysteretic truss in the NLRHA (then 16.3.1 brace degradation is reported as NOT modelled).",
+      "round_hss": {
+        "eps0": null,
+        "eps0_expr": null,
+        "m": null,
+        "source": "",
+        "note": "B9: round HSS / pipe braces. The literature this repository cites (Hsiao et al. 2012) gives eps0 for rectangular HSS only, so there is no template value: with eps0 (or eps0_expr in KLr, Dt = OD/t, E, Fy) and m supplied with a source the NLRHA models these braces as physical-theory fibre braces; otherwise they keep the Hysteretic truss (no cyclic degradation, no fracture; disclosed)."
+      },
+      "w_shape": {
+        "eps0": null,
+        "eps0_expr": null,
+        "m": null,
+        "source": "",
+        "note": "B9: W-shape braces, as round_hss (eps0_expr variables KLr, bf_2tf, h_tw, E, Fy). Fibre W with the web in the frame plane, cambered and buckling out of plane about the weak axis."
+      },
+      "gusset": {
+        "mode": "springs",
+        "default": null,
+        "by_section": {},
+        "by_tag": {},
+        "note": "B9: out-of-plane rotational springs at the gusset ends of physical-theory braces (in-plane bending stays released). Default mode springs (user default decision 2026-12-11): springs wherever geometry is given below; without it the ends stay pinned in both planes, as before, and the model warnings say so. Per brace: K_rot_kip_in_per_rad, or t_in, Ww_in (Whitmore width, AISC 360-22 Commentary J4.4) and L_ave_in -> K = E Ww t^3 / (12 L_ave) (the gusset model of Hsiao et al. 2012; literature, verify), with a source. HR packages do not record gusset geometry."
+      }
     }
   },
   "brb_axial": {
@@ -240,8 +267,15 @@
     ]
   },
   "gravity_for_pushover": {
-    "expr": "1.1*(QD + 0.25*QL)",
-    "note": "ASCE 41 Sec. 7.2.2 Eq. 7-1 form; QL = 25% of the unreduced design live load. Prototype distributes each level's weight equally to that level's column nodes. Verify clause and factors."
+    "expr": "QG = QD + QL + QS",
+    "multiplier": 1.0,
+    "live_fraction": 0.25,
+    "roof_live": false,
+    "snow_threshold_psf": 45.0,
+    "snow_effective_fraction": 0.15,
+    "snow_at_or_below_threshold": "zero",
+    "distribution": "members",
+    "note": "ASCE 41-23 Sec. 7.2.3 Eq. 7-3 (nonlinear procedures; the 1.1(QD+QL+QS) / 0.9QD pair of Eqs. 7-1/7-2 is for linear procedures); QL = 25% of the unreduced live load, roof live load excluded except occupiable roofs (7.2.3.2); QS = 15% of the flat roof snow where it exceeds 45 psf, else permitted zero (7.2.3.3). Grounded 2026-12-11 (plan nlfix-model-a-001, pdf 108 / printed 61). QD = the level's recorded seismic weight. distribution 'members' = each framed bay on its edge beams (two-way tributary) as element loads; 'nodal' = each bay at its column corners. multiplier 1.1 + roof_live true reproduces the pre-2026-12 linear-procedure form. Diaphragm masters and Z-fixed centre-of-mass nodes never carry a share. The applied expression is printed and reported (expr_used)."
   },
   "nsp": {
     "load_pattern": "first mode shape x mass (ASCE 41 Sec. 7.4.3.2.3)",
@@ -263,6 +297,15 @@
       "BSE-1N": 1.0,
       "BSE-2N": 1.5
     },
+    "C1_C2_floor_1": false,
+    "accidental_torsion": "amplify",
+    "multidirectional": "auto",
+    "column_fc_check": "verdict",
+    "column_axial_criticality": "critical",
+    "knowledge_factor": 1.0,
+    "column_oop_015_permission": false,
+    "gamma_chi_cap_1_5": true,
+    "keys_note": "B25: load_pattern, Ke_at_fraction_of_Vy (0.6) and fema_p695.delta_u_at_strength_fraction (0.8) are FIXED in the engine -- any other value stops the run with an error; push_to_fraction_of_target is the checked multiple of delta_t (>= 1.5, ASCE 41-23 7.4.3.2.1); numerics.tail_strategies is used unless --tail is given; gravity_for_pushover is applied by the gravity builder. C1_site_factor_a: ASCE 41-23 Eq. 7-30 lists A/B 130, C 90, D/E/F 60 only -- BC, CD, DE map to the adjacent softer class unless given here (USER DECISION). C1_C2_floor_1: Eqs. 7-30/7-31 print no lower bound (option, default off). accidental_torsion: amplify (ASCE 41-23 7.2.4.2.3 item 3(b), default) | off (item 7 exclusion, USER DECISION). multidirectional: auto | on | off (7.2.6). column_fc_check: verdict (AISC 342-22 C3.4a.2.b requires C3-9/C3-10/C3-11) | informative. column_axial_criticality: critical (gamma 1.3) | noncritical (1.0), ASCE 41-23 Table 7-8 / 7.5.1.2, USER DECISION. knowledge_factor: kappa in C3-9..C3-11 (USER DECISION; ASCE 41-23 Table 6-1 is written for linear procedures). column_oop_015_permission: AISC 342-22 C3.4a.2.a.2 permission, both values always reported. gamma_chi_cap_1_5: 7.5.3.2.3 Exception 2.",
     "note": "BSE-1N spectrum = ASCE 7 design spectrum (SDS, SD1); BSE-2N = 1.5x (MCE_R). Performance levels of the BPON follow the Risk Category (ASCE 41-23 Table 2-5): RC I/II LS at BSE-1N, CP at BSE-2N; RC III Damage Control / Limited Safety (Table 2-1: halfway IO-LS / LS-CP; Section 7.5.3.2.2: DC at the a point, LtdS the average of LS and CP); RC IV IO / LS. Confirm Table 7-4/7-5 and Eq. 7-28..7-32 numbering in ASCE 41-23."
   },
   "numerics": {

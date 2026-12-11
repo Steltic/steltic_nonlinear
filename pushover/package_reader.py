@@ -31,7 +31,9 @@ class ElasticModel:
     materials: dict = field(default_factory=dict)     # tag -> raw uniaxialMaterial args (replayed for raw elements)
     diaphragms: list = field(default_factory=list)    # (perpDir, master, [slaves])
     equal_dofs: list = field(default_factory=list)
+    rigid_links: list = field(default_factory=list)   # B10: (type 'beam'|'bar', retained node, constrained node)
     other: list = field(default_factory=list)         # anything we did not classify (kept for audit)
+    unreplayed: list = field(default_factory=list)    # B10: model-definition commands the rebuilds do NOT replay (errors)
 
 
 @dataclass
@@ -100,6 +102,28 @@ def _args(s: str) -> list:
         return [s]
 
 
+# B10: commands of a standalone model script that do not define the model (analysis / output / queries) -- not replayed
+# and not an error. Every OTHER command that is not replayed is recorded in ElasticModel.unreplayed and reported as an
+# error by the rebuilds (unreplayed_errors).
+NOT_MODEL_COMMANDS = frozenset((
+    "eigen", "analyze", "analysis", "constraints", "numberer", "system", "test", "algorithm", "integrator", "wipeAnalysis",
+    "loadConst", "setTime", "reactions", "record", "recorder", "printModel", "getNodeTags", "getEleTags", "nodeDisp",
+    "nodeCoord", "nodeEigenvector", "eleResponse", "eleForce", "nodeReaction", "modalProperties", "responseSpectrumAnalysis",
+    "timeSeries", "pattern", "load", "eleLoad", "sp", "remove", "start", "stop", "logFile", "domainChange"))
+
+
+def unreplayed_errors(m) -> list:
+    """B10: one error line per kind of model command present in model_opensees.py that the nonlinear rebuilds do not
+    replay (each kind once, with its count and the first call)."""
+    out, seen = [], {}
+    for cmd, a in getattr(m, "unreplayed", None) or []:
+        seen.setdefault(cmd, [0, a])[0] += 1
+    for cmd, (n, a) in seen.items():
+        out.append("ERROR: model_opensees.py command not replayed in the nonlinear model: ops.%s x%d (first: %s) -- the "
+                   "rebuilt model may differ from the design model" % (cmd, n, str(a)[:120]))
+    return out
+
+
 def parse_model_script(path: Path) -> ElasticModel:
     m = ElasticModel()
     for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -134,15 +158,19 @@ def parse_model_script(path: Path) -> ElasticModel:
             m.diaphragms.append((int(a[0]), int(a[1]), [int(v) for v in a[2:]]))
         elif cmd == "equalDOF":
             m.equal_dofs.append(a)
+        elif cmd == "rigidLink":                       # B10: HR records it (engine3d.export_model); replayed by constraints
+            m.rigid_links.append(a)
         elif cmd in ("wipe",):
             # R2 patch (NL-R2-01): keep ONLY the last build. Older exports hold the probe build then the real
             # build (current ones, steltic#68, the final build only); probe-only nodes (e.g. a centre-of-mass
             # node cmtag(k) the real build does not create) and probe masses must not survive. geomTransf /
             # materials are recorded once in the older exports -> keep them.
             m.nodes.clear(); m.fixes.clear(); m.masses.clear(); m.elements.clear()
-            m.diaphragms.clear(); m.equal_dofs.clear()
+            m.diaphragms.clear(); m.equal_dofs.clear(); m.rigid_links.clear(); m.unreplayed.clear()
         else:
             m.other.append((cmd, a))
+            if cmd not in NOT_MODEL_COMMANDS:          # B10: a model command the nonlinear rebuild would silently drop
+                m.unreplayed.append((cmd, a))
     # Older Steltic exports record the engine's PROBE build followed by the real build (nodes/elements/masses/
     # diaphragms appear twice with the same tags; geomTransf only once). Keep the LAST definition of each tag.
     last = {}

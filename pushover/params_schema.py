@@ -38,7 +38,12 @@ E_KSI = 29000.0
 GROUPS = ("material", "beam_flexure", "column_flexure", "brace_axial",
           # nl-elements groups (NL-02 / NL-03 / NL-10): never collected, supplied manually by the user
           "brb_axial", "ebf_link", "cyclic_deterioration",
-          "column_flexure_hss")                                    # NL-R2-28: rectangular HSS columns, Table C3.6 line 4
+          "column_flexure_hss",                                    # NL-R2-28: rectangular HSS columns, Table C3.6 line 4
+          # B35: procedure groups -- their template values raise the UNVERIFIED banner like the component groups
+          # (marked used by the pushover CLI: nsp, fema_p695, gravity_for_pushover always; numerics on the IMK path)
+          "nsp", "gravity_for_pushover", "numerics", "fema_p695")
+# B35: a group whose only spec-linked value fields are these (everything else in it is a solver / run setting)
+_VALUE_ONLY = {"numerics": {"post_cap_ratio"}}
 TEMPLATE_NOTE = "(group not in the parameter file: repository TEMPLATE values used)"
 
 # keys inside a group that describe the values rather than being values the engine computes with
@@ -47,7 +52,12 @@ _META = {"basis", "note", "notes", "source", "quotes", "mode", "table", "unverif
          # switches / topology, not component values
          "nlrha_element", "detect", "element_tags", "exclude_tags", "sections_note",
          # design facts read from the HR package, not table values
-         "Lb_over_ry", "Lb_divisor", "rbs_c_in", "rbs_c_frac_bf"}
+         "Lb_over_ry", "Lb_divisor", "rbs_c_in", "rbs_c_frac_bf",
+         # B35: job inputs / switches of the nsp group, not specification values
+         "default_site_class", "column_fc_check", "column_oop_015_permission", "accidental_torsion", "multidirectional",
+         "C1_C2_floor_1", "gamma_chi_cap_1_5",
+         # F2 (integration 2026-12): gravity_for_pushover switch and the run-time record of the applied expression (B30)
+         "distribution", "expr_used"}
 _FLAG_WORDS = re.compile(r"PLACEHOLDER|TEMPLATE|\bMOCK\b", re.I)
 
 # AISC 342-22 Commentary Eq. C-C3-5 (superseded; "Earlier editions of ASCE/SEI 41 used Equation C-C3-5")
@@ -111,6 +121,8 @@ def group_unverified(gid: str, blk: dict, top_source: str = "") -> list:
     if not isinstance(blk, dict):
         return []
     fields = value_fields(blk)
+    if gid in _VALUE_ONLY:                                       # B35: solver settings are not specification values
+        fields = [f for f in fields if f.split(".")[0] in _VALUE_ONLY[gid]]
     out = set()
     listed = blk.get("unverified")
     if isinstance(listed, str):

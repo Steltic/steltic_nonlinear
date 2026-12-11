@@ -169,13 +169,84 @@ PLAN = {
     "material":       [("A341", "exact_table", "A3.2", 1), ("A342", "exact_table", "A5.2", 1)],
     "beam_flexure":   [("A342", "exact_table", "C5.5", 2), ("A342", "exact_table", "C2.2", 1)],
     "column_flexure": [("A342", "exact_table", "C3.6", 2), ("A342", "exact_section", "C3.4a", 1)],
-    "brace_axial":    [("A342", "exact_table", "C3.6", 2),
-                       ("ASCE41", "fts", "steel braces in compression modeling parameters acceptance criteria", 1)],
+    # B31: the brace fields and row text are AISC 342-22 Table C3.4 (buckling braces); the brace Ry is read from
+    # AISC 341-22 Table A3.2. (Before: Table C3.6 -- the column table -- plus an ASCE 41 full-text search.)
+    # Grounded: plan nlfix-ground-001 q1 (C3.4) and q2 (A3.2) resolve by exact id.
+    "brace_axial":    [("A342", "exact_table", "C3.4", 2), ("A341", "exact_table", "A3.2", 1)],
 }
+_EXACT = ("exact_table", "exact_equation", "exact_section")
+_KIND = {"exact_table": "table", "exact_equation": "eq", "exact_section": "section"}
 
 
-def prefetch(facts: dict, search) -> dict:
-    """The passages for every needed group, up front. -> {group: [{"source","section","page","text"}, ...]}"""
+# ---------------------------------------------------------------- B34: is the passage the provision asked for?
+_ID_PREFIX = re.compile(r"^(?:table|tbl\.?|eq(?:uation)?\.?|sec(?:tion)?\.?|§)\s*", re.I)
+_HIT_ID = re.compile(r"^spec(-tbl|-eq)?:([^:]+):([^:]+):([^:]+)")
+
+
+def _nid(s) -> str:
+    """'Table C3.4' / ' c3.4 ' / 'Eq. (7-30)' -> 'C3.4' / 'C3.4' / '7-30'."""
+    s = _ID_PREFIX.sub("", str(s or "").strip())
+    return re.sub(r"\s+", "", s).strip("()").upper()
+
+
+def returned_ids(hit: dict) -> dict:
+    """The ids a passage carries, by kind: {"table", "eq", "section", "any", "doc", "part"}. `any` is the
+    server's generic `section` field (rag_server.py fills it with the section id, else the eq / table id)."""
+    out = {"table": set(), "eq": set(), "section": set(), "any": set(), "doc": "", "part": str(hit.get("part") or "")}
+    m = _HIT_ID.match(str(hit.get("id") or ""))
+    if m:
+        out[{"-tbl": "table", "-eq": "eq"}.get(m.group(1) or "", "section")].add(_nid(m.group(4)))
+        out["doc"], out["part"] = m.group(2), out["part"] or m.group(3)
+    for k, kind in (("table_id", "table"), ("eq_id", "eq"), ("section_id", "section")):
+        if hit.get(k):
+            out[kind].add(_nid(hit[k]))
+    if hit.get("section"):
+        out["any"].add(_nid(hit["section"]))
+    return out
+
+
+def _doc_key(name: str):
+    """A document name / stem / collection -> rag.DOCUMENTS key, including a stem converted under another
+    spelling (ASCE_7_22 -> ASCE7), as rag.corpus_map recognises it."""
+    k = rag.resolve(name)
+    if k is None and name:
+        n = name[len("engineering_standards_"):] if name.lower().startswith("engineering_standards_") else name
+        k = next((key for key, rx in rag._STEM_RE.items() if re.match(rx, n, re.I)), None)
+    return k
+
+
+def passage_matches(hit: dict, doc: str, how: str, query: str) -> str:
+    """'' when the passage is the provision requested -- same document, standard part, and (for an exact
+    lookup) a returned table / equation / section id EQUAL to the request; else the reason it is refused.
+    A search ladder may end on another id or another document (rag.search rungs 2-5); such a passage is
+    recorded as not found, never transcribed."""
+    ids = returned_ids(hit)
+    src = ids["doc"] or str(hit.get("source") or hit.get("doc") or "")
+    if _doc_key(src) != _doc_key(doc):
+        return "from %s, not %s" % (src or "an unnamed document", rag.TITLES.get(rag.resolve(doc) or "", doc))
+    if ids["part"].lower() == "commentary":
+        return "a commentary passage (the standard was requested)"
+    if how not in _EXACT:
+        return ""
+    want, kind = _nid(query), _KIND[how]
+    got = ids[kind] or ids["any"]
+    if not got:
+        return "the passage carries no %s id to check against %s" % (kind, query)
+    if want not in got:
+        return "returned %s %s, not %s" % (kind, "/".join(sorted(got)), query)
+    return ""
+
+
+def _hit_label(hit: dict) -> str:
+    ids = returned_ids(hit)
+    kid = "/".join(sorted(ids["table"] | ids["eq"])) or "/".join(sorted(ids["section"] | ids["any"]))
+    return "%s %s p. %s" % (ids["doc"] or hit.get("source") or "?", kid or "?", hit.get("page") or "?")
+
+
+def prefetch(facts: dict, search, record: list | None = None) -> dict:
+    """The passages for every needed group, up front. -> {group: [{"source","section","page","text"}, ...]}
+    B34: a passage is kept only when passage_matches() accepts it; every refused passage, and every lookup
+    left with none, is appended to `record` (written to collect_evidence.json as `not_found`)."""
     out: dict = {g: [] for g in facts["needed"]}
     for gid in facts["needed"]:
         for doc, how, q, nb in PLAN.get(gid, []):
@@ -185,10 +256,23 @@ def prefetch(facts: dict, search) -> dict:
                 continue                                   # FR connections: Table C5.5 alone
             res = search({"document": doc, "type": how, "query": q, "context_neighbors": nb, "top_k": 8,
                           "purpose": "table for %s" % gid}, raw=True)
-            for h in (res.get("results") or [])[:6]:
+            kept, refused = 0, []
+            for h in (res.get("results") or []):
+                why = passage_matches(h, doc, how, q)
+                if why:
+                    refused.append({"returned": _hit_label(h), "why": why})
+                    continue
+                if kept >= 6:
+                    continue
+                kept += 1
                 out[gid].append({"document": doc, "how": "%s %s" % (how, q), "source": h.get("source") or doc,
                                  "section": h.get("section") or "", "page": h.get("page") or "",
                                  "text": (h.get("text") or "")[:rag.EXACT_MAX_CHARS]})
+            if record is not None and (refused or not kept):
+                record.append({"group": gid, "document": doc, "type": how, "query": q, "found": bool(kept),
+                               "via": res.get("via") or "", "refused": refused,
+                               "why": "" if kept else ("no passage with the requested id was returned" if refused
+                                                       else "no passage was returned")})
     return out
 
 
@@ -457,7 +541,7 @@ def transcribe(gid: str, facts: dict, passages: list, conn: dict, em, trace) -> 
     variant, row = row_for(gid, facts)
     fields = FIELDS[variant]
     if not passages:
-        return {}, {f: "no passage was returned for this table (%s)" % ", ".join("%s %s" % (d, q) for d, h, q, n in PLAN.get(gid, []))
+        return {}, {f: "no passage with the requested id was returned for this table (%s)" % ", ".join("%s %s" % (d, q) for d, h, q, n in PLAN.get(gid, []))
                     for f, _w, _k in fields if f not in OPTIONAL_FIELDS}
     passages_norm = _norm("\n".join(p["text"] for p in passages))
     got: dict = {}
@@ -812,11 +896,21 @@ def validate(params: dict, needed: list) -> tuple[bool, dict]:
 
 # ---------------------------------------------------------------- assembling the file
 def _merge(template: dict, filled: dict, needed: list) -> dict:
-    """The template with the needed groups replaced by what the model returned. Nothing else moves."""
+    """The template with the needed groups replaced by what the model returned. Nothing else moves.
+
+    F1 (integration 2026-12): a template group copied unchanged keeps the TEMPLATE mark. Without its own `source` it
+    would otherwise take the collected file's top-level source (params_schema.group_unverified) and its repository
+    values (nsp, gravity_for_pushover, numerics.post_cap_ratio, fema_p695, the nl-elements groups) would pass as
+    verified, so the UNVERIFIED banner would not appear."""
+    from pushover import params_schema as _PS
     out = json.loads(json.dumps(template))
     for gid in needed:
         if isinstance(filled.get(gid), dict):
             out[gid] = filled[gid]
+    for gid in _PS.GROUPS:                                       # a needed group not filled stays MISSING (run())
+        blk = out.get(gid)
+        if gid not in needed and isinstance(blk, dict) and not str(blk.get("source") or "").strip():
+            blk["source"] = "TEMPLATE -- repository default copied by snl collect (not collected; supply and cite it)"
     return out
 
 
@@ -836,7 +930,7 @@ def _parse_json(text: str) -> dict | None:
 def _readme(facts: dict, ok: bool, probs: dict, conn: dict, n_searches: int) -> list:
     when = datetime.datetime.now().isoformat(timespec="seconds")
     lines = ["RUN-SPECIFIC parameter file for %s, collected from the standards corpus on this PC %s by `snl collect`." % (facts["name"], when),
-             "Model: %s. Standards searches: %d. Retrieval log: %s. Every group's `source` names the table and page it was read from." % (conn.get("model") or "MOCK", n_searches, EVIDENCE_NAME),
+             "Model: %s. Standards searches: %d. Retrieval log: %s. Every group's `source` names the table and page it was read from." % (_model_label(conn), n_searches, EVIDENCE_NAME),
              "Groups this building needs: %s." % ", ".join(facts["needed"])]
     if ok:
         lines.append("verified=true: every needed group was read from a retrieved passage and passed validation (shape, ranges, ordering, expressions).")
@@ -846,23 +940,40 @@ def _readme(facts: dict, ok: bool, probs: dict, conn: dict, n_searches: int) -> 
     return lines
 
 
-def write_evidence(job: str, facts: dict, searches: list, probs: dict, ok: bool, conn: dict, out_path: str) -> str:
+RETRIEVAL_LOG = "retrieval_log.md"
+
+
+def write_evidence(job: str, facts: dict, searches: list, probs: dict, ok: bool, conn: dict, out_path: str,
+                   not_found: list | None = None) -> str:
     ev = {"asked": datetime.datetime.now().isoformat(timespec="seconds"), "rag_url": rag.url(),
-          "model": conn.get("model") or "MOCK", "building": facts, "needed": facts["needed"],
+          "model": _model_label(conn), "building": facts, "needed": facts["needed"],
           "verified": ok, "problems": {g: p for g, p in probs.items() if p}, "written": out_path,
+          "not_found": list(not_found or []),       # B34: lookups whose passages did not carry the requested id
           "refused": [x for x in searches if x.get("via") == "refused"], "searches": searches}
     p = os.path.join(job, EVIDENCE_NAME)
     json.dump(ev, open(p, "w", encoding="utf-8"), indent=1, ensure_ascii=False, default=str)
-    # the §16.1.4 criteria document reads retrieval_log.md for its "standards consulted" section
-    md = ["# Standards consulted -- component parameters (snl collect, %s)" % ev["asked"], ""]
+    # the §16.1.4 criteria document reads retrieval_log.md for its "standards consulted" section. B33: the
+    # job's retrieval_log.md is also where the analyst (agent route) keeps its own log, so Collect APPENDS a
+    # dated section and never truncates the file.
+    md = ["", "## Standards consulted -- component parameters (snl collect, %s)" % ev["asked"], ""]
     for s in searches:
         a = s.get("args") or {}
         md.append("- **%s** %s `%s` -> %d passage(s)%s" % (a.get("document") or "?", a.get("type") or "", (a.get("query") or "")[:90],
                                                           s.get("hits") or 0, (" via " + s["via"]) if s.get("via") and s["via"] != "as-asked" else ""))
         for r in (s.get("results") or [])[:3]:
             md.append("    - %s %s p. %s" % (r.get("source") or "", r.get("section") or "", r.get("page") or "?"))
-    open(os.path.join(job, "retrieval_log.md"), "w", encoding="utf-8").write("\n".join(md) + "\n")
+    for nf in not_found or []:
+        md.append("- %s %s `%s` (%s): %s%s" % ("FOUND, some passages refused" if nf.get("found") else "NOT FOUND", nf.get("type"),
+                                              nf.get("query"), nf.get("document"), nf.get("why") or "",
+                                              "; refused: " + "; ".join("%s (%s)" % (r["returned"], r["why"]) for r in nf.get("refused") or [])
+                                              if nf.get("refused") else ""))
+    with open(os.path.join(job, RETRIEVAL_LOG), "a", encoding="utf-8") as f:
+        f.write("\n".join(md) + "\n")
     return p
+
+
+def _model_label(conn: dict) -> str:
+    return conn.get("model") or "MOCK"
 
 
 # ---------------------------------------------------------------- the step
@@ -950,15 +1061,28 @@ def run(job: str, out_name: str = OUT_NAME, emit: Emitter | None = None, conn: d
         tf.write(json.dumps(rec, ensure_ascii=False, default=str) + "\n"); tf.flush()
 
     em.event(type="status", text="fetching the tables each group is read from")
-    fetched = prefetch(facts, do_search)
+    not_found: list = []
+    fetched = prefetch(facts, do_search, not_found)
+    for nf in not_found:
+        em.log("   %-15s %s %s %s: %s" % (nf["group"], "id check --" if nf["found"] else "NOT FOUND --", nf["document"], nf["query"],
+                                        nf["why"] or "; ".join("%s (%s)" % (r["returned"], r["why"]) for r in nf["refused"])))
     trace({"type": "prefetch", "groups": {g: [(p["how"], p["section"], p["page"], len(p["text"])) for p in ps] for g, ps in fetched.items()}})
     em.event(type="milestone", text="tables fetched -- %s" % "; ".join(
         "%s: %d passage(s)" % (g, len(ps)) for g, ps in fetched.items()))
 
     filled: dict = {}
     tprobs: dict = {}
-    if conn.get("mock"):
-        em.event(type="status", text="model MOCK: taking the values from the Ex22 corpus-read example")
+    mock = bool(conn.get("mock"))
+    if mock:
+        # B32: never silent. MOCK values are the Ex22 example's, not read from THIS building's passages: the
+        # file is written as the .partial file with verified=false, and Run analyses stays closed.
+        loud = ("NO MODEL CONFIGURED (%s) -- snl collect is taking the OFFLINE MOCK values of the Ex22 example, which were NOT "
+                "read from this building's passages. Written as %s with verified=false; it never opens Run analyses. "
+                "Configure the model connection, or fill the job parameter file by hand from the retrieved passages."
+                % (conn.get("mock_reason") or "model MOCK", PARTIAL_NAME))
+        em.event(type="warning", text=loud)
+        em.log("!! " + loud)
+        sys.stderr.write("!! " + loud + "\n")
         filled = mock_collect(facts, None)
     else:
         em.event(type="status", text="asking %s to transcribe each group from its table (reasoning low, no searching)" % conn["model"])
@@ -988,6 +1112,9 @@ def run(job: str, out_name: str = OUT_NAME, emit: Emitter | None = None, conn: d
     ok, probs = validate(params, facts["needed"])
     for g, tp in tprobs.items():
         probs[g] = (probs.get(g) or []) + ["%s: %s" % (f, w) for f, w in tp.items()]
+    if mock:
+        for g in facts["needed"]:
+            probs[g] = (probs.get(g) or []) + ["MOCK: no model; not read from this building's passages"]
     ok = all(not v for v in probs.values())
     missing = [g for g, p in probs.items() if p]
     params["verified"] = bool(ok)
@@ -997,7 +1124,7 @@ def run(job: str, out_name: str = OUT_NAME, emit: Emitter | None = None, conn: d
     params["_README"] = _readme(facts, ok, probs, conn, len(searches))
     out_path = os.path.join(job, out_name if ok else PARTIAL_NAME)
     json.dump(params, open(out_path, "w", encoding="utf-8"), indent=1, ensure_ascii=False)
-    write_evidence(job, facts, searches, probs, ok, conn, out_path)
+    write_evidence(job, facts, searches, probs, ok, conn, out_path, not_found)
     for g in facts["needed"]:
         em.log("   %-15s %s" % (g, ("ok -- " + str((params.get(g) or {}).get("source") or ""))[:140] if not probs.get(g)
                                 else "NOT COLLECTED -- " + "; ".join(probs[g])))
