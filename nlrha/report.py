@@ -141,6 +141,18 @@ def _fc_phi_heading(acc):
     return "%s, B = %s" % (" · ".join("%s φ = %.2f" % (c, p) for c, p in cl) or "ordinary φ = 0.90", "/".join(bs))
 
 
+def model_settings_html(st):
+    """F4 (integration 2026-12): the element form and member subdivisions the RECORDS were built with (the record
+    workers' own model statistics) and where each setting came from (argument / CLI-env / parameter file / default)."""
+    import html as _h
+    if not st or st.get("plasticity") is None:
+        return ""
+    def _src(k):
+        return (" (%s)" % _h.escape(str(st[k]))) if st.get(k) else ""
+    return ('<div class="note"><b>Model settings of the records:</b> element form %s%s; member subdivisions %s%s.</div>'
+            % (_h.escape(str(st["plasticity"])), _src("plasticity_source"), _h.escape(str(st.get("member_nseg"))), _src("member_nseg_source")))
+
+
 def stage_banner_html(outdir):
     """B6: the mesh-ladder stage of THIS analysis and its gate results, from <outdir>/ladder_stage.json (written by
     mesh_convergence.driver), else from the analysis-of-record pointer <outdir>/analysis_of_record.json; a run outside
@@ -286,7 +298,7 @@ def _alg_damping_text(results, ch16):
                "(≤ 2.5%)" if tot <= 100 * ch16["damping"]["xi_max"] + 1e-9 else '<span class="warn">exceeds the 2.5% of 16.3.5 — reduce dt or use Newmark</span>'))
 
 
-_MODEL_STAT_KEYS = ("plasticity", "member_nseg", "col", "beam", "brace", "brace_nonlinear", "brb", "brace_physical_theory", "links",
+_MODEL_STAT_KEYS = ("plasticity", "member_nseg", "plasticity_source", "member_nseg_source", "col", "beam", "brace", "brace_nonlinear", "brb", "brace_physical_theory", "links",
                     "force_controlled", "released_ends", "panel_zone_mode", "panel_zones", "rbs_remesh_beams", "degradation", "lambda_summary",
                     "col_minor_hinges", "column_minor_axis")                     # NL-R2-32
 
@@ -327,6 +339,7 @@ def write(outdir, pkg, ch16, prm, gm, results, acc, grav_table, grav_split, moda
     H.append('<div class="note"><b>Not for construction.</b> Prototype output produced by an AI-driven tool. Chapter 16 also requires the Chapter 12 linear analysis (16.1.2 — the Steltic package) and independent design review (16.5). Every result must be independently checked and sealed by a licensed professional engineer.</div>')
 
     H.append(stage_banner_html(outdir))                              # B6: mesh-ladder stage and gates of this analysis (or "single run")
+    H.append(model_settings_html(_model_stats(results)))              # F4: element form and member subdivisions the records ran
     H.append("<h2>1. Verdict</h2><table><tr><th>16.4 criterion</th><th>Result</th><th>Clause · pdf p.</th></tr>")
     H.append("<tr><td>Suite (16.2.2: ≥ 11 motions)</td><td>%d of %d records run · %d completed · %d failed to converge · %d incomplete (time-out) · %d not run %s</td><td>16.2.2 · 249</td></tr>"
              % (v["n_records"], v.get("n_suite", v["n_records"]), v.get("n_completed", v["n_records"]), v.get("n_nonconvergence", 0), v.get("n_incomplete", 0), v.get("n_not_run", 0),

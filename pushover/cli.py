@@ -266,9 +266,7 @@ def run_directions(pkg, prm, dirs, out, loads, gtable, PG, t0, max_drift=0.08, s
     runs, results, stats = {}, {}, None
     for i, d in enumerate(dirs):
         hinges, stats = NM.build_nonlinear(pkg, prm, PG)
-        if stats.get("plasticity") == "imk":                      # B35: numerics.post_cap_ratio shapes the IMK backbones
-            from . import params_schema as _PS
-            _PS.mark_used(prm, "numerics")
+        NM.mark_imk_numerics(prm, stats)                          # B35: numerics.post_cap_ratio shapes the IMK backbones
         run = push(pkg, hinges, d, loads, prm, max_roof_drift=max_drift, gravity_table=gtable, tail_strategies=strategies)
         d = run.get("direction", d)
         run["torsion"] = TOR.for_run(pkg, prm, run)               # B8: ASCE 41-23 7.2.4.2.3 item 3(b) (wipes the domain)

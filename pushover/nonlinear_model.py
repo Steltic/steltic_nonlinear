@@ -1317,6 +1317,19 @@ def finish_stats(stats, ctx, prm, plasticity):
     return stats
 
 
+def mark_imk_numerics(prm, stats) -> bool:
+    """B35 / F3: numerics.post_cap_ratio shapes every (Mod)IMK backbone (member springs, FBC ends, EBF link flexure).
+    A build that made any IMK material therefore USES the group: record it so the UNVERIFIED banner names the
+    template value. Called by the pushover CLI and by the NLRHA model build. Returns True when marked."""
+    if not isinstance(stats, dict):
+        return False
+    if stats.get("plasticity") == "imk" or stats.get("links") or stats.get("fbc_cp_members"):
+        from . import params_schema as _PS
+        _PS.mark_used(prm, "numerics")
+        return True
+    return False
+
+
 def build_nonlinear(pkg, prm, PG, verbose=True, member_nseg=None, plasticity=None,
                     fibre_nip=5, fibre_nf_flange=(8, 4), fibre_nf_web=(16, 2), fibre_residual="none"):
     """Build the nonlinear model. Returns (hinges, stats).
@@ -1333,19 +1346,32 @@ def build_nonlinear(pkg, prm, PG, verbose=True, member_nseg=None, plasticity=Non
     prm.setdefault("_system", getattr(pkg.basis, "system", None) or "")   # web case of AISC 341-22 Table D1.1b (params_schema)
     MM.attach(prm, pkg)                                          # B5: grades the HR package records (cfg['materials'])
     num = prm.get("numerics") or {}
+    # F4 (integration 2026-12): one precedence for both settings -- argument > CLI/env (SNL_PLASTICITY,
+    # SNL_MEMBER_NSEG) > parameter file numerics > default. Before, member_nseg read the parameter file BEFORE the
+    # env, so the NLRHA record workers (which reload the parameter file) built the template's member_nseg 4 although
+    # `--member-nseg 1` was given (the main process, modes and report used 1). The resolved values are no longer
+    # written back to os.environ (os.environ.setdefault), which turned one build's default into an override of the
+    # parameter file for every later build in the process.
+    plasticity_source = "argument"
     if plasticity is None:
-        # CLI/env overrides hinge_params numerics (product ladder may force imk).
-        plasticity = os.environ.get("SNL_PLASTICITY") or num.get("plasticity") or "fibre"
+        if os.environ.get("SNL_PLASTICITY"):
+            plasticity, plasticity_source = os.environ["SNL_PLASTICITY"], "CLI / env SNL_PLASTICITY"
+        elif num.get("plasticity"):
+            plasticity, plasticity_source = num["plasticity"], "parameter file numerics.plasticity"
+        else:
+            plasticity, plasticity_source = "fibre", "default"
     plasticity = str(plasticity).lower()
     if plasticity in ("fiber", "distributed"):
         plasticity = "fibre"
+    nseg_source = "argument"
     if member_nseg is None:
-        member_nseg = num.get("member_nseg") or os.environ.get("SNL_MEMBER_NSEG")
-        if member_nseg is None:
-            member_nseg = 4 if plasticity == "fibre" else 1
+        if os.environ.get("SNL_MEMBER_NSEG"):
+            member_nseg, nseg_source = os.environ["SNL_MEMBER_NSEG"], "CLI / env SNL_MEMBER_NSEG"
+        elif num.get("member_nseg"):
+            member_nseg, nseg_source = num["member_nseg"], "parameter file numerics.member_nseg"
+        else:
+            member_nseg, nseg_source = (4 if plasticity == "fibre" else 1), "default (4 fibre / 1 imk)"
     member_nseg = int(member_nseg)
-    os.environ.setdefault("SNL_PLASTICITY", plasticity)
-    os.environ.setdefault("SNL_MEMBER_NSEG", str(member_nseg))
     if plasticity == "fibre":
         from . import fibre_model as FM
         def _pair(env_key, default):
@@ -1369,8 +1395,11 @@ def build_nonlinear(pkg, prm, PG, verbose=True, member_nseg=None, plasticity=Non
             nf_web = tuple(num["fibre_nf_web"])
         if num.get("fibre_residual"):
             residual = str(num["fibre_residual"])
-        return FM.build_fibre(pkg, prm, PG, verbose=verbose, nseg=max(1, member_nseg),
-                              nip=nip, nf_flange=nf_flange, nf_web=nf_web, residual=residual)
+        hinges, stats = FM.build_fibre(pkg, prm, PG, verbose=verbose, nseg=max(1, member_nseg),
+                                       nip=nip, nf_flange=nf_flange, nf_web=nf_web, residual=residual)
+        if isinstance(stats, dict):                              # F4: disclose where the settings came from
+            stats.update(plasticity_source=plasticity_source, member_nseg_source=nseg_source)
+        return hinges, stats
     m = pkg.model
     ops.wipe(); ops.model("basic", "-ndm", m.ndm, "-ndf", m.ndf)
     for t, xyz in m.nodes.items():
@@ -1394,7 +1423,8 @@ def build_nonlinear(pkg, prm, PG, verbose=True, member_nseg=None, plasticity=Non
     mat = MAT_BASE
     stats = dict(col=0, beam=0, brace=0, brace_nonlinear=0, force_controlled=0, released_ends=0,
                  panel_zones=0, panel_zone_mode="rigid", rbs_remesh_beams=0, elastic_ele_tags=[],
-                 plasticity="imk", member_nseg=member_nseg)
+                 plasticity="imk", member_nseg=member_nseg,
+                 plasticity_source=plasticity_source, member_nseg_source=nseg_source)   # F4: disclosed
     pz_mode = HM.panel_zone_mode(prm)
     stats["panel_zone_mode"] = pz_mode
     beam_side = {}       # joint_node -> scissors FR-beam attachment node
