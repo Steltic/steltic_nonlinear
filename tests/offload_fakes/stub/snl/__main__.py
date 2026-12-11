@@ -23,7 +23,8 @@ def main(argv):
             only.append(a[i]); i += 1
     n = int(a[a.index("--n-records") + 1]) if "--n-records" in a else 11
     rec = {"argv": argv, "SNL_NLRHA_ONLY_RECORDS": os.environ.get("SNL_NLRHA_ONLY_RECORDS"),
-           "NLRHA_RESUME_ONLY": os.environ.get("NLRHA_RESUME_ONLY"), "PYTHONPATH": os.environ.get("PYTHONPATH", "")}
+           "NLRHA_RESUME_ONLY": os.environ.get("NLRHA_RESUME_ONLY"), "PYTHONPATH": os.environ.get("PYTHONPATH", ""),
+           "cwd": os.getcwd()}
     for opt in ("--params", "--ch16", "--spectrum-file"):
         if opt in a:
             p = a[a.index(opt) + 1]

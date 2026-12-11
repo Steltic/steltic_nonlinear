@@ -1107,3 +1107,18 @@ VMs were stopped and confirmed. Smaller bundles (2-3 MB) had uploaded without tr
 - The run record gets `slices[].upload` (`mode` single / chunked, `parts`, `bytes`, `sha256`).
 - Tests: `tests/test_rf11_chunked_upload.py` (parts uploaded and joined byte for byte; small bundles and `0` keep one
   upload; a lost part is an error with the VM stopped; the join script refuses a corrupt part).
+
+## RF-15 VM working directory
+
+Ex8 route C (2026-12-12): the resume-only aggregation VM failed after the 16.4 basis lines with `TypeError` in
+`nlrha/code_fingerprint.py` (`nlrha.__file__` is None). The VM started `snl run` with the job folder as its working
+directory. `python -m` puts the working directory first on `sys.path`, so the uploaded `<job>/nlrha/records` folder was
+imported as an empty namespace package `nlrha`, and the record-key fingerprint crashed. Every resume or aggregation VM
+(tier-1 `--resume-only`, the tier-2 `agg` VM, any `--resume` with records) was affected. Shard VMs were not, because
+`nlrha/` did not exist in the job folder when they started.
+
+- `remote.launch_script` starts the solver in an empty folder `/content/snl_run_cwd`. All job paths in the argv were
+  already absolute, so nothing else changes. `remote_proc.json` records the `cwd`.
+- The fix is in the local runner's launch script, so it also applies to VMs pinned to older steltic_nonlinear commits.
+- Tests: `tests/test_rf15_vm_cwd.py` (the launched process does not run in the job folder; the shadowing mechanism
+  itself). The fake VM's stub now records its working directory.

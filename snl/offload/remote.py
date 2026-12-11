@@ -86,8 +86,13 @@ if os.path.exists(rc_path):
 wrapper = [sys.executable, "-c", "import subprocess, sys; rc = subprocess.call(sys.argv[2:]); open(sys.argv[1], 'w').write(str(rc)); sys.exit(rc)", rc_path, *argv]
 log = open(os.path.join(job_dir, "remote_solver.log"), "w", encoding="utf-8")
 kw = {{"start_new_session": True}} if os.name == "posix" else {{}}
-proc = subprocess.Popen(wrapper, cwd=job_dir, env=env, stdout=log, stderr=subprocess.STDOUT, **kw)
-meta = {{"pid": proc.pid, "argv": argv, "vcpus": vcpus, "started": time.time(), "pythonpath": pp}}
+# RF-15 (Ex8 route C, 2026-12-12): never start the solver with the job folder as its working directory. `python -m`
+# puts the cwd first on sys.path, so a job sub-folder named like a package (the uploaded nlrha/records of a resume run)
+# was imported as an empty namespace package `nlrha` (nlrha.__file__ None -> the record-key fingerprint crashed).
+run_cwd = os.path.join({S.REMOTE_ROOT!r}, "snl_run_cwd")
+os.makedirs(run_cwd, exist_ok=True)
+proc = subprocess.Popen(wrapper, cwd=run_cwd, env=env, stdout=log, stderr=subprocess.STDOUT, **kw)
+meta = {{"pid": proc.pid, "argv": argv, "vcpus": vcpus, "started": time.time(), "pythonpath": pp, "cwd": run_cwd}}
 json.dump(meta, open(meta_path, "w"))
 print("LAUNCHED:" + json.dumps(meta), flush=True)
 """
