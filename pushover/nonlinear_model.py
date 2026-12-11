@@ -1594,7 +1594,7 @@ def _tail_recovery(an, rec, snapshot, roof, dof, dU0, umax, Vmax, strategies, ve
                 if progress:
                     progress("tail fine_step", steps, rec["u"][-1], rec["V"][-1], Vmax)
         elif strat == "arclength":
-            s_arc = dU0 / 20.0; back = 0
+            s_arc = abs(dU0) / 20.0; back = 0          # B8: dU0 carries the push sense; the arc length is positive
             while not reached() and fails < 6 and steps < 4000 and back < 20:
                 integ = ("ArcLength", s_arc, 0.0)
                 an.set(tst, ("KrylovNewton",), integ)
@@ -1620,13 +1620,44 @@ def _tail_recovery(an, rec, snapshot, roof, dof, dU0, umax, Vmax, strategies, ve
     return tail
 
 
+PUSH_MAX_CONSECUTIVE_HALVINGS = 8     # B11: a 9th consecutive halving (no converged step in between) ends the push
+PUSH_MAX_TOTAL_HALVINGS = 200         # B11: runaway guard only (disclosed); far above what a recovering push needs
+PUSH_MIN_STEP_FRACTION = 2.0 ** -16   # B11: absolute floor on the step, dU0 / 65536 (runaway guard)
+LEGACY_TOTAL_HALVINGS = 8             # B11: the pre-fix rule stopped at the 9th halving counted over the WHOLE push
+
+
+def parse_direction(direction):
+    """B8: push label -> (axis 'X'|'Y', sense +1|-1). 'X', 'X+', '+X' -> ('X', 1); 'X-', '-X' -> ('X', -1).
+    ASCE 41-23 7.4.3.2.1 (grounded: plan nlfix-nsp-001 q20r1) requires the seismic forces in both the positive and the
+    negative sense; the canonical labels are 'X', 'X-', 'Y', 'Y-'."""
+    s = str(direction or "").strip().upper()
+    sgn = -1 if ("-" in s) else 1
+    axis = s.replace("+", "").replace("-", "")
+    if axis not in ("X", "Y"):
+        raise ValueError("push direction %r: expected X, X-, Y or Y-" % (direction,))
+    return axis, sgn
+
+
+def direction_label(direction):
+    axis, sgn = parse_direction(direction)
+    return axis if sgn > 0 else axis + "-"
+
+
 def pushover(pkg, hinges, direction, loads, prm, max_roof_drift=0.08, dU0=None, verbose=True, gravity_table=None,
              tail_strategies=("fine_step", "arclength"), progress_s=None):
     """Gravity (load control) then displacement-controlled push at the roof master in `direction`
-    with the first-mode force pattern. Records the capacity curve, story displacements and every
-    hinge's plastic rotation at each step. Stops at max_roof_drift*H, at 20% strength loss past the
-    peak, or when the solver gives up after step-halving -- in which case the descending-branch
-    escalation ladder (`tail_strategies`, in order) is tried before giving up. Pass () to disable.
+    ('X', 'Y', or 'X-' / 'Y-' for the negative sense, B8) with the first-mode force pattern. Records the capacity curve
+    (u and V positive in the push sense), story displacements, every hinge's plastic rotation and the concurrent column
+    end forces (P, |M major|, |M minor|; B7, column_fc) at each step.
+    The push continues until the roof reaches max_roof_drift*H, until the base shear falls below 0.2 Vmax once the roof
+    is beyond 0.3 x that cap, or until the solver gives up after step-halving (A10: the push does NOT stop at 20%
+    strength loss; delta_u is read at 0.8 Vmax afterwards, postprocess.p695_factors). On a solver stop above 0.8 Vmax
+    the descending-branch escalation ladder (`tail_strategies`, in order) is tried. Pass () to disable.
+    B11: the solver stop counts CONSECUTIVE step halvings (reset on every converged step): more than
+    numerics.push_max_consecutive_halvings (default 8) in a row ends the push; runaway guards (disclosed in the stop
+    reason): more than numerics.push_max_total_halvings (default 200) in total, or a step below dU0 / 65536. The total
+    number of halvings is disclosed (run["halvings"]), with the roof displacement at which the pre-fix rule (9th
+    halving counted over the whole push) would have stopped.
 
     The analysis objects are created once and changed only when the step or algorithm changes
     (StaticAnalysis, NL-11). `run["n_moment_frame_members"]` and `run["monitored"]` let the acceptance
@@ -1639,20 +1670,24 @@ def pushover(pkg, hinges, direction, loads, prm, max_roof_drift=0.08, dU0=None, 
     if ok != 0:
         raise RuntimeError("gravity stage failed in nonlinear model (%d)" % ok)
     ops.wipeAnalysis()                                      # free the gravity analysis before the eigen solve
-    pat = modal_pattern(pkg, direction)
-    lv = levels(pkg); dof = 1 if direction.upper() == "X" else 2
+    axis, sgn = parse_direction(direction)                  # B8: signed push (both senses, ASCE 41-23 7.4.3.2.1)
+    direction = direction_label(direction)
+    pat = modal_pattern(pkg, axis)
+    lv = levels(pkg); dof = 1 if axis == "X" else 2
     roof = lv[-1][2]; H = lv[-1][1]
     dU0 = dU0 or H / 1500.0
     ops.timeSeries("Linear", 2); ops.pattern("Plain", 2, 2)
     for k, z, master, s in lv:
-        f = [0.0] * 6; f[dof - 1] = pat["F"][k]
+        f = [0.0] * 6; f[dof - 1] = sgn * pat["F"][k]
         ops.load(pat.get("load_node", {}).get(k, master), *f)       # R2 patch: at the level CoM (ASCE 41 7.4.3.2.3)
     ops.wipeAnalysis()                                      # drop the gravity / eigen analysis objects
     an = StaticAnalysis()
-    an.set(("NormDispIncr", 1e-5, 100, 0), ("Newton",), ("DisplacementControl", roof, dof, dU0))
+    an.set(("NormDispIncr", 1e-5, 100, 0), ("Newton",), ("DisplacementControl", roof, dof, sgn * dU0))
     fixed = [t for t, fl in pkg.model.fixes.items() if fl[dof - 1] == 1]
     cols = [e["tag"] for e in pkg.model.elements if "etype" not in e and member_kind(pkg, e) == "col"]
-    rec = dict(u=[], V=[], story_u=[], hinge_pl=[], hinge_M=[], col_N=[])
+    from . import column_fc as CFC                                # B7: concurrent column end forces at every step
+    col_meta = CFC.column_meta(pkg, axis)
+    rec = dict(u=[], V=[], story_u=[], hinge_pl=[], hinge_M=[], col_N=[], col_PM=[])
     hz = sorted(hinges)
     B = [max(hinges[t]["spec"].b_pl, 1e-9) for t in hz]
     A = [max(hinges[t]["spec"].a_pl, 1e-9) for t in hz]
@@ -1664,9 +1699,9 @@ def pushover(pkg, hinges, direction, loads, prm, max_roof_drift=0.08, dU0=None, 
         rec["ebf_N"] = []
     def snapshot():
         ops.reactions()
-        V = -sum(ops.nodeReaction(t, dof) for t in fixed)
-        rec["u"].append(ops.nodeDisp(roof, dof)); rec["V"].append(V)
-        rec["story_u"].append([ops.nodeDisp(m, dof) for k, z, m, s in lv])
+        V = -sgn * sum(ops.nodeReaction(t, dof) for t in fixed)          # B8: positive in the push sense
+        rec["u"].append(sgn * ops.nodeDisp(roof, dof)); rec["V"].append(V)
+        rec["story_u"].append([sgn * ops.nodeDisp(m, dof) for k, z, m, s in lv])
         pl, MM = [], []
         for t in hz:
             v, M = hinge_plastic_deformation(t, hinges[t])
@@ -1676,31 +1711,46 @@ def pushover(pkg, hinges, direction, loads, prm, max_roof_drift=0.08, dU0=None, 
         rec["a_ratio"].append(max([abs(pl[i]) / A[i] for i in range(len(pl)) if grav[i]] or [0.0]))
         rec["brace_b_ratio"].append(max([abs(pl[i]) / B[i] for i in range(len(pl)) if not grav[i]] or [0.0]))
         rec["col_N"].append([ops.eleResponse(c, "localForce")[0] for c in cols])
+        rec["col_PM"].append(CFC.record(col_meta))
         if ebf_tags:                                              # axial force, + tension (first entry = gravity state)
             rec["ebf_N"].append([(ops.eleResponse(b, "axialForce") or [0.0])[0] for b in ebf_tags])
     snapshot()
-    dU, umax, Vmax, halvings, step = dU0, max_roof_drift * H, 0.0, 0, 0
+    dU, umax, Vmax, step = dU0, max_roof_drift * H, 0.0, 0
+    num = prm.get("numerics") or {}
+    max_consec = int(num.get("push_max_consecutive_halvings", PUSH_MAX_CONSECUTIVE_HALVINGS))
+    max_total = int(num.get("push_max_total_halvings", PUSH_MAX_TOTAL_HALVINGS))
+    dU_floor = dU0 * PUSH_MIN_STEP_FRACTION
+    halv = dict(consecutive=0, consecutive_peak=0, total=0, max_consecutive=max_consec, max_total=max_total, dU0_in=dU0, dU_floor_in=dU_floor,
+                legacy_stop_u_in=None, legacy_rule="pre-fix rule: stop at the %dth halving counted over the whole push" % (LEGACY_TOTAL_HALVINGS + 1))
     if progress_s is None:
-        progress_s = float((prm.get("numerics") or {}).get("progress_interval_s", 60.0))
+        progress_s = float(num.get("progress_interval_s", 60.0))
     progress = _Progress(direction, H, progress_s, verbose)
     progress.t0 = t_entry                                       # elapsed counts gravity + eigen too
     stop_reason = "reached max roof drift %.1f%% of H" % (100 * max_roof_drift)
     while rec["u"][-1] < umax * (1.0 - 1e-6):                  # relative tolerance: a step landing on the cap within round-off stops there
-        if not _try_analyze(an, dU, roof, dof):
-            halvings += 1; dU /= 2.0
-            progress("push", step, rec["u"][-1], rec["V"][-1], Vmax, "not converged: step halved (%d), dU %.3g in" % (halvings, dU))
-            if halvings > 8:
-                stop_reason = "solver non-convergence at roof u=%.2f in (after %d step halvings)" % (rec["u"][-1], halvings)
+        if not _try_analyze(an, sgn * dU, roof, dof):
+            halv["consecutive"] += 1; halv["total"] += 1; dU /= 2.0       # B11: consecutive counter + disclosed total
+            halv["consecutive_peak"] = max(halv["consecutive_peak"], halv["consecutive"])
+            if halv["total"] == LEGACY_TOTAL_HALVINGS + 1 and halv["legacy_stop_u_in"] is None:
+                halv["legacy_stop_u_in"] = rec["u"][-1]
+            progress("push", step, rec["u"][-1], rec["V"][-1], Vmax, "not converged: step halved (%d in a row, %d in total), dU %.3g in"
+                     % (halv["consecutive"], halv["total"], dU))
+            if halv["consecutive"] > max_consec or halv["total"] > max_total or dU < dU_floor * (1.0 - 1e-9):
+                why = ("total halvings above the %d runaway cap" % max_total) if halv["total"] > max_total else \
+                      ("step below dU0/65536" if dU < dU_floor * (1.0 - 1e-9) else "consecutive limit %d" % max_consec)
+                stop_reason = ("solver non-convergence at roof u=%.2f in (after %d consecutive step halvings, %d in total; %s; "
+                               "smallest step %.3g in)" % (rec["u"][-1], halv["consecutive"], halv["total"], why, 2.0 * dU))
                 break
             continue
+        halv["consecutive"] = 0                              # B11: recovery resets the consecutive count
         step += 1
         snapshot()
         Vmax = max(Vmax, rec["V"][-1])
         progress("push", step, rec["u"][-1], rec["V"][-1], Vmax)
         if rec["V"][-1] < 0.2 * Vmax and rec["u"][-1] > 0.3 * umax:
             stop_reason = "strength dropped below 20%% of Vmax at u=%.2f in" % rec["u"][-1]; break
-        if halvings and step % 20 == 0 and dU < dU0:
-            dU *= 2.0                                        # try to speed back up
+        if step % 20 == 0 and dU < dU0:
+            dU = min(2.0 * dU, dU0)                          # try to speed back up
     if verbose:
         print("[pushover %s] T1=%.3fs (mode %d, %.0f%% mass) steps=%d Vmax=%.0f kip u_end=%.2f in  -- %s  [analysis objects: %s] elapsed %s"
               % (direction, pat["T1"], pat["mode"], 100 * pat["meff_frac"], step, Vmax, rec["u"][-1], stop_reason, an.issued,
@@ -1721,7 +1771,7 @@ def pushover(pkg, hinges, direction, loads, prm, max_roof_drift=0.08, dU0=None, 
         stop_reason += "; component rotation limit b reached (max theta_pl/b = %.2f)" % rec["b_ratio"][-1]
     elif stop_reason.startswith("solver") and not captured_main:
         if tail_strategies:
-            tail = _tail_recovery(an, rec, snapshot, roof, dof, dU0, umax, Vmax, tail_strategies, verbose, progress)
+            tail = _tail_recovery(an, rec, snapshot, roof, dof, sgn * dU0, umax, Vmax, tail_strategies, verbose, progress)
             Vmax = max(Vmax, max(rec["V"]))
             if tail["captured"]:
                 stop_reason += "; descending branch recovered by %s" % "+".join(t["strategy"] for t in tail["tried"])
@@ -1737,7 +1787,7 @@ def pushover(pkg, hinges, direction, loads, prm, max_roof_drift=0.08, dU0=None, 
     ops.wipeAnalysis()
     if verbose:
         print("[pushover %s] done: %d steps, roof u %.2f in, elapsed %s" % (direction, len(rec["u"]) - 1, rec["u"][-1], progress.elapsed()), flush=True)
-    return dict(direction=direction, H=H, col_tags=cols, tail=tail, elapsed_s=round(time.time() - progress.t0, 1),
+    return dict(direction=direction, axis=axis, sense=sgn, halvings=halv, col_fc_meta=col_meta, H=H, col_tags=cols, tail=tail, elapsed_s=round(time.time() - progress.t0, 1),
                 gravity_table_QG=[r["QG_kip"] for r in (gravity_table or [])], heights=[lv[0][1]] + [lv[i][1] - lv[i - 1][1] for i in range(1, len(lv))],
                 pattern=pat, rec=rec, hinge_tags=hz, stop_reason=stop_reason, Vmax=Vmax, roof_node=roof,
                 n_moment_frame_members=moment_frame_members(pkg), monitored=kinds, analysis_objects=dict(an.issued),
