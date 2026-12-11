@@ -509,3 +509,19 @@ earlier plans named per item. Spec text is paraphrased only. C1-20 is done by th
   - Tests: `tests/test_scopefix_c1_spectrum.py` (interpolation and long-period rule, 21.4, route priority,
     Exception 2 disclosure, fetch failure stops / warns with the flag, NLRHA scale factors and NSP Sa / delta_t differ
     by route, BSE-1N = 2/3 BSE-2N, snl fetches once).
+- **C1-16 (Table 12.12-1 row behind the 16.4.1.2 drift limit; grounded: plan c1-SNL-001a q17, c1-SNL-002a q03/q04
+  via the c1-check closure).** `acceptance.drift_table_row`: default unchanged -- the 'all other structures' row
+  (16.4.1.2 sends every system in scope there). New opt-in `ch16 transient_drift.table_12_12_1_row =
+  "four_story_partitions"` (USER DECISION) takes the row for structures of four stories or less whose interior walls,
+  partitions, ceilings and exterior walls are designed for the story drifts (0.025 / 0.020 / 0.015 h_sx, RC I-II / III
+  / IV), applied only where the model has <= 4 stories (otherwise the default row with a note); the row and its
+  condition are printed in the drift-figure caption and the criteria document. The 12.12.1.1 rho division is NOT
+  added: user decision 2026-12-11, "Don't add" -- it is a Chapter 12 design-drift rule that 16.4.1.2 does not cite;
+  the limit stays 2 x Table 12.12-1 with no option (`limits.rho_division_12_12_1_1 = false` recorded). Effect: none by
+  default. Test: `tests/test_scopefix_c1_drift.py`.
+- **C1-17 (tall-building floor; grounded: plan c1-SNL-002a q08, QFM original-PDF check; commentary C16.4.1.2).** No
+  value change. User decision 2026-12-11: "Keep 0.03 hsx (Recommended)". The floor stays 0.03 h_sx and no hn setting is
+  added. Paraphrased explanation in `acceptance.drift_limits`, `ch16 transient_drift.tall_floor_note`, the NLRHA
+  drift-figure caption and the criteria document: the standard prints the floor as 0.03 hn, the commentary describes it
+  as 0.03 h_sx, no errata is available locally; the h_sx reading is the conservative one and the two coincide below
+  hn of about 240 ft (Ex20 161 ft, Ex24 132 ft unaffected). Open item for the user: check the online ASCE 7-22 errata.

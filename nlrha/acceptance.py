@@ -26,24 +26,55 @@ def risk_category(pkg, override=None):
     return "IV" if Ie >= 1.5 - 1e-9 else ("III" if Ie >= 1.25 - 1e-9 else "I_II")
 
 
+def drift_table_row(ch16, n_story, rc="I_II"):
+    """C1-16 (grounded: plan c1-SNL-001a q17, Table 12.12-1; c1-SNL-002a q03/q04 via the c1-check closure): the Table
+    12.12-1 row behind the 16.4.1.2 limit. Default the 'all other structures' row. transient_drift.table_12_12_1_row =
+    "four_story_partitions" (USER DECISION, opt-in) takes the row for structures of four stories or less above the base
+    whose interior walls, partitions, ceilings and exterior walls are designed for the story drifts -- used only where the
+    model has at most four stories, else the default row with a note. The 12.12.1.1 division by rho is NOT applied:
+    16.4.1.2 cites Table 12.12-1 only (user decision 2026-12-11, "Don't add"). Returns (value, row label, note)."""
+    d = ch16["transient_drift"]
+    other = d.get("table_12_12_1_all_other", {}).get(rc, d["table_12_12_1_all_other_RC_I_II"])
+    row = str(d.get("table_12_12_1_row", "all_other")).lower()
+    if row == "four_story_partitions":
+        four = (d.get("table_12_12_1_four_story_partitions") or {}).get(rc)
+        if four is None:
+            return other, "all other structures", "table_12_12_1_four_story_partitions has no value for Risk Category %s: default row used" % rc
+        if n_story is not None and n_story <= 4:
+            return four, "structures of four stories or less with partitions designed for the drifts (USER DECISION)", \
+                "table_12_12_1_row = four_story_partitions: valid only where interior walls, partitions, ceilings and exterior walls are designed for the story drifts -- engineer to confirm"
+        return other, "all other structures", "table_12_12_1_row = four_story_partitions requested but the model has %s stories (> 4): default row used" % n_story
+    if row != "all_other":
+        raise ValueError("transient_drift.table_12_12_1_row = %r: allowed all_other | four_story_partitions" % row)
+    return other, "all other structures", None
+
+
 def drift_limits(ch16, hn_in, H_story_in, rc="I_II", systems=None):
-    """16.4.1.2: mean limit = 2 x Table 12.12-1 ('all other structures' row for the Risk Category); for hn > 100 ft also the
-    tall-building cap hsx(4.71e-2 - 7.14e-5 hn) >= 0.03 hn (as a ratio: 0.0471 - 7.14e-5*hn_ft, floor 0.03). Ratio limits.
+    """16.4.1.2: mean limit = 2 x Table 12.12-1 (the 'all other structures' row for the Risk Category, or the C1-16 opt-in
+    row, drift_table_row); for hn > 100 ft also the tall-building cap h_sx(4.71e-2 - 7.14e-5 hn) (as a ratio:
+    0.0471 - 7.14e-5 hn_ft), not taken less than 0.03 h_sx. Ratio limits.
+    C1-17 (grounded: plan c1-SNL-002a q08, QFM original-PDF check; commentary C16.4.1.2): the standard prints the floor
+    as "0.03 hn"; the commentary describes it as 0.03 h_sx, and no errata is available locally. The floor is read as
+    0.03 h_sx -- the conservative reading (read literally, 0.03 hn would be far above any storey drift and void the
+    formula); the two readings coincide for hn below about 240 ft. User decision 2026-12-11: "Keep 0.03 hsx
+    (Recommended)"; the user may check the online ASCE 7-22 errata later.
     systems (NL-R2-17): {"X": system, "Y": system} of a mixed-system building -> the limits are also given per direction
     (`by_dir`), each from the Table 12.12-1 row of that direction's system. 16.4.1.2 sends masonry shear-wall systems to
     the 'other structures' row too, so every system in this tool's scope takes the 'all other structures' row."""
     d = ch16["transient_drift"]
-    tab = d.get("table_12_12_1_all_other", {}).get(rc, d["table_12_12_1_all_other_RC_I_II"])
+    tab, row, row_note = drift_table_row(ch16, len(H_story_in) if H_story_in is not None else None, rc)
     lim = d["factor_on_table_12_12_1"] * tab
     hn_ft = hn_in / 12.0
     tall = None
     if hn_ft > d["tall_height_ft"]:
         tall = max(d["tall_a"] - d["tall_b"] * hn_ft, d["tall_floor"])
         lim = min(lim, tall)
-    out = dict(mean_limit=lim, tall_limit=tall, table_12_12_1=tab, risk_category=rc,
+    out = dict(mean_limit=lim, tall_limit=tall, table_12_12_1=tab, risk_category=rc, table_row=row, table_row_note=row_note,
+               tall_floor_reading="0.03 h_sx (C1-17: printed '0.03 hn'; commentary 0.03 h_sx; conservative reading, user decision 2026-12-11)",
+               rho_division_12_12_1_1=False,
                unacceptable_peak=ch16["unacceptable_response"]["peak_drift_factor_of_mean_limit"] * lim)
     if systems:
-        out["by_dir"] = {d: dict(system=sy, table_row="all other structures", table_12_12_1=tab, mean_limit=lim,
+        out["by_dir"] = {d: dict(system=sy, table_row=row, table_12_12_1=tab, mean_limit=lim,
                                  unacceptable_peak=out["unacceptable_peak"]) for d, sy in systems.items()}
     return out
 

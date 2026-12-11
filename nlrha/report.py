@@ -520,8 +520,9 @@ def write(outdir, pkg, ch16, prm, gm, results, acc, grav_table, grav_split, moda
     for x in acc.get("records_not_run") or []:
         H.append("<tr><td>%s</td><td>—</td><td><span class='warn'>NOT RUN</span></td><td>not computed</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>" % x.get("label"))
     H.append("</table>")
-    H.append('<figure><img src="%s"><figcaption>Peak transient story drift per record and the suite statistic per 16.4 (mean, or 120%% of median ≥ mean when one unacceptable record is excluded). Limit = 2 × %.3f (Table 12.12-1 "all other structures", Risk Category %s) and, for h<sub>n</sub> > 100 ft, the 16.4.1.2 height formula (%.2f%%).</figcaption></figure>'
-             % (fig_drift(acc, results), acc["limits"].get("table_12_12_1", 0.02), acc["limits"].get("risk_category", "I_II").replace("_", "/"), 100 * acc["limits"]["mean_limit"]))
+    H.append('<figure><img src="%s"><figcaption>Peak transient story drift per record and the suite statistic per 16.4 (mean, or 120%% of median ≥ mean when one unacceptable record is excluded). Limit = 2 × %.3f (Table 12.12-1 "%s", Risk Category %s%s) and, for h<sub>n</sub> > 100 ft, the 16.4.1.2 height formula, not taken below 0.03 h<sub>sx</sub> (%.2f%%). The printed floor reads 0.03 h<sub>n</sub>; the commentary gives 0.03 h<sub>sx</sub> and no errata is available locally, so the conservative h<sub>sx</sub> reading is used (user decision 2026-12-11; the online errata may be checked later). The 12.12.1.1 ρ division is a Chapter 12 rule not cited by 16.4.1.2 and is not applied.</figcaption></figure>'
+             % (fig_drift(acc, results), acc["limits"].get("table_12_12_1", 0.02), acc["limits"].get("table_row") or "all other structures", acc["limits"].get("risk_category", "I_II").replace("_", "/"),
+                ("; " + acc["limits"]["table_row_note"]) if acc["limits"].get("table_row_note") else "", 100 * acc["limits"]["mean_limit"]))
     fb = fig_brace(results, pkg.name)
     if fb: H.append('<figure><img src="%s"><figcaption>Axial force–deformation history of one brace under one record (brace model and its degradation: see the 16.3.1 statement in section 1).</figcaption></figure>' % fb)
 
