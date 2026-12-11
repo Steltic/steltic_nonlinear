@@ -410,12 +410,13 @@ def gravity_settings(prm):
     return g
 
 
-def gravity_expression(g, snow_note=""):
+def gravity_expression(g, snow_note="", qd_basis=None):
     m = float(g["multiplier"])
     head = "QG = %sQD + QL + QS%s" % ("%.3g*(" % m if m != 1.0 else "", ")" if m != 1.0 else "")
-    return ("%s (ASCE 41-23 Eq. 7-3%s); QD = recorded seismic weight of the level; QL = %.3g x unreduced floor live%s; "
+    qd = qd_basis or "dead load of the level (recorded seismic weight less the HR seismic-weight-only partition allowance, C1-15)"
+    return ("%s (ASCE 41-23 Eq. 7-3%s); QD = %s; QL = %.3g x unreduced floor live%s; "
             "QS = %s; distribution: %s"
-            % (head, "" if m == 1.0 else ", x%.3g multiplier (job setting; Eq. 7-3 has none)" % m, float(g["live_fraction"]),
+            % (head, "" if m == 1.0 else ", x%.3g multiplier (job setting; Eq. 7-3 has none)" % m, qd, float(g["live_fraction"]),
                " (roof live load included -- job setting)" if g["roof_live"] else " (roof live load excluded, 7.2.3.2)",
                snow_note or "%.3g x flat roof snow where it exceeds %g psf, else 0" % (float(g["snow_effective_fraction"]), float(g["snow_threshold_psf"])),
                "beam element loads (two-way bay tributary)" if g["distribution"] == "members" else "nodal at the bay column corners"))
@@ -490,10 +491,12 @@ def gravity_loads(pkg, prm, verbose=True):
     for row, dl in zip(table, dist_levels):
         row.update(members_kip=round(dl["members_kip"], 1), nodal_kip=round(dl["nodal_kip"], 1),
                    edge_nodal_kip=round(dl["edge_nodal_kip"], 1))
-    expr = gravity_expression(g, "; ".join(snow_notes))
-    expr += ("; C1-15 QD basis: %s" % (("dead load = recorded seismic weight less the HR seismic-weight-only partition allowance" + (" (" + "; ".join(_d_parts) + ")" if _d_parts else " (none in cfg)"))
-                                        if _d_basis == "dead" else "recorded seismic weight (dead_load_basis = seismic_weight, earlier builds)")
-             + ("; open: " + "; ".join(_d_items) if _d_items else ""))
+    _qd = (("dead load of the level (C1-15): recorded seismic weight less the HR seismic-weight-only partition allowance"
+            + (" (" + "; ".join(_d_parts) + ")" if _d_parts else " (none in cfg)")) if _d_basis == "dead"
+           else "recorded seismic weight of the level (dead_load_basis = seismic_weight, earlier builds)")
+    expr = gravity_expression(g, "; ".join(snow_notes), _qd)
+    if _d_items:
+        expr += "; open: " + "; ".join(_d_items)
     blk = prm.setdefault("gravity_for_pushover", {}) if isinstance(prm, dict) else {}
     if blk.get("expr") and "1.1" in str(blk.get("expr")) and float(g["multiplier"]) == 1.0:
         loads.meta["expr_mismatch"] = ("params gravity_for_pushover.expr %r is display text from an older template; the applied "

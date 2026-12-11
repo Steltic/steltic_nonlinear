@@ -47,7 +47,8 @@ def load(path=None):
         d = json.load(open(path, encoding="utf-8"))
         miss = missing_rules(d, repo)
         if miss:
-            raise ValueError("--ch16 %s is not a complete copy of nlrha/ch16_params.json: missing %s. Start from a copy of the "
+            raise ValueError("--ch16 %s is not a complete copy of nlrha/ch16_params.json: missing %s -- copy them from "
+                             "nlrha/ch16_params.json (rules added by later builds included), or start from a copy of the "
                              "repository file and edit the values (never delete a rule)." % (path, ", ".join(miss)))
         src = dict(kind="job copy", path=os.path.abspath(path))
     src.update(sha256=_sha256(src["path"]), verified=bool(d.get("verified")))

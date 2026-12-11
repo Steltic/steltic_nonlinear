@@ -52,7 +52,8 @@ def test_dead_load_removes_the_partition_allowance(tmp_path):
     prm = _prm()
     _, t = NM.gravity_loads(pkg, prm, verbose=False)
     assert t[0]["WD_kip"] == pytest.approx(WD - part, abs=0.1)
-    assert "C1-15 QD basis" in prm["gravity_for_pushover"]["expr_used"]
+    assert "QD = dead load of the level (C1-15)" in prm["gravity_for_pushover"]["expr_used"]
+    assert "QD = recorded seismic weight" not in prm["gravity_for_pushover"]["expr_used"]
     _, t0 = NM.gravity_loads(pkg, _prm(dead_load_basis="seismic_weight"), verbose=False)
     assert t0[0]["WD_kip"] == pytest.approx(WD, abs=0.1)
 

@@ -470,3 +470,7 @@ earlier plans named per item. Spec text is paraphrased only. C1-20 is done by th
   in `pushover/column_fc.py` on this base (check repeated with gamma chi = 1.0, larger D/C kept); since the D/C is
   affine in gamma chi, the two ends bound it. Effect: EBF braces only; D/C can only rise, where the seismic action
   reduces the brace's gravity force.
+- **C1-14 / C1-15 follow-up (Admin ruling).** `gravity_expression` now states the C1-15 QD basis itself (QD = dead
+  load of the level ...), instead of "recorded seismic weight". The B36 loader stays strict; its error now lists the
+  missing rule keys by name and says to copy them from `nlrha/ch16_params.json` (B36 is new in this PR, so no job copy
+  predates the C1 keys).
