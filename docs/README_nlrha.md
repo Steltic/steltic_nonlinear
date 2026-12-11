@@ -193,14 +193,18 @@ ordinates to the NSP and the NLRHA.
 - A record stopped at the limit keeps its peaks so far, is flagged "stopped at the time limit at t = Y s" in the
   per-record table and `truncated_by = time_limit`, and is **not** retried at dt/2 (the retry would run past the limit).
   A record stopped by the step budget (`truncated_by = step_budget`) is still retried once at dt/2, with its own limit.
-- **How it counts (ch16 `unacceptable_response.truncated_record`, `--truncated-record`).** 16.4.1.1 item 1 makes an
-  analytical solution that fails to converge an unacceptable response; it does not address a record cut short by a time
-  limit. This is ambiguous, so the conservative reading is the default:
-  - `unacceptable` (default): counted as an unacceptable response like a non-convergence (RC I/II allow one in the
-    suite; RC III/IV none). Its peaks so far are screened as well and listed.
-  - `score_peaks`: scored on its peaks so far by the normal items (unacceptable only if one of them is exceeded); its
-    peaks, which are lower bounds, enter the suite statistics.
-  - `incomplete`: the earlier builds' rule; not counted, and the verdict stays INCOMPLETE until it is re-run.
+- **How it counts (ch16 `unacceptable_response.truncated_record`, `--truncated-record`).** The user's rule (2026-12-11):
+  the value a record has at the time limit is its value, and it passes or fails on that value.
+  - `score_peaks` (default): a record stopped at the time limit, or by the step budget / crawl guard (its "stuck" stop),
+    without having failed to converge, is scored on its peaks so far by the normal 16.4.1.1 items and enters the suite
+    statistics. It is flagged "stopped at the time limit at t = Y s" and listed in the report, which says that the
+    unanalysed rest of the record means its peaks, and the statistics that include them, may understate the full
+    record's demand.
+  - `unacceptable`: counted like a non-convergence (one reading of 16.4.1.1 item 1, which names a failure to converge and
+    does not address a time limit). RC I/II allow one per suite, RC III/IV none.
+  - `incomplete`: the earlier builds' rule; not counted, and the verdict stays INCOMPLETE until the record is re-run.
+  - A genuine non-convergence (the integrator fails, after the dt/2 retry) is not a truncated record. It stays an
+    unacceptable response under item 1 whatever this key says.
   - A job copy of `ch16_params.json` (`--ch16`) must carry the new key (the loader refuses an incomplete copy).
 
 ## Design criteria document (16.1.4)

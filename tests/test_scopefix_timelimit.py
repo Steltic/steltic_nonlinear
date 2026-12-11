@@ -175,28 +175,39 @@ def _suite(policy, drift_trunc=0.012, rc="I_II"):
     return _eval(res, planned=[dict(record="R%d" % i) for i in range(11)], rc=rc, ch16=ch)
 
 
-def test_default_policy_counts_a_truncated_record_as_unacceptable():
+def test_default_policy_scores_a_time_limited_record_on_its_peaks_so_far():
     from nlrha import acceptance as AC
     _ch16, _, _ = _nl()
-    assert AC.truncated_record_policy(_ch16()) == "unacceptable"
-    acc = _suite(None)
+    assert AC.truncated_record_policy(_ch16()) == "score_peaks" == AC.truncated_record_policy({})
+    acc = _suite(None, drift_trunc=0.012)
     p = acc["per_record"][-1]
     assert p["truncated"] and p["truncated_by"] == "time_limit" and p["t_reached"] == pytest.approx(31.4)
-    assert p["unacceptable"] and not p["incomplete"] and any("16.4.1.1 item 1" in f and "31.40" in f for f in p["flags"])
-    v = acc["verdict"]
-    assert v["n_unacceptable"] == 1 and v["n_incomplete"] == 0
-    assert v["status"] == "ACCEPTABLE"                                 # RC II: one unacceptable response allowed
-    assert _suite(None, rc="III")["verdict"]["status"] == "NOT ACCEPTABLE"   # RC III: none allowed
-
-
-def test_score_peaks_policy_uses_the_peaks_so_far():
-    acc = _suite("score_peaks", drift_trunc=0.012)
-    p = acc["per_record"][-1]
     assert p["scored_on_peaks_so_far"] and not p["unacceptable"] and not p["incomplete"]
-    assert p["peak_drift"] == pytest.approx(0.012)
-    assert acc["verdict"]["n_incomplete"] == 0 and acc["verdict"]["status"] == "ACCEPTABLE"
-    big = _suite("score_peaks", drift_trunc=0.09)                      # peaks so far beyond 150 % of the mean limit
-    assert big["per_record"][-1]["unacceptable"]
+    assert p["peak_drift"] == pytest.approx(0.012)                                   # its value at the limit is its value
+    assert "stopped at the time limit at t = 31.40 s" in p["truncated_note"] and "understate" in p["truncated_note"]
+    v = acc["verdict"]
+    assert v["n_unacceptable"] == 0 and v["n_incomplete"] == 0 and v["status"] == "ACCEPTABLE"
+    assert v["truncated_record_policy"] == "score_peaks" and len(v["truncated_records"]) == 1
+    assert "understate" in v["truncated_records"][0]["note"]
+    big = _suite(None, drift_trunc=0.09)                                              # peaks so far beyond 150 % of the mean limit
+    assert big["per_record"][-1]["unacceptable"]                                      # ... fail on that value
+    assert _suite(None, drift_trunc=0.09, rc="III")["verdict"]["status"] == "NOT ACCEPTABLE"
+
+
+def test_genuine_nonconvergence_stays_unacceptable_under_the_default():
+    _ch16, _eval, _rec = _nl()
+    res = [_rec(i) for i in range(10)] + [_rec(10, status="nonconvergence")]
+    acc = _eval(res, planned=[dict(record="R%d" % i) for i in range(11)], rc="III", ch16=_ch16())
+    p = acc["per_record"][-1]
+    assert p["unacceptable"] and not p["truncated"] and acc["verdict"]["status"] == "NOT ACCEPTABLE"
+
+
+def test_unacceptable_policy_counts_a_truncated_record_like_a_nonconvergence():
+    acc = _suite("unacceptable")
+    p = acc["per_record"][-1]
+    assert p["unacceptable"] and not p["incomplete"] and any("16.4.1.1 item 1" in f and "31.40" in f for f in p["flags"])
+    assert acc["verdict"]["n_unacceptable"] == 1 and acc["verdict"]["status"] == "ACCEPTABLE"      # RC II: one allowed
+    assert _suite("unacceptable", rc="III")["verdict"]["status"] == "NOT ACCEPTABLE"              # RC III: none allowed
 
 
 def test_incomplete_policy_keeps_the_earlier_verdict():
@@ -329,3 +340,29 @@ def test_stop_or_recover_on_a_live_session_pulls_then_stops(tmp_path, capsys, fa
     assert (pdir / "pushover" / "recorder_X_partial.csv").is_file()
     assert fake_server.assigned == {} and e["state"] == "stop_confirmed"
     assert box.get("rc") not in (None, RN.RC_OK)                           # the interrupted run never says complete
+
+
+def test_nlrha_report_lists_and_discloses_a_time_limited_record(tmp_path):
+    import pathlib, types
+    import test_scopefix_nlrha_core as T  # noqa: E402
+    from nlrha import acceptance as AC, report as RP, ground_motions as GM
+    pkg, meta, specs = T._gravity_frame()
+    pkg.name = "synthetic"; pkg.root = pathlib.Path(str(tmp_path))
+    pkg.basis = types.SimpleNamespace(SDS=1.0, SD1=0.6, R=8, Cd=5.5, Om0=3, Ie=1.0, system="SMF", sources={}, by_dir={}, L_floor_psf=None)
+    gm, chosen = GM.select_and_scale(T._lib(), 1.0, 0.6, 8.0, 0.2, 2.0, n_select=11, verbose=False, sf_bounds=None)
+    recs = T.T16._recs(Pc=300.0, M=9000.0)
+    for i, r in enumerate(recs):
+        r["hinges_meta"] = meta; r["specs"] = specs; r["record"] = chosen[i]["id"]; r["sf"] = chosen[i]["sf"]
+    recs[-1].update(status="incomplete", converged=False, truncated_by="time_limit", t_reached=31.4, t_end=60.0,
+                    reason="incomplete (time limit) -- stopped at t = 31.40 s")
+    ch = T._ch_apply(True); ch["damping"].update(xi_used=0.025, integrator="hht", dt_s=0.01)
+    split = dict(sum_D=1000.0, sum_Lexp=250.0, no_live_case_needed=False, ratio=0.25, share_L0_lt_100=1.0, basis={})
+    acc = AC.evaluate(recs, pkg, ch, {c: 200.0 for c in (101, 102, 103, 104)}, split, 1.5, Ie=1.0, rc="I_II", prm=T.T16.PRM,
+                      planned=[dict(record=c["id"]) for c in chosen], suite_size=11, snow_col={}, gm=gm)
+    AC.combine_no_live(acc, None, False)
+    p = acc["per_record"][-1]
+    assert p["scored_on_peaks_so_far"] and not p["unacceptable"]
+    html = open(RP.write(str(tmp_path), pkg, ch, T.T16.PRM, gm, recs, acc, [], split, dict(T1x=1.0, T1y=0.9), 1.0), encoding="utf-8").read()
+    for s in ("Records stopped at the time limit", "stopped at the time limit at t = 31.40 s", "may understate the demand of the full record",
+              "1 stopped at the time limit / step budget (ch16 truncated_record = score_peaks)", "remains an unacceptable response"):
+        assert s in html, s

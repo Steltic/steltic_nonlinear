@@ -1003,9 +1003,13 @@ analysis: one pushover direction, one NLRHA record, one DDM sweep. Never a suite
   - A record stopped at the limit keeps its peaks so far and is flagged (`truncated_by`, `t_reached`). It is not
     retried at dt/2. A step-budget stop is still retried once, and the retry gets its own limit.
   - ch16 `unacceptable_response.truncated_record` and `nlrha run|report --truncated-record`:
-    - `unacceptable` (default) is the conservative reading of 16.4.1.1 item 1: counted like a non-convergence.
-    - `score_peaks` scores the record on its peaks so far.
+    - `score_peaks` (default; Admin review 2026-12-11, the user's literal rule): a record stopped at the time limit or
+      by its stuck stop (step budget / crawl guard) without failing to converge is scored on its peaks so far,
+      included in the statistics, flagged "stopped at the time limit at t = Y s" and listed in the report. The report
+      discloses that those peaks may understate the full record's demand (verdict `truncated_records`).
+    - `unacceptable` counts it like a non-convergence (16.4.1.1 item 1 reading).
     - `incomplete` is the earlier rule (the verdict stays INCOMPLETE).
+    - A genuine non-convergence after the dt/2 retry stays an unacceptable response under item 1.
   - A job copy of ch16 must carry the new key.
 - **(3) DDM: 2 h per sweep** (`steltic_ddm run --time-limit`, default 7200, previously 2400).
   - A sweep stopped at the limit is scored on the λ it reached: φs·λu < 1 is a FAIL.
@@ -1020,7 +1024,7 @@ analysis: one pushover direction, one NLRHA record, one DDM sweep. Never a suite
     progress line, record checkpoints).
   - A failed pull still stops the VM, and the record says what was lost.
   - Exit codes: slice limit 6, kill switch 5.
-- Tests: `tests/test_scopefix_timelimit.py` (20). It covers the guard with a fake clock, the shortfall policy, the
+- Tests: `tests/test_scopefix_timelimit.py` (22). It covers the guard with a fake clock, the shortfall policy, the
   record limit and the three truncated-record policies, the DDM check, and the fake-CLI cases: time-limit pull then
   stop, a pull failure with the stop still confirmed, and stop / recover on a live session (pull, then stop).
   - `tests/test_scopefix_ex8fix2_tail_budget.py` is removed (superseded).

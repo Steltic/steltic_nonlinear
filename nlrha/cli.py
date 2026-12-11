@@ -728,8 +728,8 @@ def main(argv=None):
         p.add_argument("--ch16", help="B36: job copy of nlrha/ch16_params.json (must contain every rule of the repository file); "
                                       "default = the repository file. The copy used is recorded in the report and the package")
         p.add_argument("--truncated-record", choices=["unacceptable", "score_peaks", "incomplete"], default=None,
-                       help="timelimit: a record stopped at the time limit / step budget -- unacceptable (default from ch16: counted as a 16.4.1.1 "
-                            "unacceptable response, conservative), score_peaks (scored on its peaks so far), incomplete (earlier builds)")
+                       help="timelimit: a record stopped at the time limit / step budget (not a non-convergence) -- score_peaks (default from ch16: "
+                            "scored on its peaks so far, disclosed), unacceptable (counted like a non-convergence), incomplete (earlier builds)")
         if name == "run":
             p.add_argument("--accidental-torsion", default=None, choices=["auto", "on", "off"],
                            help="B8 (16.3.4): mass placements -- auto (default, ch16 torsion.accidental.mode): centre +-5%% X/Y shifts where the "

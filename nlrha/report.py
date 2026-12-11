@@ -564,11 +564,19 @@ def write(outdir, pkg, ch16, prm, gm, results, acc, grav_table, grav_split, moda
                                                           "incomplete": "not decided"}.get(p.get("truncated_policy"), p.get("truncated_policy"))))
                        if p.get("truncated") else ""), pk,
                     ("%.1f / %.1f" % tuple(roof)) if roof else "—", _pct(p.get("residual"), 3) if p.get("residual") is not None else "—",
-                    ("<span class='ng'>YES</span> " + "; ".join(p["flags"])) if p["unacceptable"] else ("<span class='warn'>not decided</span> — " + str(p.get("reason") or "")) if p.get("incomplete") else "no",
+                    ("<span class='ng'>YES</span> " + "; ".join(p["flags"])) if p["unacceptable"] else ("<span class='warn'>not decided</span> — " + str(p.get("reason") or "")) if p.get("incomplete") else
+                    ("no — <span class='warn'>%s</span>" % p["truncated_note"]) if p.get("truncated_note") else "no",
                     p.get("steps") or 0, _num(p.get("seconds"), "%.0f")))
     for x in acc.get("records_not_run") or []:
         H.append("<tr><td>%s</td><td>—</td><td><span class='warn'>NOT RUN</span></td><td>not computed</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>" % x.get("label"))
     H.append("</table>")
+    if v.get("truncated_records"):                                # timelimit: every record stopped at the limit, listed and disclosed
+        H.append('<div class="note"><b>Records stopped at the time limit (2 h per record) or as stuck (ch16 truncated_record = %s):</b><ul>%s</ul>'
+                 'A record stopped at the limit is scored on the peaks it reached (the user\'s rule: the value at the limit is its value); the '
+                 'part of the record after the stop was not analysed, so its peaks — and the suite statistics that include them — may '
+                 'understate the demand of the full record. A genuine non-convergence is not treated this way: it remains an unacceptable '
+                 'response (16.4.1.1 item 1).</div>'
+                 % (v.get("truncated_record_policy"), "".join("<li>%s: %s</li>" % (t.get("label") or t["record"], t.get("note")) for t in v["truncated_records"])))
     H.append('<figure><img src="%s"><figcaption>Peak transient story drift per record and the suite statistic per 16.4 (mean, or 120%% of median ≥ mean when one unacceptable record is excluded). Limit = 2 × %.3f (Table 12.12-1 "%s", Risk Category %s%s) and, for h<sub>n</sub> > 100 ft, the 16.4.1.2 height formula, not taken below 0.03 h<sub>sx</sub> (%.2f%%). The printed floor reads 0.03 h<sub>n</sub>; the commentary gives 0.03 h<sub>sx</sub> and no errata is available locally, so the conservative h<sub>sx</sub> reading is used (user decision 2026-12-11; the online errata may be checked later). The 12.12.1.1 ρ division is a Chapter 12 rule not cited by 16.4.1.2 and is not applied.</figcaption></figure>'
              % (fig_drift(acc, results), acc["limits"].get("table_12_12_1", 0.02), acc["limits"].get("table_row") or "all other structures", acc["limits"].get("risk_category", "I_II").replace("_", "/"),
                 ("; " + acc["limits"]["table_row_note"]) if acc["limits"].get("table_row_note") else "", 100 * acc["limits"]["mean_limit"]))
