@@ -169,13 +169,24 @@ ordinates to the NSP and the NLRHA.
 
 ## Limitations (roadmap)
 
-- Cyclic deterioration from the Lignos regressions by default (`cyclic_deterioration.mode = expressions`, Λ cap 3.0; `mode none` gives Λ = 0) — confirm the expressions against the sources; braces: with `brace_axial.nlrha_element = physical_theory`, rectangular HSS braces are cambered fibre braces with Steel02 + Fatigue (buckling, cyclic degradation, fracture; Hsiao et al. 2012 ε<sub>0</sub>); round HSS / pipe and W braces get the same element only when the parameter file supplies their Fatigue ε<sub>0</sub> and m (`physical_theory.round_hss` / `.w_shape`, no literature default) and otherwise stay phenomenological trusses (no cyclic degradation, no fracture; named in the model warnings); gusset out-of-plane rotational springs are an option (`physical_theory.gusset.mode = springs`, default off: ends pinned); panel zones default rigid (opt-in `panel_zones.mode=scissors` in the shared hinge_params — same builder as pushover); bare frame.
+- Cyclic deterioration from the Lignos regressions by default (`cyclic_deterioration.mode = expressions`, Λ cap 3.0; `mode none` gives Λ = 0) — confirm the expressions against the sources; braces: with `brace_axial.nlrha_element = physical_theory`, rectangular HSS braces are cambered fibre braces with Steel02 + Fatigue (buckling, cyclic degradation, fracture; Hsiao et al. 2012 ε<sub>0</sub>); round HSS / pipe and W braces get the same element only when the parameter file supplies their Fatigue ε<sub>0</sub> and m (`physical_theory.round_hss` / `.w_shape`, no literature default) and otherwise stay phenomenological trusses (no cyclic degradation, no fracture; named in the model warnings); gusset out-of-plane rotational springs (`physical_theory.gusset.mode`): the template default is `springs` (user default decision 2026-12-11, B9), built only where the parameter file gives the gusset geometry or K per brace; HR packages record no gusset geometry, so without it the ends stay pinned in both planes (said once per section in the model warnings); `off` forces pinned ends, and a parameter file without the key keeps `off`; panel zones default rigid (opt-in `panel_zones.mode=scissors` in the shared hinge_params — same builder as pushover); bare frame.
 - Without `nlrha hazard`, selection is by spectral shape against the code spectrum; with it, M / R consistency is a
   soft ranking against the disaggregation mean and the pulse share rests on the library's metadata — the tectonic
   regime and pulse classification of user records are not verified by the tool.
-- No-live-load gravity case (16.3.2) not run automatically; accidental torsion (16.3.4), vertical motion (16.1.3),
-  foundations (16.3.6), spectral matching (16.2.3.3) not implemented.
-- Force-controlled check uses AISC 360 E3 computed in-tool (Fy = 50, K = 1); connections not checked.
+- No-live-load gravity case (16.3.2): run automatically (`--no-live-case auto`, default) when the 16.3.2 exception does
+  not apply, as a second suite at 1.0 D; the verdict combines both suites (NOT ACCEPTABLE if either fails). `run`
+  always runs it; `skip` leaves it out, and where it is required the verdict is then INCOMPLETE.
+- Accidental torsion (16.3.4, B8): `--accidental-torsion auto` (default) runs five mass placements (centre and the centre
+  of mass shifted by 5 % of the plan dimension each way in X and in Y, one at a time) where the package declares a Type 1
+  torsional irregularity, else the centre only; per-placement statistics are reported and the governing placement
+  decides. `on` always runs the five; `off` runs the centre only (INCOMPLETE where 16.3.4 requires torsion).
+- Not implemented: vertical motion (16.1.3), foundations (16.3.6), spectral matching (16.2.3.3).
+- Force-controlled column capacity (16.4.2.1) is computed in-tool: AISC 360-22 E3 flexural buckling with each member's
+  own nominal Fy (B5 material map: parameter file, then the grades the HR package records, then hinge_params
+  `material`), the per-axis effective lengths Lcx / Lcy of the HR design's bracing where the package records them
+  (NL-R2-25; else the member length with K = 1 about the weaker axis), F2 / F3 / F6 flexure where flexure is
+  force-controlled, phi by action class (B1) and B = 1.0 or `expected` (0.9 Rne / Rn with Fye = Ry Fy). E7 slender-
+  element reduction is not applied. Connections are not checked.
 
 ## License
 

@@ -27,8 +27,10 @@ model_gmnia.py -- rebuild a Steltic elastic model as a GMNIA model in openseespy
     EVERY non-secondary, non-link beam -- moment-connected and pinned gravity beams alike (a beam pin stays at the grid
     node, outside the stub) -- of length clamp(frac x L, 3 in, 12 in) (0.1 L when two stubs would exceed L / 2), for
     continuous FR beam-column continuity (Liu lesson)
-  * optional scissors panel zones (B21, panel_zones = {"mode": "scissors", "material": "elastic" | "hysteretic"}, default
-    OFF = rigid joints at the centreline): at every joint with a continuous column end and a beam end that is not
+  * scissors panel zones (B21, panel_zones = {"mode": "scissors", "material": "elastic" | "hysteretic"}; the class
+    default None = rigid joints at the centreline, but the steltic_ddm CLI passes scissors by default -- user default
+    decision 2026-12-11 for moment frames: 0.05 L stubs + scissors panel zones; `--panel-zones rigid` restores the
+    earlier rigid joints): at every joint with a continuous column end and a beam end that is not
     major-released, a beam-side node joined to the column joint node by a zeroLength rigid on every DOF except the
     rotation about the beam's bending axis, which takes the panel-zone spring of pushover.hinge_models.panel_zone_spec
     (K = G tp dc db, Krawinkler / Gupta scissors idealisation -- literature, not a specification value; hysteretic:
@@ -91,7 +93,7 @@ class GMNIAModel:
                  material_map=None):
         self.nm, self.cfg = nm, cfg
         self.as_sweep = bool(as_sweep)                 # B14: elastic build WITH every sweep-model feature (transfer gate)
-        self.panel_zones = self._pz_options(panel_zones)   # B21: None = rigid joints (default)
+        self.panel_zones = self._pz_options(panel_zones)   # B21: None = rigid joints (class default; the CLI default is scissors)
         self.pz = {}                                   # B21: joint node -> dict(node, ele, dofs, specs, doubler)
         # B5 (scope fix 2026-12): per-section NOMINAL Fy (Ry not applied -- the DDM checks nominal strength) from the
         # parameter file's material_map (by tag / label) and the grades the HR package records (cfg['materials']);
@@ -872,10 +874,11 @@ class GMNIAModel:
         except (TypeError, ValueError):
             return 0.0
 
-    # ------------------------------------------------------------------ B21 scissors panel zones (option, default OFF)
+    # ------------------------------------------------------------------ B21 scissors panel zones (CLI default scissors; class default rigid)
     @staticmethod
     def _pz_options(pz):
-        """None / 'rigid' / {'mode': 'rigid'} -> None (rigid joints, the default); 'scissors' or {'mode': 'scissors',
+        """None / 'rigid' / {'mode': 'rigid'} -> None (rigid joints, the class default; the CLI passes 'scissors' by
+        default); 'scissors' or {'mode': 'scissors',
         'material': 'elastic' | 'hysteretic'} -> the normalised dict."""
         if not pz:
             return None
