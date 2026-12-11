@@ -12,6 +12,7 @@ from __future__ import annotations
 import datetime, html as H, json, os, re
 
 from . import docx_writer as DW
+from . import ch16 as C16
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 REVIEW_SCOPE = [
@@ -39,12 +40,31 @@ def _rc(pkg, calc, cfg_text, override=None):
     return AC.risk_category(pkg, override)
 
 
-def gather(job, params_path=None, risk_category=None):
+def _torsion_basis(g, pkg, ch16):
+    """B8: 16.3.4 as planned / run -- from the NLRHA on file (ch16.torsion.plan) or from the package's screen."""
+    plan = (((g.get("nl") or {}).get("ch16") or {}).get("torsion") or {}).get("plan")
+    if not plan:
+        try:
+            from . import model as MD
+            plan = MD.torsion_plan(pkg, ch16)
+        except Exception:                                           # noqa: BLE001
+            plan = None
+    if not plan:
+        return "inherent eccentricity of the package masses; 16.3.4 applicability not established [engineer to confirm]"
+    pl = plan.get("placements") or ["centre"]
+    return ("16.3.4 accidental torsion (%s): %s; mass placements %s%s" % (
+        plan.get("mode"), plan.get("note"), ", ".join(pl),
+        " -- the suite is run once per placement (centre of mass shifted 5% of the plan dimension, X and Y separately) and the governing placement decides"
+        if len(pl) > 1 else (" -- REQUIRED but not run: the verdict is INCOMPLETE" if plan.get("required") else "")))
+
+
+def gather(job, params_path=None, risk_category=None, ch16_path=None):
     """Everything the document reads, with a source for each item."""
     from pushover import package_reader as PR, hinge_models as HM
     job = os.path.abspath(job)
     pkg = PR.load(job)
-    ch16 = json.load(open(os.path.join(_HERE, "ch16_params.json"), encoding="utf-8"))
+    from . import ch16 as C16                                     # B36: job copy of the Chapter 16 rules
+    ch16 = C16.load(ch16_path)
     prm_path = params_path or next((p for p in (os.path.join(job, "pushover", "hinge_params_used.json"), os.path.join(job, "hinge_params_base.json")) if os.path.exists(p)), None)
     prm = HM.load_params(prm_path) if prm_path else HM.load_params(None)
     cfg_text = open(os.path.join(job, "cfg.py"), encoding="utf-8", errors="replace").read() if os.path.exists(os.path.join(job, "cfg.py")) else ""
@@ -352,8 +372,11 @@ def content(g, project=None, engineer=None, reviewer=None):
          ["Cyclic deterioration", deg_txt, deg_src],
          ["Gravity loads", ch16["gravity"]["rule"], ch16["gravity"]["clause"]],
          ["P-delta", ch16["p_delta"]["rule"], ch16["p_delta"]["clause"]],
-         ["Torsion", "inherent eccentricity of the package masses; accidental torsion is NOT applied by the analysis (16.3.4 requires it where a Type 1 horizontal irregularity exists) [engineer to confirm]", ch16["torsion"]["clause"]],
-         ["Damping", "%.1f%% Rayleigh on the elastic elements and mass at T_1 and 0.2 T_1 (cap %.1f%%)" % (100 * nl_damp.get("xi_used", 0.025), 100 * nl_damp.get("xi_max", 0.025)), ch16["damping"]["clause"]],
+         ["Torsion", _torsion_basis(g, pkg, ch16), ch16["torsion"]["clause"]],
+         ["Damping", "%.1f%% Rayleigh at T_1 and 0.2 T_1 (cap %.1f%%): mass term on all nodes, a1 x initial stiffness on the elastic elements; nonlinear fibre elements: %s (B16)"
+          % (100 * nl_damp.get("xi_used", 0.025), 100 * nl_damp.get("xi_max", 0.025),
+             {"committed": "a1 x committed tangent stiffness", "initial": "a1 x initial stiffness (earlier builds)", "none": "mass term only"}.get(
+                 str(nl_damp.get("fibre_stiffness_term", ch16["damping"].get("fibre_stiffness_term", "committed"))), "?")), ch16["damping"]["clause"]],
          ["Integration", "%s, dt %s s, adaptive sub-stepping on non-convergence, free vibration after the record window (section 4)" % (str(nl_damp.get("integrator", "hht")).upper(), nl_damp.get("dt_s", 0.01)), "analysis settings"],
          ["Diaphragms / foundations", "%s; column bases as replayed from the package model (%s); no soil-structure interaction" % (("%d rigid diaphragm(s) as in the linear model" % len(pkg.model.diaphragms)) if pkg.model.diaphragms else "no rigid-diaphragm constraint in the package model", _base_text(pkg)), "16.3.6 [engineer to confirm]"],
          ["Component parameters file", os.path.basename(g["prm_path"]) if g["prm_path"] else "repository template (UNVERIFIED)",
@@ -383,7 +406,8 @@ def content(g, project=None, engineer=None, reviewer=None):
          ["Force-controlled actions limited by a yield mechanism", ((x2c.get("rule") or "") + ". APPLIED to: " + (x2c.get("implemented_for") or "") + " (" + (x2c.get("decision") or "") + ")")
           if x2c.get("apply", True) else "16.4.2.1 Exception 2 NOT used: every force-controlled action by the default equations", x2c.get("clause", "16.4.2.1 Exception 2")],
          ["Gravity system", ch16["gravity_system"]["rule"], ch16["gravity_system"]["clause"]]])
-    s.n("Table 12.12-1 values for Risk Category III and IV are transcribed in ch16_params.json and marked RE-VERIFY through Query file manager before use in a deliverable.")
+    # A25: the RC III/IV row was verified 2026-12-11 (plan nlms-ADM-001 q5, PDF-verified reading); the note is closed
+    s.n("Table 12.12-1 'all other structures' values (0.020 / 0.015 / 0.010 h_sx for Risk Category I-II / III / IV) were verified on 2026-12-11 against the PDF-verified reading of ASCE 7-22 Table 12.12-1 (plan nlms-ADM-001 q5). The Chapter 16 rules of ch16_params.json were checked once against the converted ASCE 7-22 text (2026-09-04); they are not re-checked at run time. Rule file used: " + C16.source_text(ch16) + ".")
     s.p("Element classification for this building:", style=None)
     dc_items = [x for x in (("beam flexural hinges (%s)" % str(bf.get("basis") or bf.get("table") or "AISC 342 Table C2.2 / C5.5")[:120]) if u["n_beam"] else None,
                             "column hinges with P_G/P_ye <= 0.6 (Table C3.6)" if u["n_col"] else None,
@@ -438,7 +462,7 @@ def content(g, project=None, engineer=None, reviewer=None):
              (("Component parameters not supplied/verified by the user: %s. Check them against the printed AISC 342-22 / ASCE 41-23 tables and re-issue." % unv_txt)
               if not prm_ok else "Component backbones were verified against %s." % ((prm.get("source") or "")[:160])),
              ("Ground motions are ranked against the site disaggregation; the tectonic regime and any pulse content rest on the library's metadata -- confirm against the project hazard report." if (gm and gm.get("deagg")) else "Ground-motion selection uses spectral-shape fit to the code spectrum; 16.2.2 consistency with the site's controlling M, R and tectonic regime needs the project hazard (run `nlrha hazard`)."),
-             "Accidental torsion is not applied by the analysis; 16.3.4 requires it where a Type 1 horizontal irregularity exists -- the engineer of record confirms there is none. Gravity follows the framed floor plate (floors at L0, roofs at Lr, quarter-bay tributaries); the 1.0 D analysis without live load is required unless the 16.3.2 exception (sum 0.5L <= 25% sum D and L0 < 100 psf over >= 75% of the area) applies -- the verdict is withheld (INCOMPLETE) if it is required and was not run. " + nlc_txt,
+             _torsion_basis(g, pkg, ch16) + ". Gravity follows the framed floor plate (floors at L0, roofs at Lr, quarter-bay tributaries); the 1.0 D analysis without live load is required unless the 16.3.2 exception (sum 0.5L <= 25% sum D and L0 < 100 psf over >= 75% of the area) applies -- the verdict is withheld (INCOMPLETE) if it is required and was not run. " + nlc_txt,
              ("The force-controlled column check (16.4.2.1, both equations) is the column AXIAL force where its flexure is deformation-controlled (P_G/P_ye <= 0.6; the moments are a deformation-controlled action judged by 16.4.2.2) and axial force with the transformed concurrent flexure (AISC 360 H1-1) where its flexure is force-controlled. AISC 342-22 C3.4a.2b (C3-9, m = 1, M_CE, compression; C3-10) is reported as INFORMATIVE: " + C39_BASIS + " (ch16_params force_controlled.column_flexure_interaction = informative; user decision, NL-R2-16 round 4)."
               if c39 == "informative" else
               "The force-controlled column check (16.4.2.1, both equations) combines axial force with concurrent flexure (AISC 360 H1-1; a deformation-controlled moment by AISC 342-22 C3.4a.2b C3-9, m = 1 and M_CE, only with compression, and C3-10) -- ch16_params force_controlled.column_flexure_interaction = verdict (default informative: " + C39_BASIS + ").")
@@ -489,7 +513,7 @@ def content(g, project=None, engineer=None, reviewer=None):
         s.p("[No retrieval_log.md in the job folder. The analyst bots keep one per the SNL skill; attach it here so the reviewer can see which clauses and tables were read, and which could not be found.]")
     s = Section("Appendix C. Sources of the numbers in this document", 1); S.append(s)
     for src in ("cfg.py and design/calc_package.json of the HR Steel package (system, hazard parameters, R / C_d / Omega_0 / I_e, drift limit, capacity design)",
-                "nlrha/ch16_params.json (clauses, pdf pages and the numeric rules the tool implements)",
+                "Chapter 16 rule file -- %s (clauses, pdf pages and the numeric rules the tool implements)" % C16.source_text(g["ch16"]),
                 "%s (component models)" % (os.path.basename(g["prm_path"]) if g["prm_path"] else "repository template pushover/hinge_params.json (UNVERIFIED)"),
                 ("nlrha/nlrha_package.json model_stats / degradation_16_3_1 and pushover/pushover_package.json hinge_stats (what the analyses built)"
                  if (u["nl"] or u["po"]) else "no analysis output on file yet: section 5 states the parameter file, not a run"),
@@ -500,9 +524,9 @@ def content(g, project=None, engineer=None, reviewer=None):
 
 
 # --------------------------------------------------------------------------- outputs
-def write(job, out=None, project=None, engineer=None, reviewer=None, params_path=None, risk_category=None):
+def write(job, out=None, project=None, engineer=None, reviewer=None, params_path=None, risk_category=None, ch16_path=None):
     from pushover import existing as EX                           # NL-R2-04 (warning only)
-    g = gather(job, params_path, risk_category)
+    g = gather(job, params_path, risk_category, ch16_path=ch16_path)
     S = content(g, project, engineer, reviewer)
     out = out or g["job"]
     os.makedirs(out, exist_ok=True)
