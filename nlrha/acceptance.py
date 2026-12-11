@@ -948,20 +948,24 @@ def evaluate(results, pkg, ch16, PG16, grav_split, SMS, Ie=1.0, phi_col=None, B=
     acc = _evaluate_core(results, pkg, ch16, PG16, grav_split, SMS, fc_flags=None, **kw)
     pr = ((ch16.get("force_controlled") or {}).get("per_record_unacceptable") or {})
     apply = bool(pr.get("apply", True))
-    flags = acc.pop("_fc_record_flags", {}) or {}
+    flags = acc.pop("_fc_record_flags", {}) or {}                  # display form (first 3 lines) -> the record's flags
+    hits = acc.get("_fc_record_hits") or {}                        # RF-6: the complete list
     already = {p["record"] for p in acc["per_record"] if p["unacceptable"]}
     new = {k: v for k, v in flags.items() if k not in already}
     if apply and new:
         acc = _evaluate_core(results, pkg, ch16, PG16, grav_split, SMS, fc_flags=flags, **kw)
         acc.pop("_fc_record_flags", None)
+        hits = acc.get("_fc_record_hits") or hits
+    full = fc_full_text(hits)
     v = acc["verdict"]
     v["fc_per_record"] = dict(apply=apply, basis=str(pr.get("basis", "equation")), clause="ASCE 7-22 16.4.1.1 item 3",
-                              n_records_exceeding=len(flags), records={str(k): f for k, f in flags.items()},
+                              n_records_exceeding=len(flags), records={str(k): f for k, f in full.items()},
+                              display_lines=FC_DISPLAY_LINES,
                               counted=(apply and bool(flags)),
                               note=("per-record force-controlled exceedances counted as unacceptable responses" if apply else
                                     "force_controlled.per_record_unacceptable.apply = false: per-record exceedances REPORTED, NOT COUNTED (earlier behaviour)"))
     for p in acc["per_record"]:
-        p["fc_exceedance"] = flags.get(p["record"])
+        p["fc_exceedance"] = full.get(p["record"])                # RF-6: complete; p["flags"] carries the display form
     gs = (ch16.get("gravity_system") or {})
     if gs.get("check", True) and prm is not None:                  # B20: 16.4.2.3 (grounded: plan nlfix-nlrha-001 q2)
         try:
@@ -1525,8 +1529,8 @@ def _evaluate_core(results, pkg, ch16, PG16, grav_split, SMS, Ie=1.0, phi_col=No
     verdict["not_evaluated"] = not_evaluated
     verdict["decided"] = status != "INCOMPLETE"
     verdict["overall"] = status == "ACCEPTABLE"
-    rec_flags = _per_record_fc_flags(results, fc_all, frac_D, SMS, Ie, fc["gamma"], mode, ch16, prm, B_ebf, cls_ebf, snow_col)
-    return dict(_fc_record_flags=rec_flags, limits=lim, per_record=per, story=story_rows, mean_residual=(mean_resid.tolist() if mean_resid is not None else None),
+    rec_hits = _per_record_fc_hits(results, fc_all, frac_D, SMS, Ie, fc["gamma"], mode, ch16, prm, B_ebf, cls_ebf, snow_col)
+    return dict(_fc_record_flags=fc_display(rec_hits), _fc_record_hits=rec_hits, limits=lim, per_record=per, story=story_rows, mean_residual=(mean_resid.tolist() if mean_resid is not None else None),
                 deformation_groups=rows, force_controlled_columns=col_table, verdict=verdict, hn_in=hn,
                 force_controlled_ebf_braces=brace_fc,
                 per_record_fc=per_record_fc, governing_fc_records=governing_fc_records, records_not_run=not_run,
@@ -1635,7 +1639,30 @@ def suite_checks(gm, ch16):
     return out
 
 
+FC_DISPLAY_LINES = 3                                   # RF-6: the per-record item-3 list is displayed to 3 lines, stored in full
+
+
 def _per_record_fc_flags(results, fc_all, frac_D, SMS, Ie, gamma, mode, ch16, prm, B_ebf, cls_ebf, snow_col=None):
+    """The DISPLAY form of the per-record item-3 list ({record: [text, ...]}, the first FC_DISPLAY_LINES exceedances
+    and a count of the rest) -- see _per_record_fc_hits for the complete list (RF-6)."""
+    return fc_display(_per_record_fc_hits(results, fc_all, frac_D, SMS, Ie, gamma, mode, ch16, prm, B_ebf, cls_ebf, snow_col))
+
+
+def fc_display(hits, n=FC_DISPLAY_LINES):
+    """{record: [hit dict]} -> {record: [text]} truncated for display (unchanged wording)."""
+    out = {}
+    for rec, hl in hits.items():
+        txt = [h["text"] for h in hl[:n]] + (["... and %d more force-controlled exceedance(s)" % (len(hl) - n)] if len(hl) > n else [])
+        out[rec] = txt
+    return out
+
+
+def fc_full_text(hits):
+    """{record: [hit dict]} -> {record: [text]} complete (RF-6: stored in full)."""
+    return {rec: [h["text"] for h in hl] for rec, hl in hits.items()}
+
+
+def _per_record_fc_hits(results, fc_all, frac_D, SMS, Ie, gamma, mode, ch16, prm, B_ebf, cls_ebf, snow_col=None):
     """B1 / ASCE 7-22 16.4.1.1 item 3 (grounded: plan nlfix-nlrha-001 q15): per record, the Critical and Ordinary
     force-controlled actions whose demand exceeds the capacity. Basis 'equation' (ch16 force_controlled.
     per_record_unacceptable.basis): the 16.4.2.1 check of the suite (Eqs. 16.4-1 / 16.4-2 with the same phi B Rn and the
@@ -1679,19 +1706,22 @@ def _per_record_fc_flags(results, fc_all, frac_D, SMS, Ie, gamma, mode, ch16, pr
                                         (snow_col or {}).get(c, 0.0), moments=None, stat=None, mode=screen_mode(mode))
                 dc = min(dc, xr["DC"])
             if not _AR.dc_ok(dc):                                       # follow-up 2026-12-11: B29 basis (2 dp default)
-                hits.append((dc, "force-controlled %s action exceeds capacity: column %s @ z %.0f in, D/C %s with this record's peak demand (16.4.1.1 item 3)"
-                             % (f["cls"], f["section"], f["z_in"], _AR.describe(dc))))
+                hits.append(dict(DC=float(dc), kind="column", section=f["section"], z_in=f["z_in"], ele=c, elements=[c], cls=f["cls"],
+                                 text="force-controlled %s action exceeds capacity: column %s @ z %.0f in, D/C %s with this record's peak demand (16.4.1.1 item 3)"
+                                      % (f["cls"], f["section"], f["z_in"], _AR.describe(dc))))
         if cls_ebf != "noncritical" and (r.get("ebf_brace_env") or {}):
-            rows, _ = ebf_brace_fc([r], results, frac_D, SMS, Ie, gamma, B_ebf, prm, lambda v: np.asarray(v, float).mean(axis=0),
-                                   phi=fc_phi(ch16, cls_ebf), action_class=cls_ebf)
-            for b in rows:
+            rows, _, every = ebf_brace_fc([r], results, frac_D, SMS, Ie, gamma, B_ebf, prm, lambda v: np.asarray(v, float).mean(axis=0),
+                                          phi=fc_phi(ch16, cls_ebf), action_class=cls_ebf, with_all=True)
+            for b in rows:                                              # one line per (section, level) group, as before
                 if not _AR.dc_ok(b["DC"]):                              # follow-up 2026-12-11: B29 basis (2 dp default)
-                    hits.append((b["DC"], "force-controlled %s action exceeds capacity: EBF brace %s @ z %.0f in, D/C %s with this record's peak demand (16.4.1.1 item 3)"
-                                 % (cls_ebf, b["section"], b["z_in"], _AR.describe(b["DC"]))))
+                    over = sorted(x["ele"] for x in every if x["section"] == b["section"] and round(x["z_in"]) == round(b["z_in"]) and not _AR.dc_ok(x["DC"]))
+                    hits.append(dict(DC=float(b["DC"]), kind="EBF brace", section=b["section"], z_in=b["z_in"], ele=b["ele"], elements=over, cls=cls_ebf,
+                                     Lc_in=b.get("Lc_in"), Lc_source=b.get("Lc_source"),
+                                     text="force-controlled %s action exceeds capacity: EBF brace %s @ z %.0f in, D/C %s with this record's peak demand (16.4.1.1 item 3)"
+                                          % (cls_ebf, b["section"], b["z_in"], _AR.describe(b["DC"]))))
         if hits:
-            hits.sort(key=lambda h: -h[0])
-            txt = [h[1] for h in hits[:3]] + (["... and %d more force-controlled exceedance(s)" % (len(hits) - 3)] if len(hits) > 3 else [])
-            out[r["record"]] = txt
+            hits.sort(key=lambda h: -h["DC"])
+            out[r["record"]] = hits
     return out
 
 
@@ -1719,7 +1749,7 @@ def ebf_brace_capacity(section, Lc_in, prm, phi=0.9, B=1.0):
     return dict(phiPn=phi * B * Pn, phiTn=phi * B * Fy * A, Pn=Pn, Tn=Fy * A, KLr=KLr, Lc_in=Lc_in, Fy=Fy, notes=notes)
 
 
-def ebf_brace_fc(runs, all_results, frac_D, SMS, Ie, gamma, B, prm, suite_stat, phi=0.9, action_class="critical"):
+def ebf_brace_fc(runs, all_results, frac_D, SMS, Ie, gamma, B, prm, suite_stat, phi=0.9, action_class="critical", with_all=False):
     """NL-R2-22: ASCE 7-22 16.4.2.1 for the axial force of the EBF braces (AISC 341-22 Table A-1.7.3: Brace / Axial =
     Force-controlled, Critical; AISC 342-22 E2.4a(b)), modelled elastic by nonlinear_model.ebf_brace_force_controlled.
     Qu = suite statistic (16.4: mean, or max(1.2 median, mean) with an unacceptable record) of the record peaks, per
@@ -1729,7 +1759,7 @@ def ebf_brace_fc(runs, all_results, frac_D, SMS, Ie, gamma, B, prm, suite_stat, 
     Returns (rows grouped worst per (section, level), notes). [] when the runs carry no EBF brace envelope."""
     meta = next(((r.get("stats") or {}).get("ebf_braces") for r in all_results if (r.get("stats") or {}).get("ebf_braces")), None)
     if not meta or not runs:
-        return [], []
+        return ([], [], []) if with_all else ([], [])
     k1 = 1.2 + 0.12 * SMS; k2 = 0.9 - 0.12 * SMS
     rows, notes, caps = [], set(), {}
     for b, m in meta.items():
@@ -1760,7 +1790,10 @@ def ebf_brace_fc(runs, all_results, frac_D, SMS, Ie, gamma, B, prm, suite_stat, 
         k = (r["section"], round(r["z_in"]))
         if k not in best or r["DC"] > best[k]["DC"]:
             best[k] = r
-    return sorted(best.values(), key=lambda r: (r["z_in"], r["section"])), sorted(notes)
+    grouped = sorted(best.values(), key=lambda r: (r["z_in"], r["section"]))
+    if with_all:                                                   # RF-6: every brace row as well (redesign targets)
+        return grouped, sorted(notes), rows
+    return grouped, sorted(notes)
 
 
 def _exc2_summary(col_table, on, note, snow_basis):

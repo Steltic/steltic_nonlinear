@@ -225,7 +225,9 @@ def nlrha_of_record(job):
 
 
 # --------------------------------------------------------------------------------------------- the sheet
-def build(job, out_name="four_analyses.html", title=None, not_evaluated=None):
+def build(job, out_name="four_analyses.html", title=None, not_evaluated=None, superseded=None):
+    """superseded: the RF-5 rule result (snl.workflow.nsp_superseded) from `snl run`; None = evaluated here from the
+    job's outputs and snl_run.json (`snl report`)."""
     job = os.path.abspath(job)
     st = steltic_facts(job)
     po = _load_json(os.path.join(job, "pushover", "pushover_package.json"))
@@ -329,6 +331,17 @@ def build(job, out_name="four_analyses.html", title=None, not_evaluated=None):
                                    monitored=mon)
     else:
         po_v, po_vl, po_foot = "not run", "", "pushover/pushover_package.json not found in the job folder."
+    # RF-5: an NSP that did not complete where the NLRHA governs and fails is reported as superseded, never as a pass
+    if superseded is None:
+        try:
+            from . import workflow as _WF
+            superseded = _WF.nsp_superseded(job, po=po, nl=nl) if (po and nl) else None
+        except Exception:                                          # noqa: BLE001
+            superseded = None
+    if superseded and superseded.get("superseded"):
+        po_vl = superseded["text"] + ((" · " + po_vl) if po_vl else "")
+        po_foot = "<b>NSP %s</b> (workflow rule RF-5): %s " % (html.escape(superseded["text"]), html.escape(superseded["why"])) + po_foot
+        summary["pushover"] = dict(summary.get("pushover") or {}, status=superseded["text"], superseded=dict(superseded))
 
     # ---------------- NLRHA
     if nl:
@@ -358,6 +371,10 @@ def build(job, out_name="four_analyses.html", title=None, not_evaluated=None):
                    + f"<b>Model stage:</b> {html.escape(nl_stage['text'])}.")
         summary["nlrha"] = dict(stage=nl_stage, verdict=nl_verdict, n_records=V["n_records"], n_unacceptable=V["n_unacceptable"], mean_drift_max=V["mean_drift_max"], mean_limit=L["mean_limit"],
                                 roof_mean_in=roof_mean, worst_DC_CP=(worst_def["DC_CP"] if worst_def else None), worst_DC_force_controlled=(worst_fc["DC"] if worst_fc else None), retried=[r["label"] for r in recs if r.get("retry")])
+        _rt = nl.get("redesign_targets") or {}                   # RF-6: the hand-off list lives in nlrha_package.json
+        if _rt:
+            summary["nlrha"]["redesign_targets"] = dict(counts=_rt.get("counts"), any=_rt.get("any"), error=_rt.get("error"),
+                                                        where="nlrha/nlrha_package.json redesign_targets")
     else:
         nl_v, nl_vl, nl_foot = "not run", "", "nlrha/nlrha_package.json not found in the job folder."
         mean_X = mean_Y = max_X = max_Y = None; roof_mean = None

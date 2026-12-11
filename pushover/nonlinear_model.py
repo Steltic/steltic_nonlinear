@@ -846,12 +846,72 @@ def _build_ebf_brace(pkg, e, sec, prm, mat, stats, ctx, p1, p2, L):
     return mat
 
 
+BRACE_LC_KEY = "brace_effective_length"            # RF-7: the HR package's brace buckling-length export (calc_package.json)
+
+
+def brace_lc_export(pkg):
+    """RF-7: the HR design's brace buckling lengths, design/calc_package.json["brace_effective_length"] (contract agreed
+    with HR Steel 2026-12-12, schema steltic.brace_Lc/1): by_element {ele_tag: {Lc_in, L_wp_in, K, basis, x_crossing,
+    default_used}}, by_group {section: {Lc_in (group max), n_braces, basis}}, source {engine, rev, rule}. None when
+    the package has no export (then the fallback K_effective x work-point length is used and disclosed)."""
+    calc = getattr(pkg, "calc", None) or {}
+    ex = calc.get(BRACE_LC_KEY) if isinstance(calc, dict) else None
+    if not isinstance(ex, dict):
+        return None
+    src = ex.get("source") or {}
+    rev = src.get("rev") if isinstance(src, dict) else None
+    norm = lambda s: str(s).upper().replace(" ", "")
+    by_el = {}
+    for k, v in (ex.get("by_element") or {}).items():
+        try:
+            by_el[int(k)] = v
+        except (TypeError, ValueError):
+            continue
+    by_gr = {norm(k): v for k, v in (ex.get("by_group") or {}).items()}
+    return dict(by_element=by_el, by_group=by_gr, rev=rev, schema=ex.get("schema"),
+                tag="HR design export %s%s" % (BRACE_LC_KEY, (" (steltic %s)" % rev) if rev else ""))
+
+
+def _pos(v):
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return None
+    return v if v > 0 else None
+
+
+def brace_lc_from_export(ex, tag, sec, L):
+    """(Lc, source) from the HR export for one brace, or None. by_element first; by_group: K (if given) times this
+    brace's work-point length, else the group Lc_in capped at the brace's own work-point length (disclosed)."""
+    if not ex:
+        return None
+    e = ex["by_element"].get(int(tag))
+    if isinstance(e, dict):
+        lc = _pos(e.get("Lc_in"))
+        if lc is None and _pos(e.get("K")):
+            lc = float(e["K"]) * L
+        if lc is not None:
+            dflt = bool(e.get("default_used"))
+            return lc, "%s.by_element%s" % (ex["tag"], " -- default_used: the HR design used its own default (work-point length)" if dflt else "")
+    g = ex["by_group"].get(str(sec).upper().replace(" ", ""))
+    if isinstance(g, dict):
+        if _pos(g.get("K")):
+            return float(g["K"]) * L, "%s.by_group[%s] K" % (ex["tag"], sec)
+        lc = _pos(g.get("Lc_in"))
+        if lc is not None:
+            if lc > L + 0.05:
+                return L, "%s.by_group[%s] Lc %.1f in capped at this brace's work-point length" % (ex["tag"], sec, lc)
+            return lc, "%s.by_group[%s]" % (ex["tag"], sec)
+    return None
+
+
 def brace_geometry(pkg, ctx):
     """NL-R2-19: the buckling length of every buckling brace, and X-brace crossings, from the HR design.
 
     * Lc (in): cfg['brace_length'] (number, or {section: in}) or cfg['brace_length_factor'] x work-point length --
-      the end-to-end length the HR design used for the expected compression (AISC 341 F2.3); otherwise
-      brace_axial.K_effective x work-point length (flagged).
+      the end-to-end length the HR design used for the expected compression (AISC 341 F2.3); else (RF-7) the HR
+      package's export design/calc_package.json["brace_effective_length"] (by_element, then by_group); otherwise
+      brace_axial.K_effective x work-point length (the disclosed fallback, flagged).
     * crossings: two brace diagonals whose work lines intersect inside both spans (not at a shared node) are an X
       connected at the crossing (the HR contract's "crossing X-brace diagonals" case).
     Cached in ctx['brace_geom']."""
@@ -875,6 +935,7 @@ def brace_geometry(pkg, ctx):
         braces.append((e["tag"], e["n1"], e["n2"], sec.upper().replace(" ", "")))
     nodes = pkg.model.nodes
     lc, cross = {}, {}
+    hr_export = brace_lc_export(pkg)
     for tag, n1, n2, sec in braces:
         L = math.dist(nodes[n1], nodes[n2])
         if isinstance(bl, (int, float)) and bl > 0:
@@ -885,6 +946,10 @@ def brace_geometry(pkg, ctx):
                 lc[tag] = (float(v), "cfg brace_length[%s]" % sec)
         if tag not in lc and isinstance(fac, (int, float)) and fac > 0:
             lc[tag] = (float(fac) * L, "cfg brace_length_factor %.3g x work-point length" % fac)
+        if tag not in lc:                                        # RF-7: the HR design's exported buckling length
+            v = brace_lc_from_export(hr_export, tag, sec, L)
+            if v:
+                lc[tag] = v
     # crossings: closest points of two segments, both strictly inside, distance < 1 in
     for i in range(len(braces)):
         ti, a1, a2, _ = braces[i]
@@ -908,7 +973,7 @@ def brace_geometry(pkg, ctx):
                 continue
             X = [(X1[k] + X2[k]) / 2 for k in range(3)]
             cross[ti] = dict(partner=tj, s=s, X=X); cross[tj] = dict(partner=ti, s=t, X=X)
-    ctx["brace_geom"] = dict(lc=lc, cross=cross, cfg_source=src_cfg, factor=fac)
+    ctx["brace_geom"] = dict(lc=lc, cross=cross, cfg_source=src_cfg, factor=fac, hr_export=bool(hr_export))
     return ctx["brace_geom"]
 
 
@@ -919,10 +984,12 @@ def brace_Lc(pkg, ctx, prm, e, L):
     if e["tag"] in g["lc"]:
         return g["lc"][e["tag"]]
     K = float((prm.get("brace_axial") or {}).get("K_effective", 1.0))
+    miss = ("brace_effective_length export missing from design/calc_package.json" if not g.get("hr_export")
+            else "brace not in the HR brace_effective_length export")
     if e["tag"] in g["cross"]:
         s = g["cross"][e["tag"]]["s"]
-        return K * max(s, 1 - s) * L, "K_effective x longer half of the X (no design brace length in cfg)"
-    return K * L, "K_effective x work-point length (no design brace length in cfg -- check)"
+        return K * max(s, 1 - s) * L, "K_effective x longer half of the X (fallback: no design brace length in cfg; %s)" % miss
+    return K * L, "K_effective x work-point length (fallback: no design brace length in cfg; %s -- check)" % miss
 
 
 def _pt_unit(tag, c, gA, pA, gB, pB, eA, eB, sign, w, cam, nseg, st, tr, tr_rigid, etype, mL, pinA, pinB, ax, yv):

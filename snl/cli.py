@@ -168,7 +168,9 @@ def cmd_run(a):
             if a.sf_bounds: cmd += ["--sf-bounds", a.sf_bounds]
             if a.record_budget_s is not None: cmd += ["--record-budget-s", str(a.record_budget_s)]     # NL-R2-15
             if a.trim_records and a.trim_records != "off": cmd += ["--trim-records", a.trim_records, "--trim-ends", a.trim_ends]   # NL-R2-18
-            if a.resume: cmd += ["--resume"]                                                       # NL-R2-26
+            if a.resume or getattr(a, "aggregate_only", False): cmd += ["--resume"]               # NL-R2-26; RF-4 (c)
+            from nlrha import streaming as _ST                                                      # RF-4 (b)
+            cmd += ["--agg-route", _ST.route_arg(getattr(a, "agg_route", None))]
             # Product rule 1: NLRHA starts ModIMK; fibre via mesh-converge ladder
             plast = a.plasticity if a.plasticity else "imk"
             nseg = a.member_nseg if a.member_nseg is not None else (4 if plast in ("fibre", "fiber") else 1)
@@ -187,15 +189,31 @@ def cmd_run(a):
             cmd = [py, "-m", "steltic_ddm", "run", job, "--workers", str(a.parallel)] + (["--no-block"] if a.no_block else []) + params   # B5: material_map
             if a.risk_category: cmd += ["--risk-category", a.risk_category]
             if getattr(a, "time_limit_s", None) is not None: cmd += ["--time-limit", str(a.time_limit_s)]    # timelimit: per sweep
-        status["steps"][s] = _run(cmd, log, env=env)
+        step_env = env
+        if s == "nlrha" and getattr(a, "aggregate_only", False):    # RF-4 (c): aggregation only -- never a silent recompute
+            step_env = dict(env, NLRHA_RESUME_ONLY="1")
+        status["steps"][s] = _run(cmd, log, env=step_env)
+        if s == "nlrha" and getattr(a, "aggregate_only", False):
+            status["steps"][s]["aggregate_only"] = True
+        if s == "nlrha":
+            _agg_route_step(a, job, status["steps"][s], params_path, route_args, log, env)   # RF-4 (b)
         _ne = status["steps"][s].get("not_evaluated")
         print("   %s -> %s (%s s)" % (s, ("NOT EVALUATED: " + _ne) if _ne else "rc %s" % status["steps"][s]["returncode"],
                                      status["steps"][s]["seconds"]), flush=True)
     not_evaluated = {k: v["not_evaluated"] for k, v in status["steps"].items() if v.get("not_evaluated")}
+    # RF-5: an NSP that did not complete, where the NLRHA governs and fails, is superseded (not a failure of this loop)
+    superseded = None
+    if "pushover" in status["steps"] and "nlrha" in status["steps"]:
+        from . import workflow as _WF
+        superseded = _WF.nsp_superseded(job, step=status["steps"]["pushover"])
+        status["steps"]["pushover"]["nsp_rule_rf5"] = superseded
+        if superseded.get("superseded"):
+            status["steps"]["pushover"]["superseded"] = dict(text=superseded["text"], why=superseded["why"])
+            print("   pushover -> %s: %s" % (superseded["text"].upper(), superseded["why"]), flush=True)
     # comparison sheet + summary (whatever ran)
     from . import compare
     try:
-        status["four_analyses"] = compare.build(job, not_evaluated=not_evaluated)
+        status["four_analyses"] = compare.build(job, not_evaluated=not_evaluated, **({"superseded": superseded} if superseded else {}))
         print(">> four analyses:", status["four_analyses"])
     except Exception as ex:                                            # noqa: BLE001
         status["four_analyses_error"] = repr(ex); print("!! four_analyses failed:", ex)
@@ -210,12 +228,74 @@ def cmd_run(a):
             status["design_criteria_error"] = repr(ex); print("!! design criteria failed:", ex)
     status["finished"] = time.strftime("%Y-%m-%dT%H:%M:%S")
     json.dump(status, open(os.path.join(job, "snl_run.json"), "w"), indent=1)
-    bad = [s for s, v in status["steps"].items() if v.get("returncode") not in (0, None) and not v.get("not_evaluated")]
+    bad = [s for s, v in status["steps"].items() if v.get("returncode") not in (0, None) and not v.get("not_evaluated") and not v.get("superseded")]
     msg = ("FAILED steps: " + ", ".join(bad) + " (see snl_run.log)") if bad else "no step failed."
+    sup_steps = [s for s, v in status["steps"].items() if v.get("superseded")]
+    if sup_steps:
+        msg += " SUPERSEDED (RF-5): " + ", ".join("%s %s" % (s, status["steps"][s]["superseded"]["text"]) for s in sup_steps) + "."
     if not_evaluated:
         msg += " NOT EVALUATED (system not supported): " + ", ".join(not_evaluated) + "."
     print(">> done.", msg, "Outputs in", job)
     return 1 if bad else 0
+
+
+def _offload_passthrough(a, route_args):
+    """RF-4 (b): the `snl run` options that define the NLRHA records (their resume keys) and its acceptance, for the
+    tier-1 offload aggregation (`snl offload run ... -- <these>`; file options are uploaded and rewritten there)."""
+    pt = ["--site-class", a.site_class, "--dt", str(a.dt), "--integrator", a.integrator, "--n-records", str(a.n_records)]
+    if a.params: pt += ["--params", os.path.abspath(a.params)]
+    if getattr(a, "no_collect", False): pt += ["--no-collect"]
+    if a.records_set: pt += ["--records-set"] + list(a.records_set)
+    if a.target: pt += ["--target", a.target]
+    pt += list(route_args or [])
+    if a.pulse_fraction is not None: pt += ["--pulse-fraction", str(a.pulse_fraction)]
+    if a.sf_bounds: pt += ["--sf-bounds", a.sf_bounds]
+    if a.record_budget_s is not None: pt += ["--record-budget-s", str(a.record_budget_s)]
+    if a.trim_records and a.trim_records != "off": pt += ["--trim-records", a.trim_records, "--trim-ends", a.trim_ends]
+    if a.plasticity: pt += ["--plasticity", a.plasticity]
+    if a.member_nseg is not None: pt += ["--member-nseg", str(a.member_nseg)]
+    if a.risk_category: pt += ["--risk-category", a.risk_category]
+    if getattr(a, "ch16", None): pt += ["--ch16", os.path.abspath(a.ch16)]
+    for fc in getattr(a, "fc_class", None) or []: pt += ["--fc-class", fc]
+    if getattr(a, "accidental_torsion", None): pt += ["--accidental-torsion", a.accidental_torsion]
+    if getattr(a, "max_records_per_event", None) is not None: pt += ["--max-records-per-event", str(a.max_records_per_event)]
+    if getattr(a, "time_limit_s", None) is not None: pt += ["--time-limit-s", str(a.time_limit_s)]
+    if getattr(a, "acceptance_decimals", None) is not None: pt += ["--acceptance-decimals", str(a.acceptance_decimals)]
+    if getattr(a, "allow_cfg_fallback", False): pt += ["--allow-cfg-fallback"]
+    return pt
+
+
+def _agg_route_step(a, job, step, params_path, route_args, log, env):
+    """RF-4 (b): the NLRHA stopped with streaming.AGG_ROUTE_RC (every record saved; local memory short, or --agg-route
+    offload): run the aggregation on a tier-1 offload VM with NLRHA_RESUME_ONLY=1 (`snl offload run --resume-only`,
+    RF-10) and record it in the step. No-op for any other return code."""
+    from nlrha import streaming as ST
+    route = ST.read_route(os.path.join(job, "nlrha"))
+    if route:
+        step["agg_route"] = route
+    if step.get("returncode") != ST.AGG_ROUTE_RC:
+        return step
+    print("   nlrha -> aggregation handed over: %s" % ((route or {}).get("reason") or "agg route offload"), flush=True)
+    cmd = [sys.executable, "-m", "snl", "offload", "run", job, "--only", "nlrha", "--tier", "1", "--resume-only", "--"] + _offload_passthrough(a, route_args)
+    res = _run(cmd, log, env=env)
+    vm = ((_load_json_quiet(os.path.join(job, "snl_run.json")) or {}).get("steps") or {}).get("nlrha")
+    step["aggregation"] = dict(where="offload (tier 1, NLRHA_RESUME_ONLY=1)", offload=res, vm_step=vm, local_returncode=step["returncode"])
+    step["returncode"] = res.get("returncode")
+    if res.get("returncode") != 0:
+        step["workflow_failure"] = ("the offload aggregation returned rc %s (see snl_run.log and colab_offload/); every record is saved in "
+                                    "nlrha/records. Recommended fix: `python -m snl offload recover %s`, then re-run `snl run --only nlrha "
+                                    "--aggregate-only --agg-route offload` (or --agg-route local on a computer with the free memory shown in "
+                                    "nlrha/agg_route.json)" % (res.get("returncode"), job))
+        print("!! " + step["workflow_failure"], flush=True)
+    return step
+
+
+def _load_json_quiet(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
 
 
 def _hub(job):
@@ -387,6 +467,12 @@ def main(argv=None):
                         "2%% spectral check per record, disclosed in the NLRHA report and the 16.1.4 document")
     r.add_argument("--trim-ends", default="both", choices=["both", "head", "tail"], help="which quiet end(s) --trim-records trims")
     r.add_argument("--resume", action="store_true", help="NLRHA: keep the records already finished by an interrupted run (<job>/nlrha/records/r<i>.pkl) and run only the rest")
+    r.add_argument("--aggregate-only", action="store_true", help="RF-4 (c): NLRHA aggregation only -- the suite is assembled from the saved records "
+                   "(implies --resume; NLRHA_RESUME_ONLY=1): a missing or stale record stops the step, nothing is recomputed")
+    r.add_argument("--agg-route", choices=["auto", "local", "offload"], default=None,
+                   help="RF-4 (b) where the NLRHA aggregation runs once every record is saved (default auto, or SNL_AGG_ROUTE): auto = here when "
+                        "free memory >= SNL_AGG_FLOOR_GB (2.8 GB) + the estimate, else on a tier-1 offload VM (snl offload run --resume-only); "
+                        "local = here without a check; offload = always on the offload VM")
     r.add_argument("--no-criteria", action="store_true", help="do not write the 16.1.4 design criteria draft at the end of the run")
     r.add_argument("--allow-cfg-fallback", action="store_true",
                    help="proceed when the package's cfg.py cannot be executed: the design basis then comes from calc_package.json, "
