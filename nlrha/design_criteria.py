@@ -437,7 +437,13 @@ def content(g, project=None, engineer=None, reviewer=None):
          ["Story drift limit of the linear design", (("%.3f h_sx" % g["drift_limit"]) if g["drift_limit"] else "[Table 12.12-1]") if not (bdir and all(x.get("drift_limit") for x in bdir.values())) else
           " · ".join("%s %.3f h_sx" % (d, x["drift_limit"]) for d, x in sorted(bdir.items())), "cfg.py drift_limit" if not bdir else "per direction"],
          ["16.1.2 drift relief", ("IN FORCE: linear target %s from the Chapter 16 result of job %s (mean drift %s vs %s); the relaxed design is provisional until the Chapter 16 analysis is re-run on it" % (rel.get("linear_target"), rel.get("nlrha_job"), rel.get("nlrha_mean_drift"), rel.get("nlrha_limit"))) if rel else ("not applicable (Risk Category IV keeps the 12.12.1 limits)" if rc == "IV" else "not applied -- the 12.12.1 limits govern the linear design"), "cfg.py drift_relief_16_1_2"],
-         ["Capacity design", "; ".join("%s: %s" % (k, _readable(v, 160)) for k, v in cd.items() if k in ("SCWB", "panel_zone", "redundancy")) or "[per AISC 341]", "calc_package.json capacity_design"]])
+         ["Capacity design", "; ".join("%s: %s" % (k, _readable(v, 160)) for k, v in cd.items() if k in ("SCWB", "panel_zone", "redundancy")) or "[per AISC 341]", "calc_package.json capacity_design"],
+         # C1-18 (grounded: plan c1-SNL-001a q25): the rest of the 16.1.2 record
+         ["16.1.2 further relief and conditions",
+          ("not applicable (Risk Category IV)" if rc == "IV" else
+           "the 12.12.5 limits are relieved with the 12.12.1 limits; where the Chapter 16 mean storey drifts exceed 150% of the 12.12.1 limits, "
+           "deformation-sensitive nonstructural components shall be designed for two thirds of the mean drifts [engineer to confirm]")
+          + "; A_x may be taken as 1.0 where accidental torsion is modelled in the Chapter 16 analysis (16.3.4)", "16.1.2"]])
 
     s = Section("8. Independent design review (16.5)"); S.append(s)
     s.p(ch16["design_review"]["rule"] + ". The reviewer's scope, agreed before the analysis:")

@@ -58,6 +58,19 @@ def _num(v, fmt="%.2f", none="—"):
     return (fmt % x) if np.isfinite(x) else none
 
 
+def _selection_16_2_2(gm):
+    """C1-25 -- the 16.2.2 selection condition stated in the verdict (reported, not a pass/fail: the tool cannot check
+    the tectonic regime). Generic library without a site disaggregation -> OPEN ITEM."""
+    gm = gm or {}
+    if gm.get("deagg"):
+        d = gm["deagg"]
+        return ("ranked against the site disaggregation (M %.2f, R %.0f km); tectonic regime and pulse content rest on the "
+                "library metadata -- <b>confirm against the project hazard</b> <small>(reported, not judged)</small>" % (d.get("M") or 0, d.get("R_km") or 0))
+    return ('<span class="warn">OPEN ITEM</span> -- generic record set selected by spectral shape only; consistency of the '
+            "records' tectonic regime, magnitudes and distances with the controlling hazard is <b>not checked</b> "
+            "(run <code>nlrha hazard</code> for a located site) <small>(reported, not judged)</small>")
+
+
 def _verdict_tag(v):
     st = v.get("status") or ("ACCEPTABLE" if v.get("overall") else "NOT ACCEPTABLE")
     cls = {"ACCEPTABLE": "ok", "NOT ACCEPTABLE": "ng"}.get(st, "warn")
@@ -343,6 +356,7 @@ def write(outdir, pkg, ch16, prm, gm, results, acc, grav_table, grav_split, moda
                      % (what, ("%d record(s) flagged · %s" % (it.get("n_records", 0), it.get("basis"))) if it.get("status") == "evaluated" else
                         ("<b>NOT EVALUATED</b> — %s" % it.get("basis")) if it.get("status") == "not_evaluated" else
                         ("<b>switched off</b> — %s" % it.get("basis")) if it.get("status") == "off" else ("n/a — %s" % it.get("basis"))))
+    H.append("<tr><td>Ground-motion selection (16.2.2: tectonic regime, magnitude, distance)</td><td>%s</td><td>16.2.2 · 249</td></tr>" % _selection_16_2_2(gm))   # C1-25
     for sc in v.get("suite_checks") or []:                          # B18: 16.2.3.2 / 16.2.4 in the verdict
         H.append("<tr><td>Ground-motion suite (%s)</td><td>%s %s</td><td>%s</td></tr>" % (sc["clause"], sc["text"], _tag(sc["ok"]) if sc["in_verdict"] else "<small>(reported only)</small>", sc["clause"]))
     bdl = acc["limits"].get("by_dir") or {}

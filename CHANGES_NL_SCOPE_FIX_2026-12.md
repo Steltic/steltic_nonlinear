@@ -438,3 +438,12 @@ earlier plans named per item. Spec text is paraphrased only. C1-20 is done by th
   `gravity_loads`. Existing job copies of `ch16_params.json` must add the new gravity keys.
 - Tests: `tests/test_scopefix_c1_gravity.py`; `tests/test_nlrha_fixes.py` and `tests/test_nl_r2_06_roof_levels.py`
   keep their Lr-included sums through `include_roof_live = true` and also check the new default.
+- **C1-18 (ASCE 7-22 16.1.2 record; grounded: plan c1-SNL-001a q25).** Documentation. `ch16_params.json`
+  `linear_analysis.further_relief` and a new row of section 7 of the 16.1.4 criteria document record that for RC I-III
+  the 12.12.5 limits are relieved too, that deformation-sensitive nonstructural components are designed for two thirds
+  of the mean NLRHA drifts where these exceed 150 % of the 12.12.1 limits, and that A_x may be 1.0 where accidental
+  torsion is modelled. Effect: none on results.
+- **C1-25 (16.2.2 open item in the verdict).** Wording. The NLRHA verdict table carries a "Ground-motion selection
+  (16.2.2)" row: with a generic record set and no site disaggregation it reads OPEN ITEM (tectonic regime, magnitudes
+  and distances not checked); with `nlrha hazard` it states the disaggregation ranking. Reported, not judged. Effect:
+  none on results.
