@@ -29,12 +29,11 @@ import uuid
 
 from . import bundle as B
 from . import colab as C
-from . import consent as CN
-from . import privacy as PV
 from . import remote as R
 from . import settings as S
 
-RC_OK, RC_ERROR, RC_REMOTE_FAILED, RC_NO_CONSENT, RC_STOP_UNCONFIRMED, RC_KILLED, RC_INCOMPLETE, RC_CANCELLED = 0, 1, 2, 3, 4, 5, 6, 130
+RC_OK, RC_ERROR, RC_REMOTE_FAILED, RC_STOP_UNCONFIRMED, RC_INCOMPLETE, RC_CANCELLED = 0, 1, 2, 4, 6, 130
+# noblocks (2026-12-12): exit codes 3 (no consent) and 5 (kill switch) are retired with the consent gate and the kill switch
 LOG_NAMES = ("remote_solver.log",)
 # ex8fix2 (2): what the "po" VM produces for its own steps (merged after an aggregation that ran without it)
 PO_OWN_OUTPUTS = ("pushover/", "ddm_", "model_gmnia.py")
@@ -226,9 +225,6 @@ def run_slice(ctx: Ctx, role: str, session: str, tar_path, uploaded: dict, argv:
         while True:
             if ctx.cancel.is_set():
                 raise Cancelled("cancelled on this computer")
-            kw = S.kill_switch()                                  # timelimit: the kill switch also stops a running VM (partial pull first)
-            if kw:
-                raise Cancelled("kill switch (%s)" % kw)
             if slice_limit and time.time() - t > slice_limit:     # timelimit: runner-level backstop of one VM's solver time
                 raise SliceTimeLimit("slice time limit %.0f s reached on this VM (--slice-time-limit-s)" % slice_limit)
             st, last = None, None
@@ -270,7 +266,7 @@ def run_slice(ctx: Ctx, role: str, session: str, tar_path, uploaded: dict, argv:
         raise
     finally:
         if allocated and "returned_files" not in rep and rep.get("launched"):
-            # timelimit: an early stop (slice time limit, kill switch, cancel, lost poll, error) -- pull what exists first
+            # timelimit: an early stop (slice time limit, cancel, lost poll, error) -- pull what exists first
             rep["partial"] = pull_partial(cli, session, ctx.plan["job_name"], uploaded, sdir, rep.get("error") or "stopped early", ctx.echo)
             ctx.reg.update(session, partial=rep["partial"])
             _log_partial(ctx.job, session, rep["partial"])
@@ -398,7 +394,7 @@ def merge_changed_inputs(job: pathlib.Path, results: pathlib.Path, plan: dict, e
             continue
         entry = next((f for f in plan["files"] if f["rel"] == rel), None)
         local = job / rel
-        if entry is None or not local.is_file() or S.sha256_file(local) != entry["src_sha256"]:
+        if entry is None or not local.is_file() or S.sha256_file(local) != entry["sha256"]:
             out["ddm_block"] = {"merged": False, "why": "the local design/calc_package.json changed after upload; the block is in %s" % p}
             echo("[offload] WARNING: DDM block NOT merged: " + out["ddm_block"]["why"])
             continue
@@ -416,7 +412,7 @@ def disclose(job: pathlib.Path, record: dict) -> list[str]:
     d = {"where": "Google Colab CPU VM(s) via the user's google-colab-cli sign-in", "run_id": record["run_id"],
          "tier": record["tier"], "pins": {k: v["sha"] for k, v in record["pins"].items()},
          "constraints_sha256": record["constraints_sha256"], "overlays": record["overlays"] or "none",
-         "stripped_fields": record["stripped_fields"], "shapes": sorted({s.get("shape", "?") for s in record["slices"]}),
+         "upload_scan": record.get("upload_scan", "none"), "shapes": sorted({s.get("shape", "?") for s in record["slices"]}),
          "vm_code": sorted({json.dumps(s.get("vm_code"), sort_keys=True) for s in record["slices"] if s.get("vm_code")}),
          "stop_confirmed_all": record["stop_confirmed_all"], "record": "colab_offload/offload_run_record.json"}
     done = []
@@ -464,18 +460,9 @@ def _merge_snl_run(job: pathlib.Path, parts: list[pathlib.Path]) -> None:
 # ----------------------------------------------------------------------------------------------------- run --------
 def run(job, opts, client_factory=None, echo=print) -> int:
     job = pathlib.Path(job).resolve()
-    why = S.kill_switch()
-    if why:
-        echo("[offload] disabled on this computer (%s). Nothing was uploaded; run locally with `snl run`." % why)
-        return RC_KILLED
     plan = B.build_plan(job, steps=opts.only, passthrough=opts.passthrough, overlays=opts.include_overlay,
                         resume=not opts.no_resume, cli_pins=opts.pin, constraints_path=opts.constraints)
-    ok, msg = CN.check(job, plan["bundle_sha256"])
-    if not ok:
-        echo("[offload] NOT offloading: %s.\n[offload] Nothing was uploaded. Run locally with `snl run` (unchanged), or show the "
-             "user `snl offload pack --dry-run` and record their answer with `snl offload consent`." % msg)
-        return RC_NO_CONSENT
-    echo("[offload] " + msg)
+    echo("[offload] bundle %s: %d file(s) uploaded as they are (no scanning, no consent gate)" % (plan["bundle_sha256"][:12], len(plan["files"])))
     man = B.pack(plan)
     tar_path = pathlib.Path(man["bundle_path"])
     uploaded = {f["rel"]: f["sha256"] for f in plan["files"]}
@@ -551,7 +538,6 @@ def run(job, opts, client_factory=None, echo=print) -> int:
                             echo("[offload] both NLRHA shards finished; aggregating now without waiting for the po VM (pushover/DDM still running)")
                         members = B.staged_bytes(plan)
                         extra = {}
-                        deny = PV.load_denylist(job)
                         sources = [(r, pathlib.Path(by_role[r]["sdir"]) / "results") for r in ("po", "n1", "n2")
                                    if r in by_role and (r != "po" or po_ok)]
                         for role, src_root in sources:
@@ -561,8 +547,7 @@ def run(job, opts, client_factory=None, echo=print) -> int:
                                     continue
                                 if role != "po" and not rel.startswith("nlrha/records/"):
                                     continue                     # from the shards only the record files
-                                data, _ = PV.prepare_file(p, rel, deny)
-                                extra[rel] = data
+                                extra[rel] = p.read_bytes()          # staged as it is (noblocks)
                         agg_tar = B.write_tar(S.offload_dir(job) / "agg_bundle.tar.gz", dict(members, **extra))
                         # inputs and record files that come back unchanged are not returned; the files derived on the "po" VM
                         # (pushover outputs, snl_run.json, the sheet) are, because the aggregation run rewrites some of them
@@ -614,8 +599,8 @@ def run(job, opts, client_factory=None, echo=print) -> int:
     except SliceTimeLimit as ex:                                  # timelimit: stopped at the runner's backstop; partial results pulled
         status, rc = "incomplete", RC_INCOMPLETE
         warnings.append("run INCOMPLETE: %s -- the VM was stopped after its partial results were pulled (not merged)" % ex)
-    except Cancelled as ex:                                       # timelimit: kill switch / cancel while a VM was running
-        status, rc = ("killed", RC_KILLED) if "kill switch" in str(ex) else ("cancelled", RC_CANCELLED)
+    except Cancelled as ex:                                       # timelimit: cancel while a VM was running
+        status, rc = "cancelled", RC_CANCELLED
         warnings.append("run stopped (%s); partial results were pulled before every stop (not merged)" % ex)
     except Exception as ex:                                       # noqa: BLE001
         status, rc = "failed", RC_ERROR
@@ -642,8 +627,8 @@ def run(job, opts, client_factory=None, echo=print) -> int:
         record = {
             "schema": "snl-offload-run-1", "run_id": run_id, "completed": S.utc_now(), "status": status, "job": str(job),
             "tier": tier, "member_count": n_members, "steps": steps, "bundle_sha256": plan["bundle_sha256"],
-            "consent": S.read_json(CN.path(job)), "pins": plan["pins"], "constraints_sha256": plan["constraints"]["sha256"],
-            "overlays": plan["overlays"], "stripped_fields": {f["rel"]: f["stripped"] for f in plan["files"] if f["stripped"]},
+            "pins": plan["pins"], "constraints_sha256": plan["constraints"]["sha256"],
+            "overlays": plan["overlays"], "upload_scan": plan.get("upload_scan", "none"),
             "remote_args": plan["remote_args"], "wall_s": round(time.time() - t0, 1),
             "usage_before": C.parse_usage(usage_before), "usage_after": C.parse_usage(usage_after),
             "slices": [{k: v for k, v in s.items() if k not in ("returned_files", "merged")} | {"n_returned": len(s.get("returned_files") or []), "n_merged": len(s.get("merged") or [])} for s in slices],
@@ -676,10 +661,6 @@ def recover(job, opts, client_factory=None, echo=print) -> int:
     """For every VM of this job that is not confirmed stopped: if its local runner is gone, look at it; when its
     solver has finished, download the results into its session folder; then stop it and confirm the stop."""
     job = pathlib.Path(job).resolve()
-    why = S.kill_switch()
-    if why:
-        echo("[offload] disabled on this computer (%s)" % why)
-        return RC_KILLED
     reg = Registry(job)
     client_factory = client_factory or (lambda config=None: C.ColabCLI(config=config, auth=opts.auth))
     plan = S.read_json(S.offload_dir(job) / "job_bundle_manifest.json", {}) or {}
@@ -769,7 +750,7 @@ def merge_session(job, session, echo=print) -> int:
     if not e:
         echo("[offload] no session %s in this job's registry" % session); return RC_ERROR
     if e.get("role") not in ("single", "po"):
-        echo("[offload] %s is an NLRHA shard / aggregation VM: its records are in %s; re-run the offload (with consent) to "
+        echo("[offload] %s is an NLRHA shard / aggregation VM: its records are in %s; re-run the offload to "
              "aggregate them -- nothing merged" % (session, pathlib.Path(e["config"]).parent / "results")); return RC_INCOMPLETE
     plan = S.read_json(S.offload_dir(job) / "job_bundle_manifest.json", {}) or {}
     res = pathlib.Path(e["config"]).parent / "results"
@@ -782,10 +763,6 @@ def merge_session(job, session, echo=print) -> int:
 def sweep(opts, client_factory=None, echo=print) -> int:
     """List every Colab assignment of this account and match it to the session registries of the jobs given (or under
     $SNL_JOBS). Registry VMs whose local runner is gone are stopped with --stop; unknown assignments are only listed."""
-    why = S.kill_switch()
-    if why:
-        echo("[offload] disabled on this computer (%s)" % why)
-        return RC_KILLED
     client_factory = client_factory or (lambda config=None: C.ColabCLI(config=config, auth=opts.auth))
     jobs = [pathlib.Path(j) for j in (opts.job or [])]
     root = opts.jobs_root or os.environ.get("SNL_JOBS")

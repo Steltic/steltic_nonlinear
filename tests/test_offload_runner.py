@@ -9,7 +9,7 @@ import tarfile
 
 import pytest
 
-from offload_fakes.helpers import PINS, fake_server, make_job, neutral_kill_switch, no_network  # noqa: F401
+from offload_fakes.helpers import PINS, fake_server, make_job, clean_offload_env, no_network  # noqa: F401
 from snl.offload import cli as OC
 from snl.offload import colab as C
 from snl.offload import runner as RN
@@ -18,15 +18,12 @@ from snl.offload import settings as S
 FAST = ["--checkpoint-interval-s", "3", "--poll-seconds", "1"]
 
 
-def _consent(job, capsys, *run_opts, passthrough=()):
+def _preview(job, capsys, *run_opts, passthrough=()):
+    """noblocks: the dry-run is an optional preview (no consent step); returns the bundle hash it shows."""
     pt = ["--", *passthrough] if passthrough else []
     assert OC.main(["pack", str(job), "--dry-run", *PINS, *run_opts, *pt]) == 0
     out = capsys.readouterr().out
-    sha = next(ln.split(":")[1].strip() for ln in out.splitlines() if "BUNDLE SHA-256" in ln)
-    assert OC.main(["consent", str(job), *PINS, *run_opts, "--bundle-sha", sha, "--answer", "yes",
-                    "--user-said", "Yes, full job bundle", "--relayed-by", "Admin", *pt]) == 0
-    capsys.readouterr()
-    return sha
+    return next(ln.split(":")[1].strip() for ln in out.splitlines() if "BUNDLE SHA-256" in ln)
 
 
 def _vm_calls(srv, session_part=""):
@@ -45,7 +42,7 @@ def _stub_calls(srv, role_part):
 def test_tier1_end_to_end(tmp_path, capsys, fake_server):
     job = make_job(tmp_path)
     pt = ["--params", str(job / "params_job.json"), "--n-records", "3"]
-    sha = _consent(job, capsys, passthrough=pt)
+    sha = _preview(job, capsys, passthrough=pt)
     rc = OC.main(["run", str(job), *PINS, *FAST, "--", *pt])
     out = capsys.readouterr().out
     assert rc == 0, out
@@ -53,13 +50,14 @@ def test_tier1_end_to_end(tmp_path, capsys, fake_server):
     calls = [c for _, c in fake_server.calls]
     assert calls[0] == "new --high-mem" and calls[1] == "exec bootstrap" and calls[-1] == "stop"
     assert fake_server.assigned == {}
-    # what reached the VM: the stripped package, the pass-through params at the rewritten path, no retrieval files
+    # what reached the VM: the package as it is (noblocks: no stripping), the pass-through params at the rewritten path;
+    # files the run does not read (retrieval log, rag/) are simply not part of the bundle
     vm = next(fake_server.root.iterdir())
     with tarfile.open(vm / "job_bundle.tar.gz") as tf:
         names = set(tf.getnames())
         hp = tf.extractfile("hinge_params_collected.json").read()
     assert "offload_inputs/01_params_job.json" in names and "retrieval_log.md" not in names and not any(n.startswith("rag/") for n in names)
-    assert b"quotes" not in hp
+    assert hp == (job / "hinge_params_collected.json").read_bytes()          # staged byte for byte, quotes included
     stub = _stub_calls(fake_server, "snl-")[0]
     assert stub["--params"]["exists"] and '"verified": false' in stub["--params"]["text"]
     argv = stub["argv"]
@@ -77,11 +75,11 @@ def test_tier1_end_to_end(tmp_path, capsys, fake_server):
     summ = json.loads((job / "snl_summary.json").read_text())
     assert summ["offload"]["overlays"] == "none" and summ["offload"]["stop_confirmed_all"] is True
     assert summ["offload"]["pins"]["steltic_nonlinear"].startswith("c86cb29")
-    assert "hinge_params_collected.json" in summ["offload"]["stripped_fields"]
+    assert summ["offload"]["upload_scan"].startswith("none") and "stripped_fields" not in summ["offload"]
     assert 'id="snl-offload-banner"' in (job / "four_analyses.html").read_text()
     rec = json.loads((job / "colab_offload" / "offload_run_record.json").read_text())
     assert rec["status"] == "complete" and rec["exit_code"] == 0 and rec["bundle_sha256"] == sha and rec["tier"] == "1"
-    assert rec["consent"]["user_said"] == "Yes, full job bundle"
+    assert "consent" not in rec and rec["upload_scan"].startswith("none")
     assert rec["slices"][0]["vm_code"] == {"code": "fakecode", "opensees": "3.8.0.0"}
     assert rec["usage_before"]["balance_cu"] == 100.0
     reg = json.loads((job / "colab_offload" / "sessions.json").read_text())
@@ -92,7 +90,7 @@ def test_overlay_opt_in_reaches_pythonpath_and_is_disclosed(tmp_path, capsys, fa
     job = make_job(tmp_path)
     ov = tmp_path / "overlay_probe.py"
     ov.write_text("VALUE = 'overlay-on'\n", encoding="utf-8")
-    _consent(job, capsys, "--only", "pushover", "--include-overlay", str(ov))
+    _preview(job, capsys, "--only", "pushover", "--include-overlay", str(ov))
     assert OC.main(["run", str(job), *PINS, *FAST, "--only", "pushover", "--include-overlay", str(ov)]) == 0
     stub = _stub_calls(fake_server, "snl-")[0]
     assert stub["overlay_probe"] == "overlay-on"
@@ -107,7 +105,7 @@ def test_overlay_opt_in_reaches_pythonpath_and_is_disclosed(tmp_path, capsys, fa
 
 def test_no_silent_high_mem_fallback(tmp_path, capsys, fake_server):
     job = make_job(tmp_path)
-    _consent(job, capsys, "--only", "pushover")
+    _preview(job, capsys, "--only", "pushover")
     fake_server.fail_high_mem = True
     assert OC.main(["run", str(job), *PINS, *FAST, "--only", "pushover"]) == RN.RC_ERROR
     assert "--allow-standard-shape" in capsys.readouterr().out
@@ -122,7 +120,7 @@ def test_no_silent_high_mem_fallback(tmp_path, capsys, fake_server):
 
 def test_unconfirmed_stop_is_a_warning_and_exit_4(tmp_path, capsys, fake_server):
     job = make_job(tmp_path)
-    _consent(job, capsys, "--only", "pushover")
+    _preview(job, capsys, "--only", "pushover")
     fake_server.stop_noop = True
     assert OC.main(["run", str(job), *PINS, *FAST, "--only", "pushover"]) == RN.RC_STOP_UNCONFIRMED
     out = capsys.readouterr().out
@@ -131,14 +129,14 @@ def test_unconfirmed_stop_is_a_warning_and_exit_4(tmp_path, capsys, fake_server)
     assert rec["stop_confirmed_all"] is False and rec["slices"][0]["stop_confirmed"] is False
     fake_server.stop_noop = False
     fake_server.fail_listing = True
-    _consent(job, capsys, "--only", "pushover")
+    _preview(job, capsys, "--only", "pushover")
     assert OC.main(["run", str(job), *PINS, *FAST, "--only", "pushover"]) == RN.RC_STOP_UNCONFIRMED
     assert "could not be read" in capsys.readouterr().out
 
 
 def test_failure_after_allocation_still_stops_and_is_recorded(tmp_path, capsys, fake_server):
     job = make_job(tmp_path)
-    _consent(job, capsys, "--only", "pushover")
+    _preview(job, capsys, "--only", "pushover")
     fake_server.fail_bootstrap = True
     assert OC.main(["run", str(job), *PINS, *FAST, "--only", "pushover"]) == RN.RC_ERROR
     assert [c for _, c in fake_server.calls][-1] == "stop" and fake_server.assigned == {}
@@ -151,7 +149,7 @@ def test_failure_after_allocation_still_stops_and_is_recorded(tmp_path, capsys, 
 def test_tier2_shards_then_remote_resume_only_aggregation(tmp_path, capsys, fake_server):
     job = make_job(tmp_path)
     pt = ["--n-records", "4"]
-    _consent(job, capsys, "--only", "pushover", "nlrha", passthrough=pt)
+    _preview(job, capsys, "--only", "pushover", "nlrha", passthrough=pt)
     fake_server.extra_env = {"STUB_SLEEP_NLRHA_S": "3"}       # ex8fix2: po finishes first -> the earlier flow (po files to the aggregation)
     rc = OC.main(["run", str(job), *PINS, *FAST, "--only", "pushover", "nlrha", "--tier", "2", "--", *pt])
     out = capsys.readouterr().out
@@ -175,7 +173,7 @@ def test_tier2_shards_then_remote_resume_only_aggregation(tmp_path, capsys, fake
 def test_tier2_failed_shard_no_aggregation_no_merge(tmp_path, capsys, fake_server):
     job = make_job(tmp_path)
     pt = ["--n-records", "4"]
-    _consent(job, capsys, "--only", "nlrha", passthrough=pt)
+    _preview(job, capsys, "--only", "nlrha", passthrough=pt)
     fake_server.extra_env = {"STUB_FAIL_SHARD": "3,4"}
     rc = OC.main(["run", str(job), *PINS, *FAST, "--only", "nlrha", "--tier", "2", "--", *pt])
     out = capsys.readouterr().out
@@ -193,7 +191,7 @@ def test_resume_uploads_local_checkpoints(tmp_path, capsys, fake_server):
     (job / "nlrha" / "records").mkdir(parents=True)
     import pickle
     (job / "nlrha" / "records" / "r1.pkl").write_bytes(pickle.dumps({"key": {"record": 1}, "result": {}}))
-    _consent(job, capsys, "--only", "nlrha", passthrough=["--n-records", "2"])
+    _preview(job, capsys, "--only", "nlrha", passthrough=["--n-records", "2"])
     assert OC.main(["run", str(job), *PINS, *FAST, "--only", "nlrha", "--", "--n-records", "2"]) == 0
     vm = next(fake_server.root.iterdir())
     with tarfile.open(vm / "job_bundle.tar.gz") as tf:

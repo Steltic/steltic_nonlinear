@@ -175,7 +175,7 @@ print("\\nPOLL_STATUS:" + json.dumps({{"alive": is_alive, "returncode": rc, "n_c
 def partial_script(job_name: str, uploaded: dict) -> str:
     """timelimit / partial pull: bundle whatever the run has written so far (new or changed files, the solver log, the
     NLRHA record checkpoints, a pushover package of finished directions) into partial_bundle.tar.gz WITHOUT waiting for
-    the solver; prints PARTIAL_STATUS. Used before a VM is stopped early (slice time limit, kill switch, cancel,
+    the solver; prints PARTIAL_STATUS. Used before a VM is stopped early (slice time limit, cancel, error,
     `snl offload stop`, `recover --stop-only`)."""
     return f"""import hashlib, json, os, tarfile
 # VM_PARTIAL (snl.offload)

@@ -21,7 +21,7 @@ sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 
 from pushover import nonlinear_model as NM  # noqa: E402
-from offload_fakes.helpers import PINS, fake_server, make_job, neutral_kill_switch, no_network  # noqa: E402,F401
+from offload_fakes.helpers import PINS, fake_server, make_job, clean_offload_env, no_network  # noqa: E402,F401
 
 
 # --------------------------------------------------------------------------- pushover: limit per push direction
@@ -245,13 +245,10 @@ def test_ddm_default_time_limit_is_two_hours_per_sweep():
 FAST = ["--checkpoint-interval-s", "3", "--poll-seconds", "1"]
 
 
-def _consent(job, capsys, *run_opts):
+def _preview(job, capsys, *run_opts):
+    """noblocks: the dry-run is an optional preview (no consent step)."""
     from snl.offload import cli as OC
     assert OC.main(["pack", str(job), "--dry-run", *PINS, *run_opts]) == 0
-    out = capsys.readouterr().out
-    sha = next(ln.split(":")[1].strip() for ln in out.splitlines() if "BUNDLE SHA-256" in ln)
-    assert OC.main(["consent", str(job), *PINS, *run_opts, "--bundle-sha", sha, "--answer", "yes",
-                    "--user-said", "Yes, full job bundle", "--relayed-by", "Admin"]) == 0
     capsys.readouterr()
 
 
@@ -262,7 +259,7 @@ def _order(srv, session_part):
 def test_slice_time_limit_pulls_partial_results_then_stops(tmp_path, capsys, fake_server):
     from snl.offload import cli as OC, runner as RN
     job = make_job(tmp_path)
-    _consent(job, capsys, "--only", "pushover")
+    _preview(job, capsys, "--only", "pushover")
     fake_server.extra_env = {"STUB_SLEEP_PUSHOVER_S": "12", "STUB_PARTIAL_FIRST": "1"}
     rc = OC.main(["run", str(job), *PINS, *FAST, "--only", "pushover", "--slice-time-limit-s", "4"])
     out = capsys.readouterr().out
@@ -286,7 +283,7 @@ def test_slice_time_limit_pulls_partial_results_then_stops(tmp_path, capsys, fak
 def test_failed_pull_still_stops_and_records_what_was_lost(tmp_path, capsys, fake_server):
     from snl.offload import cli as OC, runner as RN
     job = make_job(tmp_path)
-    _consent(job, capsys, "--only", "pushover")
+    _preview(job, capsys, "--only", "pushover")
     fake_server.extra_env = {"STUB_SLEEP_PUSHOVER_S": "12"}
     fake_server.fail_partial = True
     rc = OC.main(["run", str(job), *PINS, *FAST, "--only", "pushover", "--slice-time-limit-s", "4"])
@@ -324,7 +321,7 @@ def _start_live_run(job, srv):
 def test_stop_or_recover_on_a_live_session_pulls_then_stops(tmp_path, capsys, fake_server, how):
     from snl.offload import cli as OC, runner as RN
     job = make_job(tmp_path)
-    _consent(job, capsys, "--only", "pushover")
+    _preview(job, capsys, "--only", "pushover")
     th, box = _start_live_run(job, fake_server)
     argv = ["stop", str(job)] if how == "stop" else ["recover", str(job), "--stop-only", "--force"]
     rc = OC.main(argv)

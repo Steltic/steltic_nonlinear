@@ -1053,3 +1053,41 @@ allocated and nothing was merged.
   - the denylist applies to pickle strings;
   - an unparseable pickle is blocked;
   - text files are unchanged, and a real "©" line in text is still blocked.
+
+## noblocks
+
+User decision (2026-12-12, relayed by Admin): offload goes to the user's own Colab VM under the user's own account, and
+the user considers the data neither sensitive nor subject to copyright limits there. All upload blocks and the privacy
+filter are removed. **`snl offload` now uploads whatever is in the bundle, exactly as it is, with no scanning.** The
+entries above that describe the guard, the consent record, the denylist and the kill switch (colab-offload, ex8fix,
+timelimit, guardfix) are history; they no longer describe the code.
+
+- **Removed (all in `snl/offload/`):**
+  - `privacy.py` and `PrivacyBlocked`: the copyright and licence-watermark markers, the specification retrieval-hit
+    check, the verbatim / excerpt test, the `REDACT_KEYS` JSON stripping, the job `offload_denylist.txt` and its
+    loader, the ban on retrieval-queue / plan JSON, `FORBIDDEN_COMPONENTS` (engineering_rag / standards / queue / rag)
+    and the full-text index globs, the file-name globs, `FORBIDDEN_EXT` (including `.env`, `.pem`, `.key`, `.p12`,
+    `.pfx`), `BLOCK_MAGIC` (PDF, SQLite, Office, zip) and the "unscannable binary" / "unparseable JSON" blocks.
+  - `consent.py`, the `snl offload consent` subcommand and the run-time refusal without consent (exit 3 retired).
+    `pack`, `pack --dry-run` and `run` work without consent; the dry-run is an informational preview.
+  - The kill switch (`SNL_OFFLOAD_DISABLED`, `~/.steltic/offload.disabled`, `SNL_OFFLOAD_KILL_FILE`), including the
+    per-poll check of timelimit (exit 5 retired).
+- **Kept:**
+  - the bundle selection: the inputs `snl run` reads, chosen by name (unchanged list); other job files are listed as
+    "not an input of the run", nothing is refused;
+  - the manifest with every staged path and sha256 and the bundle hash (now a record id);
+  - the integrity check that a file has not changed between planning and packing;
+  - the run record (`offload_run_record.json`, now with `upload_scan: none` instead of `consent` / `stripped_fields`)
+    and the "ran on Colab" disclosure in `snl_run.json`, `snl_summary.json` and `four_analyses.html`;
+  - pins and clean-main provenance, the overlay default (none unless `--include-overlay`);
+  - the partial-result pull before every other early stop (slice time limit, cancel, lost poll, error,
+    `snl offload stop`, `recover --stop-only`).
+- Docs: `docs/README_offload.md`, `README.md`, `skills/Skill_colab_offload_PACKAGED.md`, the `snl` and
+  `snl offload` help text and the module docstrings.
+- Tests: `tests/test_offload_privacy.py`, `tests/test_offload_consent.py` and
+  `tests/test_scopefix_guardfix_pickle_strings.py` are removed. Their bundle-plan and pin tests move to
+  `tests/test_offload_noblocks.py` and `tests/test_offload_pins.py`. The new tests show that a PDF, `.env` / `.pem`
+  files, queue JSON with quotes, unparseable JSON, SQLite / zip signatures, an opaque binary and a pickle carrying a
+  copyright string stage byte for byte (also from former forbidden folders); that `run` proceeds without a consent
+  record and with the old kill-switch variable and file set; and that the tier-2 aggregation uploads the shard records
+  unscanned. The runner, tier-2 and timelimit tests no longer record consent.
