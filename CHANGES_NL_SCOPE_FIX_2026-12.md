@@ -621,3 +621,17 @@ Decisions the user made through Admin on 2026-12-11. Each one is its own commit.
     acceptance)". Before this change the per-record figure was a footnote under the unacceptable-response count.
   - The ch16_params note records the decision.
   - Effect: none beyond the merged B1 behaviour (default unchanged). Run time unchanged.
+- **(c) B14 DDM transfer gate for moment frames. User's choice: "Stubs + scissors panel zones (Recommended)".**
+  - `steltic_ddm run` now defaults to `--panel-zones scissors`, with elastic springs K = G tp dc db and the HR
+    doublers. The 0.05 L rigid end stubs stay on, and the gate tolerance stays at 5 %.
+  - Springs are built only at moment-connected joints. Braced frames with pinned beams and CFS portals are
+    unaffected.
+  - `--panel-zones rigid` restores the earlier joints. The class default of GMNIAModel (direct construction) is
+    unchanged.
+  - On the synthetic one-bay SMF frame, stubs alone fail the gate (ratio 0.929) and the default combination passes
+    (1.005); there is a test.
+  - Effect on results:
+    - Moment frames have more lateral flexibility, which moves the analysed model back towards the design model.
+      λu under lateral combinations falls slightly; gravity combinations are barely affected.
+    - Moment-frame packages that failed the gate with stubs alone now pass.
+  - Run time: one zeroLength spring per moment joint plane, a few per cent.

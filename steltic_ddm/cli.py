@@ -551,9 +551,11 @@ def main(argv=None):
                    help="HR DDM: rigid beam end offset fraction of L (default 0.05 for HR; off for CFS portal)")
     r.add_argument("--no-rigid-end-offset", action="store_true", help="disable rigid end offsets (Liu continuity stubs)")
     r.add_argument("--no-block", action="store_true", help="do not write ddm_analysis into calc_package.json")
-    r.add_argument("--panel-zones", default="rigid", choices=["rigid", "scissors"],
-                   help="B21 option: scissors panel-zone springs at moment-connected joints from the HR doubler data "
-                        "(default rigid = joints rigid at the centreline, as before)")
+    r.add_argument("--panel-zones", default="scissors", choices=["rigid", "scissors"],
+                   help="B21/B14: scissors panel-zone springs at moment-connected joints from the HR doubler data -- the "
+                        "default (user default decision 2026-12-11: moment frames = 0.05 L stubs + scissors panel zones, "
+                        "gate tolerance 5 %%); rigid = joints rigid at the centreline (earlier builds). Braced frames with "
+                        "pinned beams have no moment joint, so no spring is built there")
     r.add_argument("--pz-material", default="elastic", choices=["elastic", "hysteretic"],
                    help="panel-zone spring with --panel-zones scissors: elastic (K = G tp dc db) or the Gupta-Krawinkler "
                         "trilinear with the nominal Fy")

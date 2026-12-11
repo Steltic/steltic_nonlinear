@@ -275,8 +275,8 @@ def build(out_dir, nm, cfg, gate, runs, sensitivity, options, member_table, note
                  % ("clamp(%.2f L, 3 in, 12 in) at both ends of every non-secondary, non-link beam, pinned gravity beams included (the pin stays at the grid node outside the stub)" % float(o["rigid_end_offset"]) if o.get("rigid_end_offset") else "none"))
     pz = o.get("panel_zones")
     parts.append('<li><b>Panel zones:</b> %s</li>' % (
-        ("scissors springs (option --panel-zones scissors, material %s) at the moment-connected joints, K = G t<sub>p</sub> d<sub>c</sub> d<sub>b</sub> with the HR doubler plates (literature idealisation, see builder.log) — not the default." % _h(pz.get("material")))
-        if pz else "rigid at the centreline (default; panel-zone shear deformation not represented — option --panel-zones scissors)."))
+        ("scissors springs (default since 2026-12-11, --panel-zones scissors; material %s) at the moment-connected joints, K = G t<sub>p</sub> d<sub>c</sub> d<sub>b</sub> with the HR doubler plates (literature idealisation, see builder.log); none where the frame has no moment joint." % _h(pz.get("material")))
+        if pz else "rigid at the centreline (--panel-zones rigid, or a CFS portal; panel-zone shear deformation not represented)."))
     caps = o.get("lambda_caps")
     parts.append('<li><b>Definition of λ<sub>u</sub>:</b> %s</li>' % (
         ("deformation cap (option, B22): λ<sub>u</sub> is the load factor where %s is first reached, if before the peak; the peak of the curve is reported beside it." % " or ".join(

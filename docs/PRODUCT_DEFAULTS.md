@@ -11,7 +11,7 @@
 | **4** | **NSP (HR):** fibre; the 10% mesh rule applies only under `snl mesh-converge`. `snl run` makes ONE NSP run at rung M1 (nseg 4, nip 5) — not mesh-converged | `pushover --plasticity fibre` (default); mesh-converge NSP |
 | **5** | **Dual-gate:** A∧B; after A no full 11-suite for FC; FC refine = **governing record(s) only**; null/empty FC never pass | `evaluate_nlrha_dual_gate` / `gate_b_fc` / `select_governing_fc_records`; FC refine `--n <suite> --only-records <i>`; see [FIBRE_MESH_CONVERGENCE.md](FIBRE_MESH_CONVERGENCE.md) |
 | **6** | NLRHA solver: **Newton only**, NormDispIncr 1e-5 / 30; dt halved down to dt/32; > 12 consecutive failures = non-convergence; the record re-run once at dt/2. `numerics.nlrha_fallback = legacy` restores the old algorithm cascade (deliberately removed: it committed out-of-equilibrium states and biased peaks low). No Broyden reorder | `nlrha/run.py` (NL-R2-21) |
-| **7** | PZ default **rigid**; scissors/PZ = the one optional try in (1); **drop** ConcentratedPlasticity auto-ladder from product default | `panel_zones.mode=rigid`; PZ×1 only in NLRHA ladder; no L1/L2/L3 CP climb |
+| **7** | PZ default **rigid** (NSP / NLRHA; the HR DDM defaults to scissors since 2026-12-11, see the user default decisions below); scissors/PZ = the one optional try in (1); **drop** ConcentratedPlasticity auto-ladder from product default | `panel_zones.mode=rigid`; PZ×1 only in NLRHA ladder; no L1/L2/L3 CP climb |
 | **8** | NSP and DDM: up to **4** rungs. NLRHA: 2 method stages (ModIMK, panel zones ×1) plus up to 4 fibre rungs, i.e. up to **6** suites (plus Gate B probes). JSON scorecards (+ short md summary); the locked NLRHA stage is written as `<job>/nlrha/analysis_of_record.json` | `--max-rungs 4`; `mesh_convergence_scorecard_*.{json,md}` |
 | **9** | **HR DDM GMNIA:** rigid end offsets / continuous FR beam–column continuity (Liu lesson) — stubs clamp(0.05 L, 3 in, 12 in) at both ends of EVERY non-secondary, non-link beam, pinned gravity beams included (the pin stays at the grid node outside the stub) | `GMNIAModel(rigid_end_offset=0.05)` default for non-portal HR; `--no-rigid-end-offset` to disable; the transfer gate checks the stubbed (analysed) model |
 
@@ -54,6 +54,7 @@ default decisions 2026-12-11").
 |---|---|---|---|
 | B29 acceptance rounding | "Default 2 decimals (Recommended)" | judged at 2 dp, half-up (D/C < 1.005 passes) for the NSP, NLRHA and DDM checks | `--acceptance-decimals none` / `--acceptance-unrounded` |
 | B1 per-record force-controlled counting (NLRHA) | "ON, alongside mean check (Recommended)" | ON (16.4.1.1 item 3, a record exceeding φBR<sub>n</sub> is an unacceptable response); the 16.4.2.1 suite mean still governs element acceptance; both rows in the report | `force_controlled.per_record_unacceptable.apply = false` |
+| B14 DDM transfer gate, moment frames | "Stubs + scissors panel zones (Recommended)" | `steltic_ddm run`: 0.05 L rigid end stubs + scissors panel zones (`--panel-zones scissors`, elastic springs) at moment joints; gate tolerance 5 % | `--panel-zones rigid`, `--no-rigid-end-offset` |
 
 ## Explicitly not product defaults
 

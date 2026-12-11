@@ -45,9 +45,9 @@ Gates, in order — do not skip, do not `--force` in a deliverable:
 1. ingest summary matches the brief (storeys, bays, system, bases, joints);
 2. **transfer gate PASS** on the analysed model (periods and the roof drifts under the lateral loads of the first
    ρEX t+ / ρEY t+ combinations — accidental torsion and the 30 % companion included — within 5 %; support
-   reactions = applied load within 0.5 %). With the default rigid end stubs a moment frame can fail it because the
-   stubs stiffen the frame: report it; the remedy (`--panel-zones scissors`, `--no-rigid-end-offset`, or `--force`
-   with disclosure) is the engineer's decision, routed to the user;
+   reactions = applied load within 0.5 %). The moment-frame default is the 0.05 L rigid end stubs plus scissors panel
+   zones (user default decision 2026-12-11); if the gate still fails, report it; the remedy (`--panel-zones rigid` /
+   `--no-rigid-end-offset`, or `--force` with disclosure) is the engineer's decision, routed to the user;
 3. nominal model stated (elements, fibres, F_y, residual stresses, H/500, L/1000, joints, diaphragm);
 4. sweeps complete with a clean or explained solver log;
 5. φ_s class + citation + PROVISIONAL flag on every strength combination; no pass/fail on

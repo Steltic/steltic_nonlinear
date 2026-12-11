@@ -279,9 +279,9 @@ def run(nm, cfg, lat_x, lat_y, tol=0.05, nsub=(2, 2, 2), max_dense_gb=None, rigi
             worst = max(an_bad, key=lambda r: abs(r["ratio"] - 1))
             hint = ("the transfer rebuild matches the Steltic model, but the ANALYSED model differs by %+.1f %% (%s) because of "
                     "its modelling features: %s. The sweep model is not the design model within %.0f %%. Options: rigid end "
-                    "stubs stiffen the frame -- --no-rigid-end-offset removes them, --panel-zones scissors adds the panel-zone "
-                    "flexibility they leave out; --force accepts the difference (disclosed in the report). The choice is "
-                    "the engineer's" % (100 * (worst["ratio"] - 1), worst["quantity"], "; ".join(feats), 100 * tol))
+                    "stubs stiffen the frame -- --no-rigid-end-offset removes them; the default scissors panel zones add the "
+                    "panel-zone flexibility they leave out (--panel-zones rigid removes them); --force accepts the difference "
+                    "(disclosed in the report). The choice is the engineer's" % (100 * (worst["ratio"] - 1), worst["quantity"], "; ".join(feats), 100 * tol))
         else:
             worst = max(an_bad + tr_bad, key=lambda r: abs(r["ratio"] - 1))
             if "disp" in worst["quantity"] and worst["ratio"] > 1.3:

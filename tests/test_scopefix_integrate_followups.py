@@ -268,3 +268,32 @@ def test_b1_per_record_on_by_default_and_both_fc_checks_labelled():
     assert pr["apply"] is True and "2026-12-11" in pr["note"]
     src = inspect.getsource(RP.write)
     assert "<b>per record</b> (16.4.1.1 item 3 (B1)" in src and "<b>suite mean</b> (16.4.2.1; governs element acceptance)" in src
+
+
+# ---------------------------------------------------------------- user default decision (c), 2026-12-11
+def test_ddm_moment_frame_default_is_stubs_plus_scissors_and_the_gate_passes_at_5pct(tmp_path):
+    """User's choice "Stubs + scissors panel zones (Recommended)": the CLI defaults are 0.05 L stubs + scissors panel
+    zones (elastic springs), gate tolerance 5 %. On the synthetic one-bay SMF frame stubs alone fail the gate and the
+    default combination passes it."""
+    import argparse
+    from steltic_ddm import cli as DC, transfer_gate as TG, loads
+    import test_scopefix_ddm_gate_pz_cap as P
+    seen = {}
+    real = argparse.ArgumentParser.parse_args
+    def grab(self, args=None, namespace=None):
+        a = real(self, args, namespace); seen["a"] = a; raise SystemExit(0)
+    argparse.ArgumentParser.parse_args = grab
+    try:
+        with pytest.raises(SystemExit):
+            DC.main(["run", str(tmp_path)])
+    finally:
+        argparse.ArgumentParser.parse_args = real
+    a = seen["a"]
+    assert a.panel_zones == "scissors" and a.pz_material == "elastic" and a.gate_tol == pytest.approx(0.05)
+    assert a.rigid_end_offset is None and not a.no_rigid_end_offset                   # -> 0.05 L stubs for HR packages
+    nm, cfg = P._frame(str(tmp_path))
+    P._write_replay(nm, cfg, os.path.join(str(tmp_path), "model_opensees.py"))
+    kw = dict(nsub=(2, 2, 4), rigid_end_offset=0.05, gravity=(1.2, 1.6, 0.5), pres=loads.present_sets(nm))
+    stubs = TG.run(nm, cfg, P.LAT_X, P.LAT_Y, **kw)
+    both = TG.run(nm, cfg, P.LAT_X, P.LAT_Y, panel_zones={"mode": a.panel_zones, "material": a.pz_material}, **kw)
+    assert not stubs["ok"] and both["ok"], (stubs["rows"], both["rows"])

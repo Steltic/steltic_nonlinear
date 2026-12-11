@@ -61,9 +61,11 @@ capacity-limited Ecl / OCBF V-beam cases are never swept and are listed with the
 (accidental-torsion signs of the ρE cases; default both — ASCE 7-22 12.8.4.2.2 item 2, each way),
 `--gravity-dirs one|two|all` (imperfection direction search on gravity cases), `--nsub 4 4 6`
 (finer subdivision; the default is `--nsub 2 2 4`), `--residual lehigh|eccs|none`, `--fast` (displacement-based elements),
-`--dlam 0.05`, `--time-limit`, `--no-block`. Options that are OFF by default and disclosed in the report when used:
-`--panel-zones scissors [--pz-material elastic|hysteretic]` (scissors panel-zone springs at moment-connected joints from
-the HR doubler data; default rigid joints at the centreline), `--lambda-cap-drift RATIO` / `--lambda-cap-strain STRAIN`
+`--dlam 0.05`, `--time-limit`, `--no-block`. Panel zones: scissors panel-zone springs at moment-connected joints from
+the HR doubler data are the default (user default decision 2026-12-11: moment frames = 0.05 L stubs + scissors panel
+zones, transfer-gate tolerance 5 %; `--pz-material elastic|hysteretic`, default elastic); `--panel-zones rigid` gives
+rigid joints at the centreline (earlier builds). Options that are OFF by default and disclosed in the report when
+used: `--lambda-cap-drift RATIO` / `--lambda-cap-strain STRAIN`
 (λ<sub>u</sub> defined by a deformation cap where it is reached before the peak; the peak is reported beside it).
 CFS stud-wall / wall-path packages (`calc_package_cfs.json` that is not a portal frame) are refused with
 `DDM NOT EVALUATED`; a CFS portal package needs the CFS engine (`cfs_frame`) on `STELTIC_ENGINE_DIR` / `--steltic-engine`,
