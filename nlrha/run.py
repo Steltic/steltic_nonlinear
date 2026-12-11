@@ -6,6 +6,8 @@ Record status (result["status"]):
                      NL-R2-18 record_window) was integrated; every step converged.
   nonconvergence  -- the analytical solution failed to converge (16.4.1.1 item 1): the time step was halved down to
                      dt/32 or 12 consecutive attempts failed, or the gravity stage failed. Unacceptable response.
+  collapse        -- B17 (option, default off: ch16 collapse_drift_stop): a storey drift exceeded the user-set collapse drift;
+                     the record is stopped there and counted as an unacceptable response (16.4.1.1). Peaks are lower bounds.
   incomplete      -- every committed step converged but the work budget ran out (step count or wall time). This is NOT
                      16.4.1.1(1): the solution did not fail to converge, the run was cut short. Peaks are lower bounds.
                      Earlier builds aborted after 41 converged fallback micro-steps ("crawl abort") and counted that as
@@ -464,7 +466,7 @@ def record_wall_budget(setting, t_end, dt_max, n_nodes):
 
 
 def run_record(pkg, prm, ch16, PG, loads, rec, xi, elastic_eles_cb, dt_max=0.02, free_vib_s=5.0, rec_every=5, verbose=True,
-               sample_brace=None, integrator="hht", step_budget_factor=40.0, wall_budget_s=None):
+               sample_brace=None, integrator="hht", step_budget_factor=40.0, wall_budget_s=None, mass_placement=None):
     """Build a fresh model and run one scaled pair. Returns peaks/histories for the acceptance module.
 
     Work budget (NL-17): at most `step_budget_factor` x the nominal number of steps of ops.analyze calls, and at most
@@ -473,6 +475,10 @@ def run_record(pkg, prm, ch16, PG, loads, rec, xi, elastic_eles_cb, dt_max=0.02,
     as status "incomplete" (not non-convergence)."""
     t0 = time.time()
     hinges, stats, elastic = MD.build(pkg, prm, ch16, PG)
+    shifted = []
+    if mass_placement not in (None, "centre", "center"):            # B8: 16.3.4 accidental eccentricity of the centre of mass
+        ratio = float((((ch16.get("torsion") or {}).get("accidental") or {}).get("eccentricity_ratio", 0.05)))
+        shifted = MD.shift_level_masses(pkg, mass_placement, ratio=ratio, verbose=False)
     try:
         n_nodes = len(ops.getNodeTags())
     except Exception:                                               # noqa: BLE001
@@ -493,7 +499,8 @@ def run_record(pkg, prm, ch16, PG, loads, rec, xi, elastic_eles_cb, dt_max=0.02,
     ebf_env = {b: dict(Pg=_truss_axial(b), Pt=-1e30, Pc=-1e30) for b in ebf_br}
     modal = MD.modal(pkg, 6)
     T1 = max(modal["T1x"], modal["T1y"])
-    damp = MD.set_damping(xi, T1, elastic)
+    fib = list(stats.get("fibre_eles") or []) if stats.get("plasticity") == "fibre" else []     # B16
+    damp = MD.set_damping(xi, T1, elastic, nonlinear_eles=fib, term=(ch16.get("damping") or {}).get("fibre_stiffness_term", "committed"))
     # bidirectional excitation, identical factor on both components (16.2.3.2), components per 16.2.4 orientation
     dt_rec = rec["dt"]; sf = rec["sf"]
     # NL-R2-18: the analysed window (checked end cut; optional trimming) -- chosen before the run by nlrha.cli
@@ -557,6 +564,9 @@ def run_record(pkg, prm, ch16, PG, loads, rec, xi, elastic_eles_cb, dt_max=0.02,
     step_budget = int(step_budget_factor * n_nominal) if step_budget_factor else 0
     calls = 0
     step = 0; fails = 0; status = "completed"; reason = "completed"
+    cds = (ch16.get("collapse_drift_stop") or {}) if isinstance(ch16, dict) else {}              # B17 (default off)
+    collapse_at = float(cds["drift"]) if (cds.get("apply") and cds.get("drift")) else None
+    collapse = None
 
     def _analyze(h):
         nonlocal calls
@@ -623,8 +633,16 @@ def run_record(pkg, prm, ch16, PG, loads, rec, xi, elastic_eles_cb, dt_max=0.02,
             for c in (0, 1):
                 if dnow[i, c] > peak_drift[i, c]:
                     peak_drift[i, c] = dnow[i, c]; peak_at[i][c] = at[i][c]
+        if collapse_at is not None and float(np.max(dnow)) > collapse_at:          # B17: explicit drift-based collapse stop
+            i_s, i_d = np.unravel_index(int(np.argmax(dnow)), dnow.shape)
+            status = "collapse"
+            reason = ("collapse: storey %d drift %.3f (%s) > collapse_drift_stop %.3f at t=%.2f s -- record stopped, unacceptable response (16.4.1.1)"
+                      % (i_s + 1, float(dnow[i_s, i_d]), "XY"[i_d], collapse_at, t + toff))
+            collapse = dict(drift=float(dnow[i_s, i_d]), limit=collapse_at, story=int(i_s + 1), dir="XY"[i_d], t=t + toff, text=reason)
         roof = lv[-1][2]; ur = np.array([ops.nodeDisp(roof, 1), ops.nodeDisp(roof, 2)])
         peak_roof = np.maximum(peak_roof, np.abs(ur))
+        if collapse is not None:
+            break
         if t >= next_hist - 1e-9:
             hist_t.append(t + toff); hist_roof.append(ur.tolist()); next_hist += 5 * dt_max   # NL-R2-18: record time axis
         if t >= next_rec - 1e-9:
@@ -666,9 +684,13 @@ def run_record(pkg, prm, ch16, PG, loads, rec, xi, elastic_eles_cb, dt_max=0.02,
                specs={t: hinges[t]["spec"] for t in hz}, heights=H, stats=stats)
     if frac.events:                                                 # NL-R2-20 (round 4)
         out["brace_fractures"] = frac.events
+    if collapse is not None:                                        # B17
+        out["collapse_stop"] = collapse
+    if mass_placement not in (None, "centre", "center"):            # B8
+        out["mass_placement"] = dict(placement=mass_placement, levels=shifted)
     if verbose:
         print("[nlrha] %-40s sf=%.2f  %s  steps=%d fails=%d fallback=%d  max drift X %.2f%% Y %.2f%%  roof %.1f/%.1f in  (%.0f s)%s"
-              % (out["label"][:40], sf, {"completed": "ok ", "nonconvergence": "NC ", "incomplete": "INC"}[status], step, fails, n_fallback,
+              % (out["label"][:40], sf, {"completed": "ok ", "nonconvergence": "NC ", "incomplete": "INC", "collapse": "COL"}[status], step, fails, n_fallback,
                  100 * peak_drift[:, 0].max(), 100 * peak_drift[:, 1].max(), peak_roof[0], peak_roof[1], out["seconds"],
                  "" if (status == "completed" and not frac.events) else "  -- " + reason))
     return out

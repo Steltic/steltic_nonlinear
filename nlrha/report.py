@@ -133,6 +133,123 @@ def window_text(t):
                t["integrated_s"], (" against %.0f s untrimmed (%.0f s, %.0f %% saved)" % (t["untrimmed_s"], t["saved_s"], 100 * t["saved_s"] / max(t["untrimmed_s"], 1e-9))) if t.get("mode") not in (None, "off") else ""))
 
 
+def _fc_phi_heading(acc):
+    """B1: the action classes and phi / B actually used for the columns."""
+    rows = acc.get("force_controlled_columns") or []
+    cl = sorted({(r.get("action_class") or "ordinary", r.get("phi", 0.9)) for r in rows})
+    bs = sorted({str(r.get("B", 1.0)) for r in rows}) or ["1.0"]
+    return "%s, B = %s" % (" · ".join("%s φ = %.2f" % (c, p) for c, p in cl) or "ordinary φ = 0.90", "/".join(bs))
+
+
+def stage_banner_html(outdir):
+    """B6: the mesh-ladder stage of THIS analysis and its gate results, from <outdir>/ladder_stage.json (written by
+    mesh_convergence.driver), else from the analysis-of-record pointer <outdir>/analysis_of_record.json; a run outside
+    the ladder says so (results are then not mesh-converged)."""
+    import html as _h
+    st = None
+    for f in ("ladder_stage.json", "analysis_of_record.json"):
+        pth = os.path.join(str(outdir), f)
+        if os.path.exists(pth):
+            try:
+                st = json.load(open(pth, encoding="utf-8")); break
+            except Exception:                                       # noqa: BLE001
+                st = None
+    if not st:
+        return ('<div class="note"><b>Model stage:</b> single <code>nlrha run</code> — not part of a <code>snl mesh-converge</code> ladder; the results are not mesh-converged '
+                '(docs/FIBRE_MESH_CONVERGENCE.md).</div>')
+    ga = st.get("gate_a") or {}; gb = st.get("gate_b") or {}
+    return ('<div class="%s"><b>Model stage (mesh ladder):</b> %s%s · locked: %s · Gate A (suite): %s · Gate B (force-controlled): %s%s</div>'
+            % ("note" if st.get("locked") else "banner", _h.escape(str(st.get("stage") or st.get("rung") or "?")),
+               (" (%s)" % _h.escape(str(st["label"]))) if st.get("label") else "", "yes" if st.get("locked") else "NO — " + _h.escape(str(st.get("status") or "ladder not converged")),
+               _h.escape(str(ga.get("reason") or ga.get("pass"))), _h.escape(str(gb.get("reason") or gb.get("pass"))),
+               (" · ladder status: %s" % _h.escape(str(st["status"]))) if st.get("status") else ""))
+
+
+def _ch16_source(ch16):
+    src = (ch16 or {}).get("_source") or {}
+    if not src:
+        return "repository nlrha/ch16_params.json"
+    return "%s %s (sha256 %s)%s" % (src.get("kind"), src.get("path"), str(src.get("sha256") or "")[:12], (" — " + src["note"]) if src.get("note") else "")
+
+
+def _damping_text(results, ch16):
+    """B16: what the Rayleigh stiffness term was applied to (from the run records; older runs: the legacy wording)."""
+    d = next((r.get("damping") for r in results if isinstance(r.get("damping"), dict) and r["damping"].get("text")), None)
+    xi = 100 * ch16["damping"]["xi_used"]
+    if d:
+        return d["text"]
+    return ("%.1f%% Rayleigh at T<sub>1</sub> and 0.2 T<sub>1</sub>: mass term on all nodes, a1 × initial stiffness on the damping region of the model "
+            "(results predate the B16 record — in fibre stages of earlier builds that region was every fibre element)" % xi)
+
+
+def _torsion_text(acc):
+    t = (acc or {}).get("accidental_torsion") or {}
+    if not t:
+        return "not applied (results predate the 16.3.4 option)"
+    s = "%s — placements run: %s" % (t.get("note") or "", ", ".join(t.get("placements_run") or ["centre"]))
+    if t.get("governing") and len(t.get("placements_run") or []) > 1:
+        s += "; governing placement %s (centre of mass shifted %.0f%% of the plan dimension, one direction at a time)" % (t["governing"], 100 * float(t.get("eccentricity_ratio") or 0.05))
+    if t.get("required") and len(t.get("placements_run") or []) <= 1:
+        s += " — <b>REQUIRED but not run: verdict INCOMPLETE</b>"
+    return s
+
+
+def _torsion_open_item(acc):
+    t = (acc or {}).get("accidental_torsion") or {}
+    if not t:
+        return "Accidental torsion (16.3.4) was not considered by this run (results predate the option); confirm the package has no Type 1 torsional irregularity."
+    if len(t.get("placements_run") or []) > 1:
+        return ("Accidental torsion (16.3.4) applied by five mass placements (centre, ±%.0f%% in X and in Y); the verdict is that of the governing placement %s (section 1a)."
+                % (100 * float(t.get("eccentricity_ratio") or 0.05), t.get("governing")))
+    return "Accidental torsion (16.3.4): %s; only the centre-of-mass placement was run%s." % (
+        t.get("note"), " — 16.3.4 requires the shifted placements, so the verdict is INCOMPLETE" if t.get("required") else "")
+
+
+def _collapse_text(ch16, acc):
+    c = (ch16 or {}).get("collapse_drift_stop") or {}
+    if not (c.get("apply") and c.get("drift")):
+        return "off (default): a record runs to its end; collapse shows as non-convergence or drift beyond the valid range"
+    n = ((acc or {}).get("verdict") or {}).get("n_collapse", 0)
+    return "on: a record is stopped when a storey drift exceeds %.3f and counted as an unacceptable response (%d record(s) stopped)" % (float(c["drift"]), n)
+
+
+def _fc_class_text(ch16, acc):
+    v = ((acc or {}).get("verdict") or {})
+    used = v.get("fc_action_classes") or {}
+    cfg = ((ch16 or {}).get("force_controlled") or {}).get("action_class") or {}
+    parts = []
+    if isinstance(used.get("columns"), dict) and used["columns"]:
+        parts.append("column elements: " + ", ".join("%d %s" % (n, k) for k, n in used["columns"].items()))
+    else:
+        parts.append("columns %s" % cfg.get("columns", "ordinary"))
+    for key in ("by_section", "by_group"):
+        for k, x in (cfg.get(key) or {}).items():
+            parts.append("%s %s" % (k, x))
+    if used.get("ebf_braces"):
+        parts.append("EBF braces %s" % used["ebf_braces"])
+    if used.get("source"):
+        parts.append("source: %s" % used["source"])
+    if used.get("B_mode") is not None:
+        parts.append("B = %s" % used["B_mode"])
+    pr = v.get("fc_per_record") or {}
+    s = "; ".join(parts)
+    if pr:
+        s += "; per-record exceedance counted as unacceptable: %s (%d record(s) exceed)" % ("yes" if pr.get("apply") else "NO (reported only)", pr.get("n_records_exceeding", 0))
+    return s
+
+
+def _gravity_system_open_item(acc):
+    g = (acc or {}).get("gravity_system")
+    if not g:
+        return "16.4.2.3 gravity-system elements: not checked by this run."
+    if g.get("error"):
+        return "16.4.2.3 gravity-system check failed to run (%s)." % g["error"]
+    items = list(g.get("open_items") or [])
+    head = ("16.4.2.3 gravity-system columns: %d element(s), worst H1-1 D/C %s at the mean response (section 5a)." % (
+        len(g.get("columns") or []), ("%.2f" % g["worst_DC"]) if g.get("worst_DC") is not None else "—"))
+    return " ".join([head] + items)
+
+
 def _gravity_text(ch16, grav_table, grav_split, acc):
     nlc = acc.get("no_live_case") or {}
     req = nlc.get("required", grav_split.get("no_live_case_needed"))
@@ -189,17 +306,28 @@ def write(outdir, pkg, ch16, prm, gm, results, acc, grav_table, grav_split, moda
         from pushover import params_schema as _PSn
         _nc = _PSn.not_collected_note(getattr(pkg, "root", None))
         H.append('<div class="banner">UNVERIFIED COMPONENT PARAMETERS — the hinge and brace backbones come from steltic_pushover/hinge_params.json (verified=false, ASCE 41 / AISC 342 placeholders). '
-                 '%s%s The Chapter 16 procedure itself (spectrum, period range, scaling, gravity, damping, acceptance rules) was read against the converted ASCE 7-22 text (pdf pp. 248–251).</div>'
+                 '%s%s</div>'
                  % ((_html.escape(_nc) + " ") if _nc else "",
                     "16.3.1 degradation: %s." % ("modelled for every component family" if deg["demonstrated"] else "NOT demonstrated — see section 1") if deg else
                     "Cyclic deterioration status unknown (results predate the 16.3.1 statement)."))
+    import html as _html2
+    # A25: the Chapter 16 rules are a one-time check of the converted text, not a run-time one
+    H.append('<div class="note">The Chapter 16 rules this tool applies (spectrum, period range, scaling, gravity, damping, acceptance) were checked ONCE against the '
+             'converted ASCE 7-22 text (pdf pp. 248–251, 2026-09-04; re-checks 2026-12-11, plans nlms-ADM-001 and nlfix-nlrha-001) — they are not re-read at run time. '
+             'Rule file: %s.</div>' % _html2.escape(_ch16_source(ch16)))
     H.append('<div class="note"><b>Not for construction.</b> Prototype output produced by an AI-driven tool. Chapter 16 also requires the Chapter 12 linear analysis (16.1.2 — the Steltic package) and independent design review (16.5). Every result must be independently checked and sealed by a licensed professional engineer.</div>')
 
+    H.append(stage_banner_html(outdir))                              # B6: mesh-ladder stage and gates of this analysis (or "single run")
     H.append("<h2>1. Verdict</h2><table><tr><th>16.4 criterion</th><th>Result</th><th>Clause · pdf p.</th></tr>")
     H.append("<tr><td>Suite (16.2.2: ≥ 11 motions)</td><td>%d of %d records run · %d completed · %d failed to converge · %d incomplete (time-out) · %d not run %s</td><td>16.2.2 · 249</td></tr>"
              % (v["n_records"], v.get("n_suite", v["n_records"]), v.get("n_completed", v["n_records"]), v.get("n_nonconvergence", 0), v.get("n_incomplete", 0), v.get("n_not_run", 0),
                 _tag(not (v.get("n_incomplete") or v.get("n_not_run") or v.get("n_suite", 11) < ch16["n_motions"]["min"]), "complete", "incomplete")))
-    H.append("<tr><td>Unacceptable responses (16.4.1.1)</td><td>%d of %d records · allowed %d %s</td><td>16.4.1.1 · 250</td></tr>" % (v["n_unacceptable"], v["n_records"], v["unacceptable_allowed"], _tag(v["unacceptable_ok"])))
+    fpr = v.get("fc_per_record") or {}
+    H.append("<tr><td>Unacceptable responses (16.4.1.1)</td><td>%d of %d records · allowed %d %s%s</td><td>16.4.1.1 · 250</td></tr>" % (v["n_unacceptable"], v["n_records"], v["unacceptable_allowed"], _tag(v["unacceptable_ok"]),
+             ("<br><small>item 3 (B1): %d record(s) exceed a Critical / Ordinary force-controlled capacity with their own peak demand — %s</small>"
+              % (fpr.get("n_records_exceeding", 0), "counted as unacceptable" if fpr.get("apply") else "<b>reported, not counted</b> (per_record_unacceptable.apply = false)")) if fpr else ""))
+    for sc in v.get("suite_checks") or []:                          # B18: 16.2.3.2 / 16.2.4 in the verdict
+        H.append("<tr><td>Ground-motion suite (%s)</td><td>%s %s</td><td>%s</td></tr>" % (sc["clause"], sc["text"], _tag(sc["ok"]) if sc["in_verdict"] else "<small>(reported only)</small>", sc["clause"]))
     bdl = acc["limits"].get("by_dir") or {}
     if bdl:                                                         # NL-R2-17: mixed systems -- each direction against its own limit
         mx = {d: max([st["mean_%s" % d] for st in acc["story"] if st.get("mean_%s" % d) is not None], default=None) for d in ("X", "Y")}
@@ -227,7 +355,21 @@ def write(outdir, pkg, ch16, prm, gm, results, acc, grav_table, grav_split, moda
     H.append("<tr><td>Gravity without live load, 1.0 D (16.3.2)</td><td>%s</td><td>16.3.2 · 250</td></tr>"
              % ("not required (exception applies)" if not nlc.get("required") and not nlc.get("run") else
                 ("run: %s" % _verdict_tag(nlc["verdict"])) if nlc.get("run") else '<span class="ng">REQUIRED, NOT RUN</span>'))
+    gsy = acc.get("gravity_system")
+    if gsy:                                                         # B20
+        H.append("<tr><td>Gravity-system elements at the mean response (columns off the SFRS: H1-1, φ %.2f)</td><td>%d column element(s) · worst D/C %s %s%s</td><td>16.4.2.3 · 251</td></tr>"
+                 % (gsy.get("phi", 0.9), len(gsy.get("columns") or []), _num(gsy.get("worst_DC")), _tag(gsy.get("ok")) if gsy.get("ok") is not None else "<small>(not evaluated)</small>",
+                    "".join("<br><small>%s</small>" % x for x in gsy.get("open_items") or [])))
+    tor = acc.get("accidental_torsion") or {}
+    if tor:                                                         # B8
+        H.append("<tr><td>Accidental torsion (16.3.4)</td><td>%s</td><td>16.3.4 · 250</td></tr>" % _torsion_text(acc))
     H.append("<tr><td><b>Overall</b></td><td><b>%s</b></td><td>16.4</td></tr></table>" % _verdict_tag(v))
+    if len(tor.get("per_placement") or []) > 1:                     # B8: suite statistics per mass placement
+        H.append("<h3>1a. Suite statistics per mass placement (16.3.4)</h3><table><tr><th>Placement</th><th>verdict</th><th>unacceptable</th><th>max mean drift</th><th>worst FC D/C</th></tr>")
+        for q in tor["per_placement"]:
+            H.append("<tr><td>%s%s</td><td>%s</td><td>%s of %s</td><td>%s</td><td>%s</td></tr>" % (q["placement"], " <b>(governing)</b>" if q["placement"] == tor.get("governing") else "",
+                     q["status"], q["n_unacceptable"], q["n_records"], _pct(q.get("mean_drift_max")), _num(q.get("worst_FC_DC"))))
+        H.append("</table>")
     if x2.get("used"):        # NL-R2-16: the use of 16.4.2.1 Exception 2 is stated on the face of the report
         H.append('<div class="note"><b>ASCE 7-22 16.4.2.1 Exception 2 was used</b> (user decision, 7 Oct 2026) for the axial force of these columns, which is limited by the yield '
                  'mechanism of the beams / braces framing into their column lines: %s. For them the verdict is Eqs. (16.4-3) / (16.4-4) with E<sub>mc</sub> (load factor 1.0) in place of '
@@ -261,13 +403,15 @@ def write(outdir, pkg, ch16, prm, gm, results, acc, grav_table, grav_split, moda
                            "Table 12.2-1 row of the package" + (" for each direction (not used by the Chapter 16 analysis itself)" if bd else "")),
                           ("T<sub>1X</sub> / T<sub>1Y</sub> of hinge model (s)", "%.3f / %.3f" % (modal["T1x"], modal["T1y"]), "eigen, 16.2.3.1"),
                           ("Period range for scaling (s)", "%.2f – %.2f" % (gm["T_lower"], gm["T_upper"]), "16.2.3.1: ≤0.2 T<sub>min</sub> & 90% mass … ≥ 2 T<sub>max</sub>"),
-                          ("Viscous damping", "%.1f%% Rayleigh at T<sub>1</sub> and 0.2 T<sub>1</sub> (elastic elements + mass)" % (100 * ch16["damping"]["xi_used"]), "16.3.5 (≤ 2.5%)"),
+                          ("Viscous damping", _damping_text(results, ch16), "16.3.5 (≤ 2.5%)"),
                           ("Gravity in the analysis", _gravity_text(ch16, grav_table, grav_split, acc), "16.3.2, 16.3.3"),
                           ("Numerical damping of the integrator", _alg_damping_text(results, ch16), "16.3.5 (disclosure)"),
                           ("Story drift", "absolute difference of the deflections of vertically aligned points at the top and bottom of each story (every plan point of the level above paired with the same point on the nearest level below; double-height spaces divided by their own height); maximum over the points"
                            + ("" if not any(r.get("drift_note") for r in results) else " — <b>these results predate it: drifts recomputed from the recorded master frames (rigid-body kinematics, frame sampling)</b>"), "16.4.1.2"),
                           ("P-Δ", "column P-Δ transforms retained from the design model; gravity on all column nodes", "16.3.3"),
-                          ("Accidental torsion", "not applied (no Type 1 irregularity declared in the package)", "16.3.4")):
+                          ("Accidental torsion", _torsion_text(acc), "16.3.4"),
+                          ("Collapse drift stop", _collapse_text(ch16, acc), "16.4.1.1 (option, B17)"),
+                          ("Force-controlled action classes", _fc_class_text(ch16, acc), "11.2 / 16.4.2.1 (B1)")):
         H.append("<tr><td>%s</td><td>%s</td><td>%s</td></tr>" % (lab, val, src))
     H.append("</table>")
 
@@ -336,9 +480,10 @@ def write(outdir, pkg, ch16, prm, gm, results, acc, grav_table, grav_split, moda
             H.append("<tr><td>%s hinge</td><td>%s</td><td>%d</td><td>%d</td><td>%.4f rad</td><td>%.4f</td><td>%.4f</td><td>%.2f</td><td>%.2f</td></tr>"
                      % (r["kind"] + (" (%s axis)" % r["axis"] if r.get("axis") else ""), r["section"], r["z_in"], r["n"], r["Qu_rad"], r["CP"], r["b"], r["DC_CP"], r["DC_valid"]))
     c39 = c3_9_setting(acc.get("verdict"))
-    H.append("</table><h3>Force-controlled — columns: axial (critical); %s (φ = 0.9, B = 1.0, F<sub>y</sub> from the component parameters)</h3>"
-             % ("concurrent flexure only where it is force-controlled (AISC 360-22 H1-1 with the 16.4 demand); deformation-controlled flexure: 16.4.2.2" if c39 == "informative"
-                else "with concurrent flexure (AISC 360-22 H1-1 ≡ AISC 342-22 C3-9/C3-12/C3-13; column_flexure_interaction = verdict)"))
+    H.append("</table><h3>Force-controlled — columns: axial; %s (%s; F<sub>y</sub> from the component parameters)</h3>"
+             % (("concurrent flexure only where it is force-controlled (AISC 360-22 H1-1 with the 16.4 demand); deformation-controlled flexure: 16.4.2.2" if c39 == "informative"
+                else "with concurrent flexure (AISC 360-22 H1-1 ≡ AISC 342-22 C3-9/C3-12/C3-13; column_flexure_interaction = verdict)"),
+                _fc_phi_heading(acc)))
     H.append("<table><tr><th>Section</th><th>elev. (in)</th><th>P<sub>u</sub> / P<sub>ns</sub> (kip)</th><th>P<sub>r</sub> (16.4-1) / T<sub>r</sub> (16.4-2)</th><th>φP<sub>n</sub> (E3) · KL/r</th>"
              "<th>M<sub>u</sub> major · minor (k-in)</th><th>flexure major · minor (class / model)</th><th>M capacity major · minor</th><th>default D/C axial · H1 comp · H1 tens · C3-10 → default D/C</th>"
              "<th>AISC 342-22 C3.4a.2b (C3-9, m = 1) · C3-10 — %s</th>"
@@ -374,8 +519,9 @@ def write(outdir, pkg, ch16, prm, gm, results, acc, grav_table, grav_split, moda
                     r.get("governing", "") + "".join("<br><span class='ng'>%s</span>" % f for f in (r.get("flags") or []))))
     H.append("</table>")
     if acc.get("force_controlled_ebf_braces"):                     # NL-R2-22
-        H.append("<h3>Force-controlled — EBF braces: axial (critical, AISC 341-22 Table A-1.7.3; AISC 342-22 E2.4a(b)), modelled elastic; "
-                 "φ = 0.9 (AISC 360-22 E3 on the design buckling length / D2 tension yielding), B = 1.0</h3>")
+        _eb = acc["force_controlled_ebf_braces"][0]
+        H.append("<h3>Force-controlled — EBF braces: axial (%s, AISC 341-22 Table A-1.7.3; AISC 342-22 E2.4a(b)), modelled elastic; "
+                 "φ = %.2f (AISC 360-22 E3 on the design buckling length / D2 tension yielding), B = 1.0</h3>" % (_eb.get("action_class", "critical"), float(_eb.get("phi", 0.9))))
         H.append("<table><tr><th>Section</th><th>elev. (in)</th><th>P<sub>u</sub> comp / tens · P<sub>ns</sub> (kip)</th><th>P<sub>r</sub> (16.4-1) / T<sub>r</sub> (16.4-2)</th>"
                  "<th>φP<sub>n</sub> · L<sub>c</sub> (in) · KL/r</th><th>φF<sub>y</sub>A<sub>g</sub></th><th>D/C · governing</th></tr>")
         for r in acc["force_controlled_ebf_braces"]:
@@ -412,6 +558,18 @@ def write(outdir, pkg, ch16, prm, gm, results, acc, grav_table, grav_split, moda
              'A deformation-controlled axis modelled elastic (the minor axis of concentrated-hinge columns when column_flexure.minor_axis_hinge = false) whose moment exceeds M<sub>CE</sub> is flagged: the model cannot represent that yielding (16.3.1). '
              'Peaks of P, M<sub>major</sub> and M<sub>minor</sub> are taken independently per record (not concurrent) — conservative.%s</p>'
              % ((" Notes: " + "; ".join(acc["fc_notes"])) if acc.get("fc_notes") else ""))
+    if gsy and gsy.get("columns"):                                  # B20
+        H.append("<h3>5a. Gravity-system elements (16.4.2.3) — mean over the acceptable records of the record-peak concurrent compression state, AISC 360-22 H1-1, φ %.2f, B = 1</h3>" % gsy.get("phi", 0.9))
+        H.append("<table><tr><th>Section</th><th>x · y · z (in)</th><th>records</th><th>P mean (kip)</th><th>M major · minor mean (k-in)</th><th>φP<sub>n</sub></th><th>φM<sub>n</sub> major · minor</th><th>D/C</th></tr>")
+        for r in sorted(gsy["columns"], key=lambda r: -(r["DC"] or 0))[:40]:
+            H.append("<tr><td>%s</td><td>%.0f · %.0f · %.0f</td><td>%d</td><td>%s</td><td>%s · %s</td><td>%s</td><td>%s · %s</td><td>%s %s</td></tr>"
+                     % (r["section"], r["x_in"], r["y_in"], r["z_in"], r["n_records"], _num(r["P_mean"], "%.0f"), _num(r["Mmaj_mean"], "%.0f"), _num(r["Mmin_mean"], "%.0f"),
+                        _num(r["phiPn"], "%.0f"), _num(r["phiMnx"], "%.0f"), _num(r["phiMny"], "%.0f"), _num(r["DC"]), _tag(r["ok"], "ok", "NG")))
+        H.append("</table>")
+        if gsy.get("beams"):
+            H.append("<p>Gravity beams (released at both ends): mean storey drift as the shear-connection rotation demand — %s.</p>" % "; ".join(
+                "storey %d: %d beam(s), %s%s" % (b["story"], b["n_beams"], _pct(b["rotation_demand_rad"]), (" vs %.3f rad %s" % (b["capacity_rad"], _tag(b["ok"]))) if b.get("capacity_rad") else "")
+                for b in gsy["beams"]))
     if nlc.get("run"):
         vn = nlc["verdict"]
         H.append("<h3>Analysis without live load (1.0 D, 16.3.2)</h3><table><tr><th>Criterion</th><th>Result</th></tr>")
@@ -446,7 +604,9 @@ def write(outdir, pkg, ch16, prm, gm, results, acc, grav_table, grav_split, moda
                "Gravity follows the framed floor plate (bays rebuilt from the package geometry, each bay lumped to its column corners; girder gravity moments are not modelled); the no-live-load case (16.3.2) is %s here%s." % (
                    "required" if nlc.get("required", grav_split["no_live_case_needed"]) else "not required (exception: Σ0.5L ≤ 25% ΣD and L<sub>0</sub> &lt; 100 psf over ≥ 75% of the area)",
                    (" and " + ("was run" if nlc.get("run") else "was NOT run — the verdict cannot be ACCEPTABLE")) if nlc.get("required", grav_split["no_live_case_needed"]) else ""),
-               "Accidental torsion is not applied (16.3.4 — only where a Type 1 irregularity exists); inherent eccentricity is whatever the diaphragm master/mass placement in the package gives.",
+               _torsion_open_item(acc),
+               "Force-controlled action classes (11.2, 16.4.2.1) are a USER DECISION: %s. The 11.2 definitions make a column whose failure would collapse several bays or storeys a Critical action; phi is 0.90 for the steel strengths either way (AISC 360-22), so the class changes the verdict only where an action is classed Noncritical (phi 1.0, not counted per record)." % _fc_class_text(ch16, acc),
+               _gravity_system_open_item(acc),
                ("16.4.2.1 Exception 2 was applied to the axial force of %d column group(s) (%s) on the user's decision (7 Oct 2026); the engineer of record and the 16.5 reviewer must accept that these actions are limited by the yield mechanism and the E<sub>mc</sub> basis (section 5)."
                 % (x2["n_columns"], "; ".join(x2.get("members") or [])) if x2.get("used") else "16.4.2.1 Exception 2 was not used for any column (none qualified or it is switched off)."),
                "Force-controlled column check: AISC 360 E3 / F2–F6 / H1-1 nominal strengths computed here (F<sub>y</sub> = %s ksi from the component parameters, unbraced lengths from the HR design's column bracing where design/calc_package.json gives them, otherwise K = 1 and L<sub>b</sub> = column length, C<sub>b</sub> = 1); connections, splices and base plates are not checked." % (((prm.get("material") or {}).get("Fy_ksi")) or 50),

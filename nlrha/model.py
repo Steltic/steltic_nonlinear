@@ -86,9 +86,13 @@ def build(pkg, prm, ch16, PG, member_nseg=None, plasticity=None):
         prm["_used_unverified"] = prm_b.get("_used_unverified") or prm.get("_used_unverified") or {}
     stats["degradation_16_3_1"] = degradation_statement(prm, stats)
     stats["lambda_summary"] = lambda_summary(hinges)                 # NL-R2-05: the Lambda values the run built
-    # Fibre: all forceBeamColumn tags for Rayleigh region. IMK: elastic_ele_tags (RBS extras) or pack tags.
+    # B16: fibre stages -- the forceBeamColumn elements are NONLINEAR; their Rayleigh stiffness term is set by
+    # set_damping(nonlinear_eles=stats["fibre_eles"], term=...) (default committed stiffness), and only the truly elastic
+    # elements of the fibre model (if any) take a1 x initial stiffness. Earlier builds put a1 x INITIAL stiffness on every
+    # fibre element (damping forces of the initial stiffness on yielding elements). IMK: elastic_ele_tags (RBS extras) or
+    # the elastic interiors.
     if stats.get("plasticity") == "fibre" and stats.get("fibre_eles"):
-        elastic_eles = list(stats["fibre_eles"])
+        elastic_eles = [t for t in (stats.get("elastic_ele_tags") or []) if t not in set(stats["fibre_eles"])]
     elif stats.get("elastic_ele_tags"):
         elastic_eles = list(stats["elastic_ele_tags"])
     else:
@@ -271,11 +275,135 @@ def _modal_n(md, nmodes, dense=True):
     return dict(modes=modes, T1x=T1x, T1y=T1y, T90=T90, cum_x=cx, cum_y=cy)
 
 
-def set_damping(xi, T1, elastic_eles, T_upper_ratio=0.2):
+FIBRE_STIFFNESS_TERMS = ("committed", "initial", "none")
+
+
+def set_damping(xi, T1, elastic_eles, T_upper_ratio=0.2, nonlinear_eles=None, term="committed"):
     """Rayleigh damping xi at T1 and at 0.2 T1; mass-proportional on all nodes, initial-stiffness-proportional only
-    on the elastic beam-column elements (the rigid hinge springs would otherwise attract spurious damping forces)."""
+    on the elastic beam-column elements (the rigid hinge springs would otherwise attract spurious damping forces).
+
+    B16: `nonlinear_eles` (the forceBeamColumn elements of a fibre stage) take the stiffness term `term`:
+    committed (default; a1 x committed tangent stiffness -- a yielding element no longer carries the damping forces of
+    its initial stiffness), initial (a1 x initial stiffness, the behaviour of earlier builds), none (mass term only)."""
+    term = str(term or "committed").lower()
+    if term not in FIBRE_STIFFNESS_TERMS:
+        raise ValueError("damping.fibre_stiffness_term must be one of %s, not %r" % (FIBRE_STIFFNESS_TERMS, term))
     w1 = 2 * math.pi / T1; w2 = 2 * math.pi / (T_upper_ratio * T1)
     a0 = xi * 2 * w1 * w2 / (w1 + w2); a1 = xi * 2 / (w1 + w2)
     ops.rayleigh(a0, 0.0, 0.0, 0.0)                              # mass-proportional, whole model
-    ops.region(99, "-ele", *elastic_eles, "-rayleigh", 0.0, 0.0, a1, 0.0)   # K_init-proportional, elastic elements only
-    return dict(xi=xi, a0=a0, a1=a1, T1=T1, T2=T_upper_ratio * T1)
+    if elastic_eles:
+        ops.region(99, "-ele", *elastic_eles, "-rayleigh", 0.0, 0.0, a1, 0.0)   # K_init-proportional, elastic elements only
+    nl = list(nonlinear_eles or [])
+    if nl and term != "none":
+        ops.region(98, "-ele", *nl, "-rayleigh", 0.0, 0.0, (a1 if term == "initial" else 0.0), (a1 if term == "committed" else 0.0))
+    return dict(xi=xi, a0=a0, a1=a1, T1=T1, T2=T_upper_ratio * T1, n_elastic=len(elastic_eles or []), n_nonlinear=len(nl),
+                nonlinear_term=(term if nl else None),
+                text=("Rayleigh %.1f%% at T1 and 0.2 T1: mass term on all nodes; a1 x initial stiffness on %d elastic element(s)%s"
+                      % (100 * xi, len(elastic_eles or []),
+                         ("; nonlinear fibre elements (%d): %s" % (len(nl), {"committed": "a1 x committed tangent stiffness",
+                                                                                 "initial": "a1 x INITIAL stiffness (earlier builds)",
+                                                                                 "none": "mass term only"}[term])) if nl else "")))
+
+
+# --------------------------------------------------------------------------- B8: accidental torsion (16.3.4)
+MASS_PLACEMENTS = ("centre", "+X", "-X", "+Y", "-Y")
+
+
+def torsion_screen(pkg):
+    """B8: the package's torsional-irregularity declaration -- design/calc_package.json framework_screen.torsion (the HR
+    engine's Table 12.3-1 Type 1 screen). Returns dict(declared=True|False|None, classification, source); None = the
+    package carries no screen (unknown)."""
+    calc = getattr(pkg, "calc", None) or {}
+    t = (calc.get("framework_screen") or {}).get("torsion") or {}
+    cls = t.get("classification")
+    if cls is None:
+        return dict(declared=None, classification=None, source="no torsion screen in design/calc_package.json")
+    return dict(declared=str(cls).strip().lower().startswith("type 1"), classification=str(cls),
+                TIR_X=t.get("TIR_X"), TIR_Y=t.get("TIR_Y"), source="design/calc_package.json framework_screen.torsion")
+
+
+def torsion_plan(pkg, ch16, override=None):
+    """B8 (grounded: plan nlfix-nlrha-001 q10): which mass placements the suite runs. ch16 torsion.accidental.mode (or
+    `override` from --accidental-torsion): auto = the five placements where the package declares a Type 1 torsional
+    irregularity (16.3.4 requires the accidental eccentricity there), else the centre only; on = always the five;
+    off = the centre only (where 16.3.4 requires it, the verdict is then INCOMPLETE). Returns dict(placements, required,
+    mode, screen, note)."""
+    acc = ((ch16 or {}).get("torsion") or {}).get("accidental") or {}
+    mode = str(override or acc.get("mode") or "auto").lower()
+    if mode not in ("auto", "on", "off"):
+        raise ValueError("accidental torsion mode must be auto, on or off, not %r" % mode)
+    scr = torsion_screen(pkg)
+    required = scr["declared"] is True
+    run5 = mode == "on" or (mode == "auto" and required)
+    note = ("Type 1 torsional irregularity declared by the package (%s): 16.3.4 accidental eccentricity required" % scr["classification"] if required else
+            ("no Type 1 torsional irregularity declared (%s)" % scr["classification"] if scr["declared"] is False else
+             "the package carries no torsional-irregularity screen -- 16.3.4 applicability not established (engineer to confirm)"))
+    return dict(placements=list(MASS_PLACEMENTS) if run5 else ["centre"], required=required, mode=mode, screen=scr,
+                ratio=float(acc.get("eccentricity_ratio", 0.05)), note=note)
+
+
+def _barycentric(P, a, b, c):
+    (x, y), (x1, y1), (x2, y2), (x3, y3) = P, a, b, c
+    d = (y2 - y3) * (x1 - x3) + (x3 - x2) * (y1 - y3)
+    if abs(d) < 1e-9:
+        return None
+    l1 = ((y2 - y3) * (x - x3) + (x3 - x2) * (y - y3)) / d
+    l2 = ((y3 - y1) * (x - x3) + (x1 - x3) * (y - y3)) / d
+    return l1, l2, 1.0 - l1 - l2
+
+
+def shift_level_masses(pkg, placement, ratio=0.05, verbose=False):
+    """B8: displace the centre of mass of every diaphragm level by `ratio` x the level's plan dimension parallel to the
+    shift (16.3.4), on the built OpenSees model (after build(), before gravity / modal). The level's translational mass
+    M is moved from its mass node to three slave nodes of the level whose triangle contains the shifted centre P
+    (barycentric weights: total M and centre of mass exactly at P); the rotational mass of the mass node becomes
+    J - sum w_i |r_i - P|^2, so the polar inertia about the (shifted) centre stays J (the mass distribution is translated,
+    not reshaped). Returns [per-level dict] for the report. 'centre' changes nothing."""
+    from pushover import nonlinear_model as NM
+    if placement in (None, "centre", "center"):
+        return []
+    ax = 0 if placement[1] == "X" else 1
+    sgn = 1.0 if placement[0] == "+" else -1.0
+    out = []
+    for k, z, master, slaves in NM.levels(pkg):
+        lm = NM.level_mass(pkg, master, slaves)
+        if lm["m"] <= 0:
+            continue
+        node = lm["node"]
+        m0 = list(ops.nodeMass(node)) + [0.0] * 6                    # the BUILT model's mass (the builder may rebalance it)
+        Mn, Jn = float(m0[0]), float(m0[5])
+        if Mn <= 0:
+            continue
+        xs = [pkg.model.nodes[s][0] for s in slaves]; ys = [pkg.model.nodes[s][1] for s in slaves]
+        dim = (max(xs) - min(xs)) if ax == 0 else (max(ys) - min(ys))
+        e = sgn * ratio * dim
+        e_node = e * lm["m"] / Mn                                     # other mass-carrying nodes of the level stay: the level centre moves by e
+        xn, yn = pkg.model.nodes[node][0], pkg.model.nodes[node][1]
+        P = (xn + (e_node if ax == 0 else 0.0), yn + (e_node if ax == 1 else 0.0))
+        pts = sorted(((pkg.model.nodes[s][0], pkg.model.nodes[s][1], s) for s in slaves if s != node),
+                     key=lambda q: (q[0] - P[0]) ** 2 + (q[1] - P[1]) ** 2)[:10]
+        best = None
+        for i in range(len(pts)):
+            for j in range(i + 1, len(pts)):
+                for l in range(j + 1, len(pts)):
+                    w = _barycentric(P, pts[i][:2], pts[j][:2], pts[l][:2])
+                    if w is None or min(w) < -1e-9:
+                        continue
+                    I = sum(wi * ((q[0] - P[0]) ** 2 + (q[1] - P[1]) ** 2) for wi, q in zip(w, (pts[i], pts[j], pts[l])))
+                    if best is None or I < best[0]:
+                        best = (I, w, (pts[i][2], pts[j][2], pts[l][2]))
+        if best is None:
+            raise RuntimeError("accidental torsion: the shifted centre of mass of level %d (%s) lies outside the slave nodes of its diaphragm" % (k, placement))
+        I_pts, w, tags = best
+        J_new = Jn - Mn * I_pts
+        if J_new < 0:
+            raise RuntimeError("accidental torsion: level %d cannot keep its polar inertia with point masses at nodes %s" % (k, tags))
+        ops.mass(node, 0.0, 0.0, m0[2], m0[3], m0[4], J_new)
+        for wi, t in zip(w, tags):
+            mt = list(ops.nodeMass(t)) + [0.0] * 6
+            ops.mass(t, mt[0] + wi * Mn, mt[1] + wi * Mn, mt[2], mt[3], mt[4], mt[5])
+        out.append(dict(level=k, z_in=z, placement=placement, e_in=e, dim_in=dim, xc=lm["xc"], yc=lm["yc"], P=list(P), nodes=list(tags),
+                        weights=[round(x, 4) for x in w], M=Mn, J=Jn, J_node=J_new))
+        if verbose:
+            print("[16.3.4] level %d: centre of mass %s by %.1f in (5%% of %.0f in) -> mass to nodes %s" % (k, placement, abs(e), dim, list(tags)), flush=True)
+    return out
