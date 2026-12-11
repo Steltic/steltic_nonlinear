@@ -25,6 +25,13 @@ def _load(args):
     except ValueError as ex:
         sys.exit(str(ex))
     print("[16] Chapter 16 rules:", C16.source_text(ch16))
+    tr = getattr(args, "truncated_record", None)                  # timelimit: how a record stopped at the time limit counts
+    if tr:
+        ch16["unacceptable_response"]["truncated_record"] = tr
+        ch16["unacceptable_response"]["truncated_record_source"] = "--truncated-record %s" % tr
+    from . import acceptance as _AC
+    print("[16] a record stopped at the time limit / step budget:", _AC.truncated_record_policy(ch16),
+          "(ch16 unacceptable_response.truncated_record%s)" % ((" <- --truncated-record") if tr else ""))
     b = pkg.basis
     if b.SDS is None or b.SD1 is None:
         sys.exit("design basis incomplete (SDS/SD1) -- add cfg.py to the package")
@@ -657,8 +664,8 @@ def _viewer(out, pkg, prm, ch16, gm, results, acc, modal, xi, pp):
 
 
 def _wall_budget_arg(v):
-    """--record-budget-s: None / 'auto' -> 'auto' (NL-R2-15: scaled to the record window and the model size; an explicit
-    SNL_NLRHA_RECORD_BUDGET_S still wins when the option is absent), a number -> fixed seconds, 0 -> unlimited."""
+    """--record-budget-s / --time-limit-s: None -> SNL_NLRHA_RECORD_BUDGET_S, else numerics.time_limit_s, else 7200 s (timelimit,
+    run.record_wall_budget); 'auto' -> NL-R2-15 scaling; a number -> fixed seconds, 0 -> unlimited."""
     if v is None:
         return None
     if str(v).strip().lower() == "auto":
@@ -720,6 +727,9 @@ def main(argv=None):
         p.add_argument("--risk-category", help="I, II, III or IV (default: read from cfg.py, else from Ie)")
         p.add_argument("--ch16", help="B36: job copy of nlrha/ch16_params.json (must contain every rule of the repository file); "
                                       "default = the repository file. The copy used is recorded in the report and the package")
+        p.add_argument("--truncated-record", choices=["unacceptable", "score_peaks", "incomplete"], default=None,
+                       help="timelimit: a record stopped at the time limit / step budget -- unacceptable (default from ch16: counted as a 16.4.1.1 "
+                            "unacceptable response, conservative), score_peaks (scored on its peaks so far), incomplete (earlier builds)")
         if name == "run":
             p.add_argument("--accidental-torsion", default=None, choices=["auto", "on", "off"],
                            help="B8 (16.3.4): mass placements -- auto (default, ch16 torsion.accidental.mode): centre +-5%% X/Y shifts where the "
@@ -782,9 +792,10 @@ def main(argv=None):
             p.add_argument("--no-live-case", default="auto", choices=["auto", "run", "skip"],
                            help="16.3.2 analysis without live load (1.0 D): auto = run it when the exception does not apply (default); run = always; "
                                 "skip = never (the verdict then cannot be ACCEPTABLE when the case is required)")
-            p.add_argument("--record-budget-s", default=None, help="wall-time budget per record: 'auto' (default; NL-R2-15: max(4 h, 6e-4 s x "
-                           "nominal steps x model nodes), so it grows with the record length, the time step and the model) or seconds (0 = none). "
-                           "A record that runs out is reported 'incomplete (time-out)', never as non-convergence")
+            p.add_argument("--record-budget-s", "--time-limit-s", dest="record_budget_s", default=None,
+                           help="wall-clock limit per record analysis (timelimit): seconds (default numerics.time_limit_s, else 7200; 0 = none) or "
+                                "'auto' (NL-R2-15: max(4 h, 6e-4 s x nominal steps x model nodes)). A record stopped at the limit is scored on its "
+                                "peaks so far and handled per ch16 unacceptable_response.truncated_record (default: counted as an unacceptable response)")
             p.add_argument("--step-budget", type=float, default=40.0, help="analyze-call budget per record, as a multiple of its nominal step count (0 = none)")
             p.add_argument("--resume", action="store_true", help="NL-R2-26: reuse the per-record results already saved in <out>/records/r<i>.pkl (each record "
                            "is saved as soon as it finishes) when their inputs match, and run only the missing records -- after a restart of the machine")

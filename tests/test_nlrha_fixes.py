@@ -256,14 +256,15 @@ def test_crawl_abort_is_incomplete_not_nonconvergence():
     assert AC.record_status(dict(converged=False, reason="crawl abort at t=12.3 s (41 fallback micro-advances)")) == "incomplete"
     assert AC.record_status(dict(converged=False, reason="non-convergence at t=3.0 s")) == "nonconvergence"
     res = [_rec(i) for i in range(10)] + [_rec(10, status="incomplete", drift=0.005)]
-    acc = _eval(res, planned=[dict(record="R%d" % i) for i in range(11)], rc="III")
+    legacy = _ch16(); legacy["unacceptable_response"]["truncated_record"] = "incomplete"     # timelimit: earlier builds' reading
+    acc = _eval(res, planned=[dict(record="R%d" % i) for i in range(11)], rc="III", ch16=legacy)
     v = acc["verdict"]
     assert v["n_unacceptable"] == 0 and v["n_incomplete"] == 1 and v["status"] == "INCOMPLETE" and v["overall"] is False
     p = acc["per_record"][-1]
     assert p["incomplete"] and p["peak_drift"] is None and p["peak_drift_lower_bound"] == pytest.approx(0.005)
     # a partial history that already exceeds 150% of the limit is unacceptable on its own (lower bound)
     res[-1] = _rec(10, status="incomplete", drift=0.08)
-    acc = _eval(res, planned=[dict(record="R%d" % i) for i in range(11)], rc="III")
+    acc = _eval(res, planned=[dict(record="R%d" % i) for i in range(11)], rc="III", ch16=legacy)
     assert acc["per_record"][-1]["unacceptable"] and acc["verdict"]["status"] == "NOT ACCEPTABLE"
 
 

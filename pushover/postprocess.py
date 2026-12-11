@@ -38,9 +38,20 @@ SHORT_STRENGTH = "strength_loss"            # V fell to 0.8 Vmax before delta_t 
 SHORT_COMPONENT = "component_limit"         # gravity hinges at rotation b before delta_t -> TARGET NOT REACHED, NOT ACCEPTABLE
 SHORT_NUMERICAL = "numerical"               # solver stopped with V > 0.8 Vmax -> NOT EVALUATED
 SHORT_DRIFT_CAP = "drift_cap"               # --max-drift reached first -> NOT EVALUATED
+SHORT_TIME_LIMIT = "time_limit"             # timelimit: stopped at the time limit / as stuck before delta_t -> TARGET NOT REACHED,
+                                            # NOT ACCEPTABLE (user decision 2026-12-11: the state at the limit is the result)
 
 
-def target_shortfall(run, disp):
+def time_limit_shortfall_policy(prm) -> str:
+    """timelimit: numerics.time_limit_shortfall -- 'fail' (default, user decision 2026-12-11: the state at the limit is the
+    result, so a target not reached is NOT ACCEPTABLE) or 'not_evaluated' (treated like a numerical stop)."""
+    v = str(((prm or {}).get("numerics") or {}).get("time_limit_shortfall", "fail")).strip().lower()
+    if v not in ("fail", "not_evaluated"):
+        raise ValueError("numerics.time_limit_shortfall must be 'fail' or 'not_evaluated', not %r" % v)
+    return v
+
+
+def target_shortfall(run, disp, time_limit_policy="fail"):
     """None when the recorded push reached `disp`; otherwise why it did not (NL-R2-24). A stop before delta_t is a
     genuine strength loss / mechanism only when the curve shows it: V at or below 0.8 Vmax after the peak (the
     FEMA P-695 / tail criterion used for delta_u) or gravity hinges at rotation b (tail status component_limit) at a
@@ -63,6 +74,13 @@ def target_shortfall(run, disp):
         return dict(base, kind=SHORT_COMPONENT, u_event_in=float(tail["u_component_limit"]),
                     text="gravity-carrying hinges reached rotation b (loss of gravity capacity) at roof u = %.2f in < delta_t %.2f in"
                          % (float(tail["u_component_limit"]), disp))
+    stopped_by = (run.get("tail") or {}).get("stopped_by")
+    if stopped_by in ("time_limit", "stalled"):                    # timelimit
+        return dict(base, kind=(SHORT_TIME_LIMIT if time_limit_policy == "fail" else SHORT_NUMERICAL), stopped_by=stopped_by,
+                    time_limit_policy=time_limit_policy,
+                    text="%s at %.2f in roof (V/Vmax = %.3f) before the target displacement delta_t %.2f in -- the state at the "
+                         "limit is the result: target not reached" % ("stopped at the time limit" if stopped_by == "time_limit" else "stopped as stuck",
+                                                                      base["u_end_in"], r_end, disp))
     if str(run.get("stop_reason", "")).startswith("reached max"):
         return dict(base, kind=SHORT_DRIFT_CAP,
                     text="analysis stopped at the drift cap (--max-drift) at V/Vmax = %.3f before the target displacement "
@@ -73,7 +91,7 @@ def target_shortfall(run, disp):
 
 
 def shortfall_is_failure(sf) -> bool:
-    return bool(sf) and sf.get("kind") in (SHORT_STRENGTH, SHORT_COMPONENT)
+    return bool(sf) and sf.get("kind") in (SHORT_STRENGTH, SHORT_COMPONENT, SHORT_TIME_LIMIT)
 
 
 # --------------------------------------------------------------------------- spectra
@@ -143,13 +161,19 @@ def validate_nsp_params(prm):
     if not isinstance(ts, (list, tuple)) or any(x not in ("fine_step", "arclength") for x in ts):
         errs.append("numerics.tail_strategies = %r: allowed entries are 'fine_step' and 'arclength' (or an empty list)" % (ts,))
     used.append(("numerics.tail_strategies", list(ts) if isinstance(ts, (list, tuple)) else ts, "used unless --tail is given"))
-    from . import nonlinear_model as _NM                                     # ex8fix2 (1): runtime guard of the tail ladder
+    from . import nonlinear_model as _NM                                     # timelimit: wall-clock limit of one push direction
     try:
-        tb = _NM.tail_budget(prm)
-        used.append(("numerics.tail_budget_s", "none (unlimited)" if tb is None else tb,
-                     "wall-clock budget of the descending-branch escalation per direction (runtime guard, not a modelling change)"))
+        tl = _NM.time_limit(prm)
+        used.append(("numerics.time_limit_s", "none (unlimited)" if tl is None else tl,
+                     "wall-clock limit of one push direction; the state reached at the limit is the result (user decision 2026-12-11)"))
+        sw = _NM.stall_window(prm)
+        used.append(("numerics.stall_window_s", "off" if sw is None else sw,
+                     "no-progress window: a push that commits no converged step in this time is stuck and stops there"))
+        used.append(("numerics.time_limit_shortfall", time_limit_shortfall_policy(prm),
+                     "a target not reached because the push stopped at the time limit / as stuck: fail = NOT ACCEPTABLE (default), "
+                     "not_evaluated = as a numerical stop"))
     except (TypeError, ValueError) as ex:
-        errs.append("numerics.tail_budget_s: %s" % ex)
+        errs.append(str(ex))
     from . import performance as _PF                                       # C1-22
     try:
         used.append(("nsp.dc_rule", _PF.dc_rule(prm), "Damage Control limit (RC III; USER DECISION)"))
@@ -487,7 +511,7 @@ def nsp_target(run, basis, prm, hazard_factor, site_class="D"):
                            spectrum_label=("multi-period route (%s), T_L %.1f s" % (route.get("source"), TL)) if mp else None)    # 7.3.2.1 item 2 (NL-R2-12)
     nst = nsp_status(strength_ok, hm)
     permitted = nst == "permitted"                                 # NSP alone permitted: BOTH tests passed
-    sf = target_shortfall(run, out["target_disp_in"])              # NL-R2-24: failure vs numerical stop
+    sf = target_shortfall(run, out["target_disp_in"], time_limit_shortfall_policy(prm))   # NL-R2-24 / timelimit
     if sf is None:
         tstat = "reached"
     elif shortfall_is_failure(sf):

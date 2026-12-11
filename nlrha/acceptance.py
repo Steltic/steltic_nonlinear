@@ -98,6 +98,19 @@ def record_status(r):
     return "nonconvergence"
 
 
+TRUNCATED_POLICIES = ("unacceptable", "score_peaks", "incomplete")
+
+
+def truncated_record_policy(ch16):
+    """timelimit: how a record stopped at the time limit (or the step budget) is counted -- ch16
+    unacceptable_response.truncated_record: unacceptable (default; conservative reading of 16.4.1.1 item 1) |
+    score_peaks (scored on its peaks so far by the normal items) | incomplete (earlier builds: verdict INCOMPLETE)."""
+    v = str(((ch16 or {}).get("unacceptable_response") or {}).get("truncated_record", "unacceptable")).strip().lower()
+    if v not in TRUNCATED_POLICIES:
+        raise ValueError("ch16 unacceptable_response.truncated_record must be one of %s, not %r" % (TRUNCATED_POLICIES, v))
+    return v
+
+
 def _f(v):
     """float or None (NaN / inf / None -> None) -- NaN never travels into a report as a number (NL-20)."""
     try:
@@ -1031,7 +1044,7 @@ def gravity_system_check(results, pkg, ch16, prm, acc):
     effect). Returns dict(ok, columns, beams, open_items, note)."""
     gs = ch16.get("gravity_system") or {}
     phi = float((ch16.get("force_controlled") or {}).get("phi_material_standard", 0.9))
-    acc_recs = {p["record"] for p in acc["per_record"] if not p["unacceptable"] and p["status"] in ("completed",)}
+    acc_recs = {p["record"] for p in acc["per_record"] if not p["unacceptable"] and (p["status"] in ("completed",) or p.get("scored_on_peaks_so_far"))}
     runs = [r for r in results if r.get("record") in acc_recs]
     gcols = gravity_system_columns(pkg)
     rows = []; open_items = []
@@ -1109,10 +1122,16 @@ def _evaluate_core(results, pkg, ch16, PG16, grav_split, SMS, Ie=1.0, phi_col=No
     item4 = _item4_setup(pkg, ch16, heights)                         # C1-11: 16.4.1.1 item 4 (gravity connections)
     item6 = _item6_setup(ch16, hn)                                   # C1-12: 16.4.1.1 item 6 (residual drift, > 240 ft)
     per = []
+    trunc_policy = truncated_record_policy(ch16)                     # timelimit: a record stopped at the time limit / step budget
     for r in results:
         st = record_status(r)
         flags = []
         lower = st in ("incomplete", "collapse")
+        if st == "incomplete" and trunc_policy == "unacceptable":       # timelimit: conservative reading of 16.4.1.1 item 1 (default)
+            flags.append("truncated at the %s -- stopped at t = %s s; counted as an unacceptable response (16.4.1.1 item 1, conservative "
+                         "reading: ch16 unacceptable_response.truncated_record = unacceptable); peaks so far are lower bounds"
+                         % ("time limit" if r.get("truncated_by", "time_limit") == "time_limit" else "step budget",
+                            ("%.2f" % r["t_reached"]) if r.get("t_reached") is not None else "?"))
         has_peaks = "peak_story_drift" in r
         if st == "nonconvergence":
             flags.append("non-convergence (%s)" % r.get("reason"))
@@ -1145,11 +1164,14 @@ def _evaluate_core(results, pkg, ch16, PG16, grav_split, SMS, Ie=1.0, phi_col=No
         if r.get("collapse_stop"):                                     # B17: optional drift-based collapse stop
             flags.append("collapse: %s" % r["collapse_stop"].get("text"))
         res = r.get("residual_drift")
+        scored = st == "incomplete" and trunc_policy == "score_peaks"   # timelimit: the peaks so far are the record's values
         per.append(dict(record=r["record"], label=r.get("label"), sf=r.get("sf"), converged=bool(r.get("converged")), status=st,
-                        peak_drift=(pk if st == "completed" else None), peak_drift_lower_bound=(pk if lower else None),
-                        peak_roof_in=(r.get("peak_roof_in") if st == "completed" else None),
+                        peak_drift=(pk if (st == "completed" or scored) else None), peak_drift_lower_bound=(pk if lower else None),
+                        peak_roof_in=(r.get("peak_roof_in") if (st == "completed" or scored) else None),
                         residual=(_f(max(res)) if (st == "completed" and res) else None),
-                        unacceptable=bool(flags), incomplete=(lower and not flags), flags=flags, reason=r.get("reason"),
+                        truncated=(st == "incomplete"), truncated_by=(r.get("truncated_by") or ("time_limit" if st == "incomplete" else None)),
+                        t_reached=r.get("t_reached"), truncated_policy=(trunc_policy if st == "incomplete" else None), scored_on_peaks_so_far=scored,
+                        unacceptable=bool(flags), incomplete=(lower and not flags and not scored), flags=flags, reason=r.get("reason"),
                         seconds=r.get("seconds"), steps=r.get("steps", 0), retry=r.get("retry")))
     run_ids = {p["record"] for p in per}
     not_run = []
@@ -1159,7 +1181,7 @@ def _evaluate_core(results, pkg, ch16, PG16, grav_split, SMS, Ie=1.0, phi_col=No
             not_run.append(dict(record=rid, label=q.get("label") or q.get("earthquake") or rid))
     n_unacc = sum(1 for p in per if p["unacceptable"])
     n_incomplete = sum(1 for p in per if p["incomplete"])
-    acc_runs = [r for r, p in zip(results, per) if p["status"] == "completed" and not p["unacceptable"]]
+    acc_runs = [r for r, p in zip(results, per) if (p["status"] == "completed" or p["scored_on_peaks_so_far"]) and not p["unacceptable"]]
     allowed = ch16["unacceptable_response"].get("max_unacceptable", {}).get(rc, ch16["unacceptable_response"]["max_unacceptable_RC_I_II"])
     # ---- mean drift (16.4): mean of all if none unacceptable; else 120% median (>= mean of acceptable) of the acceptable set
     def suite_stat(values):                       # values: array (n_records, ...) from acceptable runs
@@ -1409,7 +1431,8 @@ def _evaluate_core(results, pkg, ch16, PG16, grav_split, SMS, Ie=1.0, phi_col=No
     n_suite = suite_size if suite_size is not None else (len(planned) if planned else n_run)
     suite_gaps, not_evaluated = [], []
     if n_incomplete:
-        suite_gaps.append("%d record(s) incomplete (work budget exhausted; every committed step converged) -- re-run them" % n_incomplete)
+        suite_gaps.append("%d record(s) incomplete (work budget exhausted; every committed step converged; ch16 "
+                          "unacceptable_response.truncated_record = incomplete) -- re-run them" % n_incomplete)
     if not_run:
         suite_gaps.append("%d record(s) of the suite not run%s" % (len(not_run), (" (early abort: %s)" % early_abort.get("basis")) if early_abort else ""))
     if n_suite < ch16["n_motions"]["min"]:

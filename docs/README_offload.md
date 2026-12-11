@@ -86,6 +86,7 @@ Without valid consent, `run` exits 3, uploads nothing and says to run locally wi
 | `--max-concurrent-vms` | Maximum number of VMs running at the same time. |
 | `--checkpoint-interval-s` | How often NLRHA record checkpoints are synced back. |
 | `--poll-seconds` | How often the VM is polled. |
+| `--slice-time-limit-s` | Runner backstop (default 0 = off): stop a VM whose solver has run this long, after pulling its partial results. |
 
 ## Kill switch
 
@@ -94,6 +95,8 @@ Offload is disabled on a computer by either of these:
 - the file `~/.steltic/offload.disabled`. Another location can be set with `SNL_OFFLOAD_KILL_FILE`.
 
 While it is set, `preflight`, `run`, `recover` and `sweep` exit 5 without contacting Colab. `status` reports it.
+A run already in progress checks it at every poll: it pulls each running VM's partial results, stops the VM and
+exits 5.
 
 ## Privacy guard (what never leaves this computer)
 
@@ -211,12 +214,27 @@ session and endpoint are absent from `colab sessions`. If the stop cannot be con
 
 The session registry `colab_offload/sessions.json` records each VM, its state and the local process that owns it.
 
+**Partial results before any early stop.** Before a VM is stopped for any reason other than a finished solver (the
+runner's `--slice-time-limit-s` backstop, the kill switch, a cancel, a lost poll, an error, `snl offload stop`,
+`recover --stop-only` on a live session), the runner first copies back whatever the VM has written: the solver log,
+the NLRHA record checkpoints, the recorders and curves, and a pushover package of finished directions if one exists.
+- They go to `colab_offload/sessions/<session>/partial/` and are **not merged** into the job outputs.
+- The run record and the registry mark them partial/incomplete, with the reason and what was reached (the last
+  pushover progress line: direction and roof displacement; the record checkpoints present). Each pull is also logged
+  in `colab_offload/partial_pulls.jsonl`.
+- If the pull fails the stop still goes ahead (VM cost safety wins), and the record says what was lost.
+- The analyses themselves stop at their own 2 h limit per push direction / record / sweep, so a VM normally finishes
+  and returns everything; the partial pull is for the stops above.
+
 - **`snl offload recover <job>`** handles every VM of the job that is not confirmed stopped and whose local runner is gone:
   - if the VM's solver has finished, it downloads the results into the session folder (not merged; review them, then
     use `snl offload merge <job> --session <name>` for single-VM / `po` sessions);
   - it then stops the VM and confirms the stop.
-  - `--stop-only` skips the download.
-  - A VM whose solver is still running is left alone.
+  - `--stop-only` skips the download. On a VM whose solver is still running, `--stop-only` pulls the partial results
+    first, then stops (exit 6).
+  - Without `--stop-only`, a VM whose solver is still running is left alone.
+- **`snl offload stop <job> [--session S]`** stops the job's live VM(s) now, even while the local runner is alive:
+  partial results first, then stop and confirm. The interrupted run then records its slice as incomplete.
 - **`snl offload sweep [--job J ...] [--jobs-root DIR] [--stop]`** lists every Colab assignment of the account and
   matches it against the job registries.
   - With `--stop` it stops registry VMs whose runner is gone.
@@ -248,7 +266,7 @@ Limitations:
 | 3 | No valid consent (nothing uploaded). |
 | 4 | A VM stop could not be confirmed. |
 | 5 | Kill switch. |
-| 6 | Incomplete tier 2, or a VM still running at recover. |
+| 6 | Incomplete (a VM errored or was stopped early; partial results pulled), or a VM still running at recover. |
 | 130 | Cancelled. |
 
 ## Tests

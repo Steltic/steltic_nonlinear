@@ -452,13 +452,24 @@ BUDGET_FLOOR_S = 4 * 3600.0
 BUDGET_S_PER_STEP_NODE = 6e-4
 
 
-def record_wall_budget(setting, t_end, dt_max, n_nodes):
-    """(seconds, basis) of the wall-time budget of one record (NL-R2-15). `setting`: None -> env
-    SNL_NLRHA_RECORD_BUDGET_S, else "auto"; "auto" -> scaled to the record window and the model size (above);
-    a number -> that many seconds; 0 -> unlimited (seconds 0)."""
+RECORD_TIME_LIMIT_S = 7200.0   # timelimit: user decision 2026-12-11 -- 2 h per NLRHA record (per analysis, never per suite)
+
+
+def record_wall_budget(setting, t_end, dt_max, n_nodes, prm=None):
+    """(seconds, basis) of the wall-time limit of one record (NL-R2-15; timelimit). `setting`: None -> env
+    SNL_NLRHA_RECORD_BUDGET_S, else numerics.time_limit_s of the parameter file, else RECORD_TIME_LIMIT_S (2 h, the
+    user's decision of 2026-12-11; earlier builds used "auto"); "auto" -> scaled to the record window and the model size
+    (above, still available explicitly); a number -> that many seconds; 0 -> unlimited (seconds 0). Each analysis of a
+    record (the first run, and its half-time-step retry) has its own limit."""
     import os
     if setting is None:
-        setting = os.environ.get("SNL_NLRHA_RECORD_BUDGET_S") or "auto"
+        setting = os.environ.get("SNL_NLRHA_RECORD_BUDGET_S")
+    if setting is None:
+        v = ((prm or {}).get("numerics") or {}).get("time_limit_s", RECORD_TIME_LIMIT_S)
+        setting = 0 if v in (None, "none", "off") else v
+        if str(setting).strip().lower() != "auto":
+            s = float(setting)
+            return (s, "time limit %.0f s (%s)" % (s, "numerics.time_limit_s" if "time_limit_s" in ((prm or {}).get("numerics") or {}) else "default")) if s > 0 else (0.0, "unlimited")
     if str(setting).strip().lower() != "auto":
         try:
             s = float(setting)
@@ -542,7 +553,8 @@ def run_record(pkg, prm, ch16, PG, loads, rec, xi, elastic_eles_cb, dt_max=0.02,
     next_rec = rec_every * dt_max; next_hist = 5 * dt_max                 # time-based recording (the step is adaptive)
     t_start, t_sig = win["t_start"], win["t_sig"]                # record time axis
     t_end = win["t_end_rel"]                                      # analysis time axis (window + free vibration)
-    wall_budget_s, budget_basis = record_wall_budget(wall_budget_s, t_end, dt_max, n_nodes)
+    wall_budget_s, budget_basis = record_wall_budget(wall_budget_s, t_end, dt_max, n_nodes, prm)
+    truncated_by = None
     t = 0.0
     lv = NM.levels(pkg)
     H = [lv[0][1]] + [lv[i][1] - lv[i - 1][1] for i in range(1, len(lv))]
@@ -582,9 +594,11 @@ def run_record(pkg, prm, ch16, PG, loads, rec, xi, elastic_eles_cb, dt_max=0.02,
     while t < t_end - 1e-9:
         if (step_budget and calls >= step_budget) or (wall_budget_s and time.time() - t0 > wall_budget_s):
             status = "incomplete"
-            reason = ("incomplete (time-out) at t=%.2f of %.2f s: work budget exhausted (%d analyze calls, budget %s; %.0f s wall, budget %s [%s]); "
-                      "all %d committed steps converged (smallest dt %.2e s) -- NOT a 16.4.1.1(1) non-convergence"
-                      % (t + toff, t_end + toff, calls, step_budget or "none", time.time() - t0, ("%.0f s" % wall_budget_s) if wall_budget_s else "none", budget_basis, step, dt_min_used))
+            truncated_by = "time_limit" if (wall_budget_s and time.time() - t0 > wall_budget_s) else "step_budget"
+            reason = ("incomplete (%s) -- stopped at t = %.2f s of %.2f s: %d analyze calls (budget %s), %.0f s wall (limit %s [%s]); "
+                      "all %d committed steps converged (smallest dt %.2e s); the peaks so far are the record's values (lower bounds)"
+                      % ("time limit" if truncated_by == "time_limit" else "step budget", t + toff, t_end + toff, calls, step_budget or "none",
+                         time.time() - t0, ("%.0f s" % wall_budget_s) if wall_budget_s else "none", budget_basis, step, dt_min_used))
             break
         ok = _analyze(dt_cur)
         if ok != 0:
@@ -673,7 +687,7 @@ def run_record(pkg, prm, ch16, PG, loads, rec, xi, elastic_eles_cb, dt_max=0.02,
     col_env = {c: dict(Pc=(v["Pc"] if v["Pc"] > -1e29 else None), Pt=(v["Pt"] if v["Pt"] < 1e29 else None), Mmaj=v["Mmaj"], Mmin=v["Mmin"],
                        conc_c=v["conc_c"], conc_t=v["conc_t"], conc_m=v["conc_m"]) for c, v in col_env.items()}
     out = dict(record=rec["id"], label="%s %s (%s)" % (rec.get("earthquake") or rec["id"], rec.get("station") or "", rec.get("year") or "?"), sf=sf, x_comp=rec["x_comp"],
-               converged=(status == "completed"), status=status, reason=reason, steps=step, fails=fails, fallback_steps=n_fallback, analyze_calls=calls,
+               converged=(status == "completed"), status=status, reason=reason, truncated_by=truncated_by, steps=step, fails=fails, fallback_steps=n_fallback, analyze_calls=calls,
                budget=dict(wall_s=wall_budget_s, basis=budget_basis, step_calls=step_budget, n_nodes=n_nodes),
                dt_min=dt_min_used, t_reached=t + toff, t_end=t_end + toff, seconds=time.time() - t0, t_window=(t_start, t_sig), T1x=modal["T1x"], T1y=modal["T1y"],
                window={k: v for k, v in win.items() if k != "check"} | dict(check={k: v for k, v in (win.get("check") or {}).items() if k != "steps"}),
@@ -711,7 +725,9 @@ def run_record_worker(args):
     from pushover import package_reader as PR, hinge_models as HM
     pkg = PR.load(package_path); prm = HM.load_params(params_path)
     out = run_record(pkg, prm, ch16, PG, loads, rec, xi, None, dt_max=dt, free_vib_s=free_vib, sample_brace=sample_brace, integrator=integrator, **budget)
-    if out.get("status") in ("nonconvergence", "incomplete") and "gravity" not in out.get("reason", ""):
+    # timelimit (user decision 2026-12-11: at the 2 h limit the state reached is the record's value): a record stopped at
+    # the time limit is NOT retried -- the retry would be a second, slower analysis of the same record past the limit
+    if out.get("status") in ("nonconvergence", "incomplete") and out.get("truncated_by") != "time_limit" and "gravity" not in out.get("reason", ""):
         # one automatic retry at half the time step: separates numerical loss of convergence (or a time-out) from a
         # genuine dynamic instability (16.4.1.1 counts the record as unacceptable only if it fails to converge again).
         # Disclosed in the record's `retry` field.

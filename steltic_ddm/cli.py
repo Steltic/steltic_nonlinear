@@ -268,6 +268,8 @@ def run(args):
     if not gate["ok"] and not args.force:
         print("!! transfer gate FAILED --", gate["hint"]); sys.exit(2)
 
+    if getattr(args, "time_limit_lower_bound", False):            # timelimit: earlier treatment of a time-limited shortfall
+        phi_s.TIME_LIMIT_VALUE_FINAL = False
     caps = {k: v for k, v in (("drift", args.lambda_cap_drift), ("strain", args.lambda_cap_strain)) if v}
     material_map = _material_map_arg(args)                        # B5: per-section nominal Fy (--params material_map)
     opts = dict(nsub=list(args.nsub), residual=args.residual, Fy=args.fy, hardening=args.hardening, fast=args.fast, nip=args.nip,
@@ -315,7 +317,7 @@ def run(args):
         mat = "CFS-P" if portal else "HR"
         ph = phi_s.choose(summ["kind"], phi_s.system_R(cfg, summ.get("lateral_dir")), r["cls"]["cls"], governed_by_braces=gov_braces, hss_braces=hss, material=mat, risk_category=rc)   # NL-R2-17
         runs.append(dict(combo=c, summary=summ, res=r["res"], cls=r["cls"], phi=ph,
-                         check=phi_s.check(ph["phi_s"], r["res"]["lambda_u"], r["cls"]["cls"], lower_bound=_lower_bound(r["res"])),   # NL-R2-27 / B22
+                         check=phi_s.check(ph["phi_s"], r["res"]["lambda_u"], r["cls"]["cls"], lower_bound=_lower_bound(r["res"]), time_limited=phi_s.is_time_limited(r["res"])),   # NL-R2-27 / B22
                          imp=r["imp"], state=r["state"]))
     # member table from the governing strength combination per group
     member_table = []
@@ -476,7 +478,7 @@ def report(args):
         gov_braces = bool(r["cls"]["buckled_braces"]) or (r["cls"]["mechanism"].startswith("brace"))
         mat = "CFS-P" if PA.is_portal(cfg) else "HR"
         r["phi"] = phi_s.choose(r["summary"]["kind"], phi_s.system_R(cfg, r["summary"].get("lateral_dir")), r["cls"]["cls"], governed_by_braces=gov_braces, hss_braces=hss, material=mat, risk_category=rc)   # NL-R2-17
-        r["check"] = phi_s.check(r["phi"]["phi_s"], r["res"]["lambda_u"], r["cls"]["cls"], lower_bound=_lower_bound(r["res"]))   # NL-R2-27 / B22
+        r["check"] = phi_s.check(r["phi"]["phi_s"], r["res"]["lambda_u"], r["cls"]["cls"], lower_bound=_lower_bound(r["res"]), time_limited=phi_s.is_time_limited(r["res"]))   # NL-R2-27 / B22
         print("   %-40s lambda_u %.3f  %-7s phi_s %s  -> %s%s" % (r["combo"][0][:40], r["res"]["lambda_u"], r["phi"]["cls"], r["phi"]["phi_s"], r["check"][1],
               ("  (phi_s*lambda_u %s)" % _AR.describe(r["check"][0])) if _AR.decimals() is not None and r["check"][0] is not None else ""))   # B29
     opts_rep = dict(d.get("options", {}))
@@ -537,7 +539,10 @@ def main(argv=None):
     r.add_argument("--psi", type=float, default=1 / 500.0)
     r.add_argument("--dlam", type=float, default=0.05)
     r.add_argument("--max-steps", type=int, default=250)
-    r.add_argument("--time-limit", type=float, default=2400.0, help="seconds per sweep")
+    r.add_argument("--time-limit", type=float, default=7200.0,
+                   help="seconds per sweep (timelimit: default 7200, user decision 2026-12-11; per analysis, never per run). A sweep stopped at the "
+                        "limit is scored on the lambda it reached (a shortfall is a FAIL); --time-limit-lower-bound restores NOT EVALUATED")
+    r.add_argument("--time-limit-lower-bound", action="store_true", help="timelimit: treat a time-limited shortfall as NOT EVALUATED (earlier builds)")
     r.add_argument("--workers", type=int, default=max(1, min(4, (os.cpu_count() or 2))))
     r.add_argument("--fast", action="store_true", help="dispBeamColumn instead of forceBeamColumn")
     r.add_argument("--sensitivity", action="store_true")
