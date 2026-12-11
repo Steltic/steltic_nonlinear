@@ -11,10 +11,18 @@ GMNIA beam element takes the pieces over its own range on the parent span. beam_
 tributary) is the fallback when the static model cannot be built (portal frames, synthetic cfgs). Lateral forces
 and accidental-torsion moments go to the rigid-diaphragm master nodes, as in Steltic.
 
-Pruning (default): 1.4D ; 1.2D+1.6L+0.5Lr ; 1.2D+1.6Lr+0.5L ; the +/-X and +/-Y strength lateral cases
-for wind (if present) and for the rho*E seismic pattern with the accidental-torsion sign the elastic
-envelope found governing (here: '+' by default -- both are run when --torsion both), plus the 0.9D
-uplift companions for braced buildings. Omega0 [col] cases are optional (seismic supplement).
+Pruning (default, B13): EVERY gravity combination the member design used (1.4D and all 2a / 3a roof branches:
+Lr, S and R -- ASCE 7-22 2.3.1 combination 3a carries 1.6Lr or 1.0S or 1.6R, grounded: plan nlfix-ddm-001 q1); every
+wind case (strength 1.2D and uplift 0.9D, Fig. 27.3-8 Cases 1-4); the rho*E seismic cases in +/-X and +/-Y with BOTH
+accidental-torsion signs by default (ASCE 7-22 12.8.4.2.2 item 2: the centre of mass is displaced EACH WAY, grounded:
+plan nlfix-ddm-001 q3x; --torsion plus / minus runs one sign and the report says so -- there is no elastic-envelope
+selection of the sign). Omega0 [col] cases are optional (--om0, seismic supplement). The capacity-limited Ecl cases
+(ASCE 7-22 12.4.3.2: Ecl substituted for Emh where the material standard requires capacity-limited design, grounded:
+plan nlfix-ddm-001 q5; AISC 341-22 F2.3 / F3.3 / F4.3 / F5.3) and the OCBF V-beam cases (AISC 341-22 F1.4a, grounded:
+q6) are NEVER swept: they carry no lateral pattern in the combination tuple (the HR engine analyses them by replacing
+the yielding elements with their expected strengths), so a lambda sweep of them would be a duplicate gravity case. In
+the GMNIA the braces and links are explicit members whose strength limits the rho*E sweeps directly. excluded_cases()
+lists them with that reason for the console and the report.
 """
 import re
 from .ingest import decode_tag
@@ -60,30 +68,68 @@ def stand_in_members(calc):
     return out
 
 
-def prune(cases, policy="default", torsion="plus", include_om0=False):
+TORSION_DEFAULT = "both"      # B13: ASCE 7-22 12.8.4.2.2 item 2 (each way), grounded: plan nlfix-ddm-001 q3x
+
+ECL_REASON = ("capacity-limited case (ASCE 7-22 12.4.3.2 Ecl / AISC 341-22 F1.4a OCBF V-beam): the HR engine analyses it "
+              "by replacing the yielding braces / links with their expected strengths -- the combination carries no lateral "
+              "pattern, so a GMNIA lambda sweep of it would only repeat a gravity case; the GMNIA models the braces and links "
+              "explicitly, so their strength limits the rho*E sweeps directly. Not swept (B13).")
+
+
+def is_capacity_limited(c):
+    """B13: an Ecl (12.4.3.2) or OCBF V-beam (AISC 341-22 F1.4a) case of design_pipeline.combos -- by its Case.kind, or by
+    its label for plain tuples."""
+    kind = getattr(c, "kind", None)
+    if kind in ("ecl", "ecl_ocbf"):
+        return True
+    lab = str(c[0])
+    return ("Ecl[" in lab) or ("OCBF V-beam" in lab)
+
+
+def excluded_cases(cases, include_om0=False):
+    """B13: the capacity-limited cases that are never swept, with the reason -> [dict(label, reason)]. Listed only when
+    --om0 asked for the overstrength supplement (without it every column-only case is outside the default set anyway)."""
+    if not include_om0:
+        return []
+    return [dict(label=c[0], reason=ECL_REASON) for c in cases if is_capacity_limited(c)]
+
+
+def prune(cases, policy="default", torsion=TORSION_DEFAULT, include_om0=False):
+    """The combination set swept by the DDM (see the module docstring). policy 'all' keeps every case except the
+    capacity-limited ones (B13: never swept, see excluded_cases)."""
     if policy == "all":
-        return list(cases)
-    # portal seismic labels are "(1.2+0.2SDS)D+E" — keep them
-    from . import portal_adapter as PA
+        return [c for c in cases if not is_capacity_limited(c)]
     keep = []
     for c in cases:
         lab = c[0]
-        col_only = c[5]
+        lat, col_only = c[4], c[5]
+        if is_capacity_limited(c):
+            continue                                          # B13: never swept (excluded_cases gives the reason)
         if col_only and not include_om0:
             continue
-        if lab in ("1.4D",) or lab.startswith("1.2D+1.6L") or lab.startswith("1.2D+1.6Lr") or lab.startswith("1.2D+1.0S"):
-            keep.append(c); continue
+        if not col_only and not lat and not getattr(c, "uplift", None):
+            keep.append(c); continue                          # B13: every gravity combination (1.4D, 2a, 3a: Lr / S / R)
         if "W" in lab and ("1.2D" in lab or "0.9D" in lab):
-            keep.append(c); continue                          # all 8 wind cases (4 strength + 4 uplift)
+            keep.append(c); continue                          # every wind case (strength + uplift, Cases 1-4)
         if "rhoE" in lab:
-            t = "t+" if torsion == "plus" else "t-"
-            if torsion == "both" or t in lab:
-                keep.append(c); continue
+            if torsion == "both" or ("t+" if torsion == "plus" else "t-") in lab:
+                keep.append(c)
+            continue
         if lab.endswith("+E") or "D+E" in lab:
-            keep.append(c); continue
+            keep.append(c); continue                          # portal seismic labels "(1.2+0.2SDS)D+E"
         if col_only and include_om0:
-            keep.append(c)
+            keep.append(c)                                    # Omega0 [col] cases (seismic supplement)
     return keep
+
+
+def torsion_note(torsion):
+    """B13 disclosure: which accidental-torsion signs of the rho*E cases were swept."""
+    if torsion == "both":
+        return ("rho*E cases swept with BOTH accidental-torsion signs (t+ and t-): ASCE 7-22 12.8.4.2.2 item 2 displaces the "
+                "centre of mass each way (grounded: plan nlfix-ddm-001 q3x)")
+    return ("rho*E cases swept with the accidental-torsion sign t%s ONLY (--torsion %s): the opposite sign that ASCE 7-22 "
+            "12.8.4.2.2 item 2 also requires was NOT analysed -- a reduced set, not a selection of the governing sign"
+            % ("+" if torsion == "plus" else "-", torsion))
 
 
 def lateral_direction(lat):

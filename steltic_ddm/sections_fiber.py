@@ -177,6 +177,8 @@ class FiberSectionBuilder:
 
     def _mat_spec(self, spec):
         """Explicit fibre material (NL-10 physical-theory brace): spec = dict(kind="Steel02", Fy, b, R0, fatigue=(eps0, m)).
+        A21: used ONLY by the NLRHA physical-theory brace (pushover builds); the DDM GMNIA sections never pass a spec and
+        are Steel01 (nominal Fy, kinematic hardening b = --hardening, residual stresses via InitStressMaterial).
         Steel02 (Menegotto-Pinto, cR1 0.925, cR2 0.15) wrapped in a Fatigue material (Coffin-Manson, rainflow counting:
         the fibre loses its strength when the damage reaches 1 -- Uriz & Mahin 2008)."""
         fat = tuple(spec.get("fatigue") or ())

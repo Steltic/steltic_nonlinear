@@ -13,7 +13,7 @@
 | **6** | Keep Newton cascade; **no** Broyden reorder | `nlrha/run.py` unchanged cascade |
 | **7** | PZ default **rigid**; scissors/PZ = the one optional try in (1); **drop** ConcentratedPlasticity auto-ladder from product default | `panel_zones.mode=rigid`; PZ×1 only in NLRHA ladder; no L1/L2/L3 CP climb |
 | **8** | Max ~**4** rungs; JSON scorecards (+ short md summary) | `--max-rungs 4`; `mesh_convergence_scorecard_*.{json,md}` |
-| **9** | **HR DDM GMNIA:** rigid end offsets / continuous FR beam–column continuity (Liu lesson) | `GMNIAModel(rigid_end_offset=0.05)` default for non-portal HR; `--no-rigid-end-offset` to disable |
+| **9** | **HR DDM GMNIA:** rigid end offsets / continuous FR beam–column continuity (Liu lesson) — stubs clamp(0.05 L, 3 in, 12 in) at both ends of EVERY non-secondary, non-link beam, pinned gravity beams included (the pin stays at the grid node outside the stub) | `GMNIAModel(rigid_end_offset=0.05)` default for non-portal HR; `--no-rigid-end-offset` to disable; the transfer gate checks the stubbed (analysed) model |
 
 ## CLI cheatsheet
 

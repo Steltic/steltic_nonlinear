@@ -37,7 +37,7 @@ The φ_s values are only valid if the nominal GMNIA is done the way the calibrat
 | Ingredient | Hot-rolled I-sections (Zhang et al. 2016; Shayan et al. 2014a,b) | Cold-formed HSS / portal frames (Liu et al. 2018; Sena Cardoso et al. 2019) |
 |---|---|---|
 | Analysis | Second-order inelastic ("advanced") analysis to collapse; arc-length / Riks or displacement control | Same; shell-element models (ABAQUS S4R) for portal frames; beam models for compact HSS space frames |
-| Material | Nonlinear stress–strain with yield plateau and hardening, nominal Fy; elastic–perfectly-plastic acceptable for I-sections | Measured/enhanced corner strength for cold-formed; two-stage stress–strain |
+| Material | Nonlinear stress–strain with yield plateau and hardening, nominal Fy; elastic–perfectly-plastic acceptable for I-sections (steltic_ddm: Steel01, nominal Fy, kinematic hardening b = 0.002, `--hardening`) | Measured/enhanced corner strength for cold-formed; two-stage stress–strain |
 | Residual stress | Probabilistic model (Shayan, Rasmussen & Zhang 2014b); ECCS / Galambos–Ketter (Lehigh) pattern as the nominal, σ_rc ≈ 0.3 Fy at flange tips | Membrane + bending pattern for cold-formed HSS (Liu, Rasmussen & Zhang 2018): e.g. 0.37 Fy corners / 0.63 Fy flats in the stainless work |
 | Frame out-of-plumb | H/500 (AS 4100 / AISC 360 erection tolerance) | H/500 (US/AU), 1/200 (EC) |
 | Member out-of-straightness | L/1000, half-sine | L/1000, half-sine; plus local plate imperfections for thin-walled sections |
@@ -127,7 +127,7 @@ Three bots: **Query file manager** (owns the licensed PDFs → Docling conversio
 
 1. **The design brief** (the same `.txt` the HR/CFS bot received — e.g. `test_buildings/Ex1_SCBF_5levels.txt`) for building identity, system, load basis and any explicit DDM instructions.
 2. **The Steltic output package** for that building (the download zip): `cfg.py`, `model_opensees.py`, `model_static.py`, `design/calc_package.json` (`calc_package_cfs.json` for CFS), `report.html`. The package is the *design of record* — the DDM agent must not redesign; it analyses what was designed.
-3. **DDM run options** (defaults in brackets): target reliability [β_T = 3.0, US framework]; φ_s policy [table lookup, Section 5.5]; imperfection policy [H/500 + L/1000, worst direction search]; residual-stress model [Lehigh for W, membrane+bending for HSS]; load application [proportional λ on the full factored combination]; which combinations [all gravity combos + governing ±X/±Y lateral combos, wind and seismic-pattern].
+3. **DDM run options** (defaults in brackets): target reliability [β_T = 3.0, US framework]; φ_s policy [table lookup, Section 5.5]; imperfection policy [H/500 + L/1000; lateral combinations lean with the load; gravity combinations +X and +Y by default, all four with `--gravity-dirs all`]; residual-stress model [Lehigh for W, membrane+bending for HSS]; load application [proportional λ on the full factored combination]; which combinations [every gravity combination; every wind case; the ±X/±Y seismic-pattern cases with both accidental-torsion signs (`--torsion`); Ω₀ column cases with `--om0`; capacity-limited Ecl / OCBF V-beam cases never swept, listed with the reason].
 
 ### 3.2 Outputs
 
@@ -137,7 +137,7 @@ Three bots: **Query file manager** (owns the licensed PDFs → Docling conversio
 2. Nominal GMNIA model description: element types, fibre discretisation, material laws, residual stresses, imperfection magnitudes and the direction search, boundary/diaphragm idealisation, solver.
 3. **System capacity table**: for each analysed combination — λ_u, φ_s used and why, φ_s·λ_u ≥ 1.0 pass/fail, roof/storey drift at peak, collapse mechanism class (plastic mechanism / member instability / sway instability / brace buckling), first-yield λ, plastic-hinge / yielded-fibre map at peak.
 4. **Member utilisation at collapse** vs the member-based D/C in `calc_package.json` — which members govern the system and how much reserve the member design left on the table.
-5. Sensitivity: λ_u for the four imperfection directions; λ_u without residual stresses; λ_u with rigid vs. pinned gravity connections when the brief left them as an assumption.
+5. Sensitivity: λ_u with the out-of-plumb against the lateral load (lateral cases) or −X (gravity cases); λ_u without residual stresses; λ_u with rigid vs. pinned gravity connections when the brief left them as an assumption.
 6. Seismic supplement (R > 3 systems only, Section 6.3): pushover overstrength Ω = V_u/V_design vs Table 12.2-1 Ω₀; λ_u on the Ω₀-level combinations; drift at collapse vs Cd-amplified design drift.
 7. Load–deformation figures (λ vs roof drift, λ vs vertical deflection), deformed shape at peak, hinge map.
 8. QA block: convergence log, peak detection, energy/equilibrium checks, comparison of the GMNIA model's elastic stiffness to the Steltic elastic model (periods must match within ~5 % before imperfections are applied — this is the model-transfer gate).
@@ -170,13 +170,13 @@ masses, footprint(present), levels z[]
 
 Node tags decode to `(i, j, k)`; `calc_package.members[].inputs.role` maps each element to `lateral_col / gravity_col / floor / roof / brace`; `design_pipeline.combos(cfg)` regenerates the factored combinations; `model_static.py` supplies beam UDLs (dead, live, roof, cladding line loads) so gravity is applied as distributed loads, not lumped.
 
-**Transfer gate:** before imperfections, residual stresses or plasticity are switched on, the rebuilt model must reproduce the Steltic elastic model's first three periods and ELF drifts within 5 %. This guards against orientation, release and unit errors — exactly the silent bugs the HR contract warns about.
+**Transfer gate:** before imperfections, residual stresses or plasticity are switched on, the rebuilt model — the elastic build of the model the sweeps analyse (rigid end stubs, column bracing, X ties, panel zones when on) — must reproduce the Steltic elastic model's first three periods and the roof drifts under the gate combinations' lateral loads within 5 %. This guards against orientation, release and unit errors — exactly the silent bugs the HR contract warns about.
 
 ### 4.2 Element and section modelling
 
 | Steltic element | DDM element |
 |---|---|
-| `elasticBeamColumn` column | `forceBeamColumn`, 3-D `Corotational` transform, ≥ 4 elements per storey (so the L/1000 bow is representable), 5 Gauss–Lobatto points, **fibre section** built from d, tw, bf, tf; 8 × 2 flange fibres and 12 × 1 web fibres per the spike (~44 fibres); `Steel01`/`Steel02` with Fy nominal (50 ksi A992), E = 29 000 ksi, 0.1 % kinematic hardening; torsional stiffness GJ added as `-GJ` |
+| `elasticBeamColumn` column | `forceBeamColumn`, 3-D `Corotational` transform, ≥ 4 elements per storey (so the L/1000 bow is representable), 5 Gauss–Lobatto points, **fibre section** built from d, tw, bf, tf; 8 × 2 flange fibres and 12 × 1 web fibres per the spike (~44 fibres); `Steel01` with Fy nominal (50 ksi A992), E = 29 000 ksi, kinematic hardening b = 0.002 (`--hardening`); torsional stiffness GJ added as `-GJ` |
 | `elasticBeamColumn` beam | Same, ≥ 4 elements per span; gravity `eleLoad -beamUniform` per `model_static.py`; lateral-torsional buckling is *not* captured by a fibre beam — the DDM reports LTB reserve by an explicit Cb/Lb check against the yielded moment, or the beam is declared braced by the deck (the HR contract's `Lb_in` convention) |
 | Native `-releasey/-releasez` | Force-based elements have no native releases: split the end node and `equalDOF` translations (and the non-released rotation), i.e. a true pin. Rigid joints stay continuous |
 | `Truss` brace (SCBF/OCBF/EBF) | Fibre `forceBeamColumn` with ≥ 6 sub-elements and an L/1000 (SCBF: L/500 optional sensitivity) out-of-plane bow so **brace buckling is captured** — this is what turns the DDM from a moment-frame tool into something meaningful for braced buildings; gusset rotational restraint idealised as pinned in-plane, with an out-of-plane end restraint option |
@@ -187,14 +187,14 @@ Node tags decode to `(i, j, k)`; `calc_package.members[].inputs.role` maps each 
 
 ### 4.3 Imperfections and residual stresses
 
-* **Storey out-of-plumb** ψ = H/500 (AISC 360-22 §C2.2a tolerance; AS 4100 same), applied as a rigid-body lean of each storey's nodes, in ±X and ±Y; for each lateral combination the direction *with* the lateral load governs; for pure-gravity combinations all four directions are run and the minimum λ_u is kept (Shayan et al. 2014a; Arrayago & Rasmussen 2022).
+* **Storey out-of-plumb** ψ = H/500 (AISC 360-22 §C2.2a tolerance; AS 4100 same), applied as a rigid-body lean of each storey's nodes, in ±X and ±Y; for each lateral combination the direction *with* the lateral load governs; for pure-gravity combinations +X and +Y are run by default (all four with `--gravity-dirs all`) and the minimum λ_u is kept (Shayan et al. 2014a; Arrayago & Rasmussen 2022).
 * **Member out-of-straightness** L/1000 half-sine, in the weak-axis direction for columns and braces (with the strong-axis direction run as a sensitivity), superimposed on the out-of-plumb.
 * **Residual stresses**: Lehigh / Galambos–Ketter self-equilibrating pattern for W-shapes (σ_rc = 0.3 Fy at flange tips, linear to +σ_rt at the web junction, web uniform +σ_rt) as `InitStressMaterial` wrappers — implemented and validated in the spike; ECCS pattern selectable; Key–Hancock / Liu-Rasmussen-Zhang membrane+bending pattern for cold-formed HSS braces.
-* **Notional-load alternative**: an option to replace out-of-plumb by N_i = 0.002 Y_i (AISC §C2.2b) for cross-checking the App. 1 route; the agent reports both when asked.
+* **Notional-load alternative** (NOT IMPLEMENTED — the engine models H/500 node offsets and L/1000 half-sine bows directly; this was a design idea): an option to replace out-of-plumb by N_i = 0.002 Y_i (AISC §C2.2b) for cross-checking the App. 1 route; the agent reports both when asked.
 
 ### 4.4 Load application and the collapse search
 
-Default is **proportional loading**: every load in factored combination *C* is multiplied by λ; λ is driven by displacement control on the dominant DOF (roof drift for lateral combos, mid-span deflection or vertical shortening for gravity combos) with automatic step halving on non-convergence, `Newton → ModifiedNewton(-initial) → KrylovNewton` fallback, and arc-length (`ArcLength`) as the last resort for snap-through. λ_u is the peak; the run continues to 0.9 λ_u to characterise post-peak ductility (used to classify ductile vs non-ductile for φ_s).
+Default is **proportional loading**: every load in factored combination *C* is multiplied by λ; λ is driven by displacement control on the dominant DOF (roof drift for lateral combos, mid-span deflection or vertical shortening for gravity combos) with the fallback chain Newton → KrylovNewton → step halving down to du0/64 with NewtonLineSearch (Bisection) → load-controlled bridges (0.02 / 0.1 / 0.5 dλ, at most 10, each judged on the out-of-balance force with a control-DOF jump check); there is no `ArcLength` and no ModifiedNewton. λ_u is the peak (optionally the load factor at a storey-drift or fibre-strain cap, `--lambda-cap-drift` / `--lambda-cap-strain`, reported beside the peak); the run stops when λ falls below 0.85 λ_u more than 3 steps after the peak or 8 steps past the peak. The mechanism class is reported; it does not change φ_s.
 
 For lateral combinations a second scheme, **gravity-then-lateral** (gravity at its factored level held constant, lateral scaled by λ), is offered because it maps onto the pushover/overstrength quantities engineers expect for seismic systems. The Rasmussen wind calibrations (Liu et al. 2019) used proportional loading; the report states which scheme produced which number.
 
@@ -220,12 +220,12 @@ ddm_engine/
   ingest.py          model_opensees.py / cfg.py -> neutral model JSON; role map from calc_package
   sections_fiber.py  W / HSS / channel fibre builders from aisc_shapes.csv & cfs_shapes.csv;
                      residual-stress patterns (Lehigh, ECCS, CF-HSS membrane+bending)
-  imperfections.py   storey out-of-plumb, member bow, direction search, eigen-mode option
+  imperfections.py   storey out-of-plumb, member bow, direction rule (no eigen-mode option: not implemented)
   model_gmnia.py     rebuild in openseespy (Corotational forceBeamColumn, pins, diaphragms,
                      BRB/brace/link idealisations); export model_gmnia.py replay
   loads.py           factored combos via design_pipeline.combos(cfg); UDLs from model_static;
                      proportional vs gravity-then-lateral schemes; combination pruning
-  solver.py          adaptive displacement control / arc-length; peak + post-peak; mechanism
+  solver.py          adaptive displacement control + load-control bridges; peak + post-peak; mechanism
                      classification (yielded-fibre fraction per IP, brace buckling detection)
   phi_s.py           system resistance factor table (source, class, beta_T) + policy
   transfer_gate.py   elastic equivalence check vs Steltic model (periods, drifts)
@@ -241,21 +241,21 @@ W-shapes from d/tw/bf/tf (fillets ignored; optional k-area correction from the A
 
 ### 5.2 Imperfection engine (`imperfections.py`)
 
-Returns a list of imperfection *cases* (±X, ±Y out-of-plumb × bow direction). Optional: scale the first elastic buckling mode (`eigen` on the geometric stiffness via a linear buckling helper) to H/500 — useful for irregular buildings where the critical sway direction is not obvious.
+Returns a list of imperfection *cases*: lateral combinations lean with the load; gravity combinations +X and +Y by default (`--gravity-dirs one|two|all`). The eigen-mode-shaped imperfection was a design idea and is NOT IMPLEMENTED (H/500 node offsets and L/1000 half-sine bows only).
 
 ### 5.3 Solver (`solver.py`)
 
-Wraps the openseespy loop: step control, convergence fallbacks, peak detection, post-peak, and per-step recording of λ, control displacement, storey drifts, yielded-fibre fraction per integration point, brace axial vs. its Euler load (buckling flag). Mechanism classification rules: *ductile plastic mechanism* if ≥ N hinges form before peak and post-peak slope is shallow; *instability* if peak occurs with < N hinges or a brace/column buckles first. This classification feeds φ_s.
+Wraps the openseespy loop: step control, convergence fallbacks (Newton → KrylovNewton → halving to du0/64 with NewtonLineSearch → load-control bridges; no arc-length), peak detection, post-peak, and per-step recording of λ, control displacement, storey drifts, yielded-fibre fraction per integration point, brace axial vs. its Euler load (buckling flag). Mechanism classification rules: *ductile plastic mechanism* if ≥ N hinges form before peak and post-peak slope is shallow; *instability* if peak occurs with < N hinges or a brace/column buckles first. The classification is reported; φ_s does not depend on it (the ductile / non-ductile split is not transcribed, `phi_s.py`).
 
 ### 5.4 Combination pruning (`loads.py`)
 
-Running all 19–35 Steltic combinations through GMNIA is unnecessary. Default set: 1.4D; 1.2D+1.6L+0.5Lr; the two ±X and two ±Y seismic-pattern strength combos with the governing accidental-torsion sign (from the elastic results); the ±X/±Y wind combos when wind exists; the 0.9D±E / 0.9D±W uplift combos for braced systems. Ω₀ combos are run on request (seismic supplement). Typically 8–12 GMNIA runs per building, times the imperfection direction search (which is only repeated where direction is ambiguous).
+Running all 19–35 Steltic combinations through GMNIA is unnecessary. Default set (`loads.prune`): every gravity combination (ASCE 7-22 2.3.1 1a–3a, all roof branches Lr / S / R); every wind case (strength and 0.9D uplift, Fig. 27.3-8 Cases 1–4); the ±X / ±Y ρE cases (1.2+0.2S_DS and 0.9−0.2S_DS, both 30 % companion signs) with BOTH accidental-torsion signs (12.8.4.2.2 item 2: each way) — `--torsion plus|minus` runs one sign and the report says the set is reduced; there is no selection of a governing sign from elastic results. Ω₀ column cases are run on request (`--om0`, seismic supplement). The capacity-limited Ecl cases (12.4.3.2) and OCBF V-beam cases (AISC 341-22 F1.4a) are never swept: they carry no lateral pattern in the combination tuple, and the GMNIA models braces and links explicitly; they are listed with that reason. Typically 8–12 GMNIA runs per building, times the imperfection direction search (which is only repeated where direction is ambiguous).
 
 ### 5.5 System resistance factor policy (`phi_s.py`)
 
 | Class | Condition (from the run) | Default φ_s (β_T = 3.0) | Source |
 |---|---|---|---|
-| HR-A | Hot-rolled frame, ductile plastic mechanism, redundant (≥ 3 hinges before peak, shallow post-peak) | 0.90 | Zhang et al. 2016 II |
+| HR-A | (NOT IMPLEMENTED — design idea) hot-rolled frame, ductile plastic mechanism, redundant | — | the ductile / non-ductile split of Zhang et al. 2016 II is not transcribed; the mechanism class is reported but does not change φ_s (`phi_s.py`) |
 | HR-B | Hot-rolled frame, failure by member/sway instability or low redundancy | 0.85 | Zhang et al. 2016 II |
 | HSS-A/B | Cold-formed HSS braces govern (compact) | 0.90 / 0.80 | Liu et al. 2018 |
 | CFS-P | Cold-formed portal frame, GMNIA with local/distortional effects represented | 0.85 (0.90 with shell-grade model) | Sena Cardoso et al. 2019 |
@@ -266,7 +266,7 @@ The bot must state the class, the value and the citation for each combination, a
 
 ### 5.6 Transfer gate (`transfer_gate.py`)
 
-Elastic GMNIA model (no imperfections, elastic fibres) vs Steltic `model_opensees.py`: T1–T3 within 5 %, ELF roof drift within 5 %, base shear equilibrium within 0.5 %. Failure blocks the run and prints the likely cause (orientation, release, diaphragm membership).
+Elastic build of the ANALYSED GMNIA model (no imperfections, elastic fibres; rigid end stubs, column bracing, X ties, link springs at K_s and panel zones as swept) vs Steltic `model_opensees.py`: T1–T3 within 5 %, roof drift under the lateral loads of the first (1.2+0.2S_DS)D+ρEX t+ / EY t+ combinations (accidental torsion and 30 % companion included) within 5 %; the plain transfer rebuild is compared too when the analysed model has extra features; support reactions = applied load within 0.5 % (both lateral patterns, every non-zero component, and the gravity of the same combination). Failure blocks the run and prints the likely cause (orientation, release, diaphragm membership).
 
 ### 5.7 `ddm_analysis` block schema (added to `calc_package.json`)
 
@@ -274,7 +274,7 @@ Elastic GMNIA model (no imperfections, elastic fibres) vs Steltic `model_opensee
 "ddm_analysis": {
   "method": "Direct Design Method (system-based design by advanced analysis)",
   "basis": ["Zhang, Shayan, Rasmussen & Ellingwood, JCSR 123 (2016) I & II", "AISC 360-22 App. 1 §1.3 (cited via Query file manager)"],
-  "model": {"elements": "forceBeamColumn/Corotational, 5 IP, fibre", "material": "Steel01 Fy=50 E=29000 b=0.001",
+  "model": {"elements": "forceBeamColumn/Corotational, 5 IP, fibre", "material": "Steel01 Fy=50 E=29000 b=0.002",
             "residual_stress": "Lehigh 0.3Fy", "out_of_plumb": "H/500 worst direction", "out_of_straightness": "L/1000",
             "diaphragm": "rigid (as designed)", "joints": "as designed: rigid/pinned", "transfer_gate": {"T1_ratio": 1.02, "pass": true}},
   "combinations": [
@@ -421,7 +421,7 @@ The `cfs_viewer3d._wall_data` emitter already produces a schematic 3-D node/elem
 5. **Connections** rigid/pinned only; RBS by reduced fibre section; PR joints bounded (as the HR contract already does).
 6. **Fillets / k-area** absent from `aisc_shapes.csv` → 1–3 % low A/I; extend the CSV or apply a per-shape correction.
 7. **Runtime** for 15–20-storey 3-D buildings: prune combinations, run imperfection sensitivity on the governing combo only, parallelise runs per combination (openseespy is single-process; use multiprocessing).
-8. **Solver robustness** at collapse (snap-through at brace buckling, chevron unbalanced force): arc-length fallback and explicit post-peak tracking are in scope from 1a.
+8. **Solver robustness** at collapse (snap-through at brace buckling, chevron unbalanced force): implemented as load-control bridges with a jump check (no arc-length) and post-peak tracking to 0.85 λ_u or 8 steps past the peak.
 9. **CFS stud walls**: no calibration, no finite-strip code in the stack yet, and the elastic design itself sits on a bounding-box idealisation for irregular plans — Phase 2b is honestly research-grade.
 10. **Licensing**: all three Steltic repos are MIT; the DDM engine can live as `steltic_ddm` (MIT) with the same spec-free rule — nothing from AISC/AISI text ships.
 
