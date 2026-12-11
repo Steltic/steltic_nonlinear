@@ -34,7 +34,7 @@ python -m steltic_ddm run JOB       # HR: rigid offsets on; CFS portal: Tier-2 g
 
 | Setting | Default | Notes |
 |---|---|---|
-| `snl collect` | the hub's pre-run grounding step; covers `material`, `beam_flexure`, `column_flexure`, `brace_axial`; tries `nsp` Cm (ASCE 41-23 Table 7-4) and C1 site factor a (Eq. 7-30) without gating | Everything else is a template value or hard-coded; no run-time comparison with the standard. A passage is used only when its returned id equals the request. |
+| `snl collect` | the hub's pre-run grounding step; covers `material`, `beam_flexure`, `column_flexure`, `brace_axial` only | Everything else is a template value or hard-coded; no run-time comparison with the standard. A passage is used only when its returned id equals the request. |
 | Collect without a model (MOCK) | warns; writes only `hinge_params_collected.partial.json`, `verified: false` | Never a verified file from the Ex22 example values. |
 | `retrieval_log.md` | Collect appends a dated section | Never overwritten. |
 | `snl run --no-collect` | off | Runs on the placeholders on purpose; the reports say so. |

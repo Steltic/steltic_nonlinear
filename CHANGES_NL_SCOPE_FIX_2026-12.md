@@ -43,24 +43,18 @@ Owner: Steltic Nonlinear · nlfix-ground. Grounding plan: nlfix-ground-001 (Quer
   `nlrha_package.json` verdict carries `acceptance_rounding`, `worst_DC_CP`, `worst_DC_valid`; DDM results
   carry `acceptance_rounding` per combination. A practice setting (option, default OFF), not a spec rule.
 
-### Collect extension for the nsp group (B35, Collect side)
+### Collect extension for the nsp group (B35, Collect side) -- removed at integration
 
-- `snl collect` also reads the `nsp` keys the engine uses: `C1_site_factor_a.{A..F}` (ASCE 41-23 Eq. 7-30
-  where-list) and `Cm_1_2_stories`, `Cm_steel_MF_3plus_stories`, `Cm_steel_CBF_3plus_stories`,
-  `Cm_steel_EBF_3plus_stories`, `Cm_other_3plus_stories` (ASCE 41-23 Table 7-4). Grounded: plan
-  nlfix-ground-001 q3 (Table 7-4 by id; the first hit of an exact lookup can be Table 17-4, refused by B34)
-  and q4 (Eq. 7-30, Sec. 7.4.3.3.2). QFM PDF check: the where-list prints a for A/B, C and D/E/F only (no BC,
-  CD, DE values in Eq. 7-30).
-- The group is EXTENDED: it is kept only when every field passes the quote checks and validation; otherwise the
-  template values stay (the run-time provenance check, area nsp, names them) and it never closes Run analyses.
-  `collect_evidence.json` records `extended.nsp`. The fields not read (hazard levels, Ke fraction, push extent,
-  load pattern, default site class) stay in `unverified`.
-- Not extended: `gravity_for_pushover` (ASCE 41-23 gravity is Sec. 7.2.3 / Eq. 7-3, not 7.2.2 -- QFM
-  correction on nlfix-ground-001 q7; the engine-read keys are being changed by area model-a), BPON Table 2-5
-  (hard-coded in `pushover/performance.py`, not a params key; QFM confirms the structural levels match), and
-  `fema_p695` (FEMA P-695 is not in the local corpus).
-- Effect on results: none when the corpus cells equal the template values (Cm 0.9 / 1.0 and a = 130 / 90 / 60
-  per the PDF check); a different reading would change Cm or C1 and so the NSP target displacement.
+- The branch extended `snl collect` to read the `nsp` keys `C1_site_factor_a.{A..F}` (ASCE 41-23 Eq. 7-30
+  where-list) and the `Cm_*` keys (Table 7-4) as a non-gating group (grounded: plan nlfix-ground-001 q3, q4).
+  That is a new specification lookup, and the user declined live checking beyond what Collect already did
+  (B37). Integration therefore removed the Collect PLAN / FIELDS / validate / evidence extension for `nsp`.
+- Kept: the B35 provenance side (area nsp, `params_schema`). Template values in `nsp`, `gravity_for_pushover`,
+  `numerics` (post_cap_ratio) and `fema_p695` raise the UNVERIFIED banner. This is offline disclosure, not a
+  lookup.
+- The QFM PDF check recorded on this branch still holds as a note for the analyst's manual (agent-route)
+  retrieval. The where-list prints `a` for A/B, C and D/E/F only (no BC, CD or DE values in Eq. 7-30).
+- Effect on results: none. Collect never wrote `nsp` before this scope fix, and it does not write it now.
 
 ### Wording (A23, A24)
 

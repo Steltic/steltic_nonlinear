@@ -116,10 +116,8 @@ manager's `rag_server.py`, and keeps Run analyses closed until it succeeds. The 
 
 - **What it covers -- four groups only:** `material` (R<sub>y</sub>, AISC 341-22 Table A3.2 / AISC 342-22 Table A5.2),
   `beam_flexure` (AISC 342-22 Table C5.5 for FR moment connections, else Table C2.2), `column_flexure`
-  (Table C3.6 and Sec. C3.4a) and `brace_axial` (Table C3.4, with Table A3.2 for the brace R<sub>y</sub>). It also tries
-  the `nsp` group's C<sub>m</sub> (ASCE 41-23 Table 7-4) and C<sub>1</sub> site class factor *a* (the where-list of Eq. 7-30);
-  that group never closes Run analyses -- when it cannot be read its template values stay and are named at run
-  time. Every other value -- the rest of `nsp` (hazard levels, K<sub>e</sub> fraction, push extent), `gravity_for_pushover`, `numerics`, `fema_p695`, `panel_zones`, BRB / EBF and cyclic
+  (Table C3.6 and Sec. C3.4a) and `brace_axial` (Table C3.4, with Table A3.2 for the brace R<sub>y</sub>). Every other
+  value -- `nsp` (C<sub>m</sub>, C<sub>1</sub> site factor *a*, hazard levels, K<sub>e</sub> fraction, push extent), `gravity_for_pushover`, `numerics`, `fema_p695`, `panel_zones`, BRB / EBF and cyclic
   deterioration groups, and the constants coded in the engines (C<sub>0</sub>, C<sub>2</sub>, K<sub>e</sub> at 0.6 V<sub>y</sub>, the BPON
   table, Q<sub>G</sub>, the Chapter 16 rules in `nlrha/ch16_params.json`, φ = 0.9) -- is a template value or hard-coded;
   Collect does not read it and no code compares it with the standard at run time.

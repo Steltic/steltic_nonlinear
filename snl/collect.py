@@ -64,10 +64,6 @@ _EX22 = os.path.join(os.path.dirname(_HERE), "examples", "Ex22_SMF", "pushover",
 # The groups a file can carry, and when a building needs each. `material` is always needed; the
 # others follow what the package actually contains.
 GROUP_ORDER = ("material", "beam_flexure", "column_flexure", "brace_axial")
-# B35 (Collect side): groups Collect also tries to read, WITHOUT closing the gate when they cannot be read --
-# their template values then stay in the file and the run-time provenance check names them. Keys are the ones
-# the engine reads (pushover/postprocess.py: _cm, nsp_target).
-EXTENDED = ("nsp",)
 
 
 # ---------------------------------------------------------------- the building
@@ -110,7 +106,7 @@ def gather(job: str) -> dict:
     needed.append("column_flexure")
     if braced:
         needed.append("brace_axial")
-    return {"job": os.path.abspath(job), "name": pkg.name, "basis": basis, "system": system, "extended": list(EXTENDED),
+    return {"job": os.path.abspath(job), "name": pkg.name, "basis": basis, "system": system,
             "connections": conns, "rbs": rbs, "rbs_c_in": rbs_c_in, "rbs_detail": rbs_detail,
             "moment_frame": moment, "braced": braced, "frame_type": ft,
             "beams": {k: {"roles": sorted(v["roles"]), "Lb_over_ry": v["Lb_over_ry"]} for k, v in beams.items()},
@@ -177,10 +173,6 @@ PLAN = {
     # AISC 341-22 Table A3.2. (Before: Table C3.6 -- the column table -- plus an ASCE 41 full-text search.)
     # Grounded: plan nlfix-ground-001 q1 (C3.4) and q2 (A3.2) resolve by exact id.
     "brace_axial":    [("A342", "exact_table", "C3.4", 2), ("A341", "exact_table", "A3.2", 1)],
-    # B35: ASCE 41-23 Table 7-4 (effective mass factor Cm) and Eq. 7-30 with its where-list (site class factor a
-    # of C1). Grounded: plan nlfix-ground-001 q3 (returns Table 7-4 by id; an exact lookup can also return Table
-    # 17-4 -- refused by passage_matches) and q4 (Eq. 7-30, Sec. 7.4.3.3.2).
-    "nsp":            [("ASCE41", "exact_table", "7-4", 0), ("ASCE41", "exact_equation", "7-30", 1)],
 }
 _EXACT = ("exact_table", "exact_equation", "exact_section")
 _KIND = {"exact_table": "table", "exact_equation": "eq", "exact_section": "section"}
@@ -255,9 +247,8 @@ def prefetch(facts: dict, search, record: list | None = None) -> dict:
     """The passages for every needed group, up front. -> {group: [{"source","section","page","text"}, ...]}
     B34: a passage is kept only when passage_matches() accepts it; every refused passage, and every lookup
     left with none, is appended to `record` (written to collect_evidence.json as `not_found`)."""
-    groups = list(facts["needed"]) + [g for g in facts.get("extended") or [] if g not in facts["needed"]]
-    out: dict = {g: [] for g in groups}
-    for gid in groups:
+    out: dict = {g: [] for g in facts["needed"]}
+    for gid in facts["needed"]:
         for doc, how, q, nb in PLAN.get(gid, []):
             if gid == "beam_flexure" and q == "C5.5" and not facts.get("moment_frame"):
                 continue                                   # member hinges: Table C2.2 alone
@@ -354,20 +345,6 @@ FIELDS = {
         ("tension.CP_frac_of_n", "tension: CP as a fraction of n delta_T", "fraction"),
         ("Ry_expected", "Ry for the brace material (A500 Gr. C round/rectangular HSS) in AISC 341-22 Table A3.2", "number"),
     ],
-    # B35: ASCE 41-23 Table 7-4 and the where-list of Eq. 7-30 (C1). Only the cells the engine reads.
-    "nsp": [
-        ("C1_site_factor_a.A", "Eq. 7-30 where-list: the site class factor `a` for Site Class A", "number"),
-        ("C1_site_factor_a.B", "Eq. 7-30 where-list: `a` for Site Class B", "number"),
-        ("C1_site_factor_a.C", "Eq. 7-30 where-list: `a` for Site Class C", "number"),
-        ("C1_site_factor_a.D", "Eq. 7-30 where-list: `a` for Site Class D", "number"),
-        ("C1_site_factor_a.E", "Eq. 7-30 where-list: `a` for Site Class E", "number"),
-        ("C1_site_factor_a.F", "Eq. 7-30 where-list: `a` for Site Class F", "number"),
-        ("Cm_1_2_stories", "Table 7-4: Cm in the 1-2 stories column for the steel frame rows", "number"),
-        ("Cm_steel_MF_3plus_stories", "Table 7-4: Cm, steel moment frame row, 3 or more stories", "number"),
-        ("Cm_steel_CBF_3plus_stories", "Table 7-4: Cm, steel concentrically braced frame row, 3 or more stories", "number"),
-        ("Cm_steel_EBF_3plus_stories", "Table 7-4: Cm, steel eccentrically braced frame row, 3 or more stories", "number"),
-        ("Cm_other_3plus_stories", "Table 7-4: Cm, the 'other' row, 3 or more stories", "number"),
-    ],
 }
 
 # Fields a table may legitimately not yield in the converted corpus (line 2 of Tables C2.2 / C3.6 is
@@ -403,9 +380,6 @@ def row_for(gid: str, facts: dict) -> tuple[str, str]:
     if gid == "column_flexure":
         return "column_flexure", ("AISC 342-22 Table C3.6, 'Columns and Braces in Compression', lines '1. Highly ductile' and "
                                   "'2. Non-moderately ductile' (a, b, c and IO/LS/CP of both; the engine interpolates per section)")
-    if gid == "nsp":
-        return "nsp", ("ASCE 41-23 Table 7-4 (effective mass factor Cm) and Eq. 7-30 (C1: site class factor a) -- "
-                       "the steel frame rows, the other row and every site class of the where-list")
     if gid == "brace_axial":
         if (facts.get("frame_type") or {}).get("brb"):
             return "brace_axial", ("AISC 342-22 Table C3.3, buckling-restrained braces -- modelled from the `brb_axial` group, which "
@@ -896,14 +870,6 @@ def validate(params: dict, needed: list) -> tuple[bool, dict]:
                     p.append("a_max")
                 if not (_num(g.get("b_max")) and g["b_max"] > 0):
                     p.append("b_max")
-        elif gid == "nsp":
-            for k, v in ((g.get("C1_site_factor_a") or {}).items() if isinstance(g.get("C1_site_factor_a"), dict) else []):
-                if not (_num(v) and v > 0):
-                    p.append("C1_site_factor_a.%s must be > 0" % k)
-            for k in ("Cm_1_2_stories", "Cm_steel_MF_3plus_stories", "Cm_steel_CBF_3plus_stories",
-                      "Cm_steel_EBF_3plus_stories", "Cm_other_3plus_stories"):
-                if k in g and not (_num(g[k]) and 0 < g[k] <= 1.0):
-                    p.append("%s outside (0, 1]" % k)
         elif gid == "brace_axial":
             if str(g.get("mode") or "") != "table_C3_4":
                 p.append("mode must be table_C3_4 (AISC 342-22 Table C3.4); the stocky/slender form is ASCE 41-17")
@@ -968,12 +934,11 @@ RETRIEVAL_LOG = "retrieval_log.md"
 
 
 def write_evidence(job: str, facts: dict, searches: list, probs: dict, ok: bool, conn: dict, out_path: str,
-                   not_found: list | None = None, extended: dict | None = None) -> str:
+                   not_found: list | None = None) -> str:
     ev = {"asked": datetime.datetime.now().isoformat(timespec="seconds"), "rag_url": rag.url(),
           "model": _model_label(conn), "building": facts, "needed": facts["needed"],
           "verified": ok, "problems": {g: p for g, p in probs.items() if p}, "written": out_path,
           "not_found": list(not_found or []),       # B34: lookups whose passages did not carry the requested id
-          "extended": extended or {},               # B35: nsp (Table 7-4, Eq. 7-30): collected or not, never gating
           "refused": [x for x in searches if x.get("via") == "refused"], "searches": searches}
     p = os.path.join(job, EVIDENCE_NAME)
     json.dump(ev, open(p, "w", encoding="utf-8"), indent=1, ensure_ascii=False, default=str)
@@ -1111,7 +1076,7 @@ def run(job: str, out_name: str = OUT_NAME, emit: Emitter | None = None, conn: d
         filled = mock_collect(facts, None)
     else:
         em.event(type="status", text="asking %s to transcribe each group from its table (reasoning low, no searching)" % conn["model"])
-        for gid in list(facts["needed"]) + [g for g in facts.get("extended") or [] if g not in facts["needed"]]:
+        for gid in facts["needed"]:
             em.event(type="milestone", text="transcribing %s -- %s" % (gid, row_for(gid, facts)[1]))
             # the tables the program can read itself never go to the model (snl/flattened.py)
             dec = decode(gid, facts, fetched.get(gid) or [], em, trace)
@@ -1133,21 +1098,7 @@ def run(job: str, out_name: str = OUT_NAME, emit: Emitter | None = None, conn: d
                 _guard_line2(gid, filled[gid], em)
     tf.close()
 
-    # B35: an extended group is kept only when it was read without a problem and validates; otherwise its
-    # template values stay (named at run time by the provenance check) and the gate is NOT closed by it
-    extended: dict = {}
-    for g in [g for g in facts.get("extended") or [] if g not in facts["needed"]]:
-        ep = ["%s: %s" % (f, w) for f, w in (tprobs.pop(g, None) or {}).items()]
-        if isinstance(filled.get(g), dict):
-            ep += validate({g: filled[g]}, [g])[1].get(g) or []
-        if ep or not isinstance(filled.get(g), dict):
-            filled.pop(g, None)
-            extended[g] = {"collected": False, "problems": ep or ["not read"]}
-            em.log("   %-15s NOT COLLECTED (template values kept and flagged at run time; does not close Run analyses): %s"
-                   % (g, "; ".join(ep or ["not read"])))
-        else:
-            extended[g] = {"collected": True, "source": filled[g].get("source"), "unverified": filled[g].get("unverified", [])}
-    params = _merge(template, filled, facts["needed"] + [g for g, e in extended.items() if e["collected"]])
+    params = _merge(template, filled, facts["needed"])
     ok, probs = validate(params, facts["needed"])
     for g, tp in tprobs.items():
         probs[g] = (probs.get(g) or []) + ["%s: %s" % (f, w) for f, w in tp.items()]
@@ -1161,12 +1112,9 @@ def run(job: str, out_name: str = OUT_NAME, emit: Emitter | None = None, conn: d
                         % datetime.datetime.now().isoformat(timespec="seconds")
                         + "; ".join("%s: %s" % (g, (params.get(g) or {}).get("source") or "MISSING") for g in facts["needed"]))
     params["_README"] = _readme(facts, ok, probs, conn, len(searches))
-    params["_README"].append("Extended groups (do not close Run analyses): " + ("; ".join(
-        "%s %s" % (g, "collected -- " + str(e.get("source")) if e["collected"] else "NOT collected (template values, flagged at run time)")
-        for g, e in extended.items()) or "none"))
     out_path = os.path.join(job, out_name if ok else PARTIAL_NAME)
     json.dump(params, open(out_path, "w", encoding="utf-8"), indent=1, ensure_ascii=False)
-    write_evidence(job, facts, searches, probs, ok, conn, out_path, not_found, extended)
+    write_evidence(job, facts, searches, probs, ok, conn, out_path, not_found)
     for g in facts["needed"]:
         em.log("   %-15s %s" % (g, ("ok -- " + str((params.get(g) or {}).get("source") or ""))[:140] if not probs.get(g)
                                 else "NOT COLLECTED -- " + "; ".join(probs[g])))

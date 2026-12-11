@@ -1,7 +1,7 @@
 """Scope fix, area `ground` (2026-12): snl collect -- B31 brace plan, B32 MOCK never verified, B33 the job's
 retrieval_log.md is appended to, B34 a passage is used only when its returned id equals the request, B35 (Collect
-side) the non-gating nsp group. (The agent-transcription input this branch first added was removed at integration:
-the user declined B37 / the Collect adapter.)
+side) removed. (The agent-transcription input and the nsp-group extension this branch first added were removed at
+integration: the user declined B37 / the Collect adapter.)
 
 Every passage below is SYNTHETIC (invented cells and numbers, not specification text); no network, no model: the
 standards server is a monkeypatched rag.search and the model a scripted double of collect.transcribe whose answers
@@ -96,20 +96,15 @@ ROW_A32 = "| SYNTHETIC A992 row | 1.2 | 1.1 |"
 ROW_BEAM = "| SYNTHETIC RBS row | X 2 <= 0.08 | 0.09 | 0.35 | 0.5 a | 0.75 b | b |"
 FN_BEAM = "X_2 = 0.4 (h/tw)^-0.5 (bf/2tf)^-0.7 (Lb/ry)^-0.5 (L/d)^0.8"
 ROW_COL = "| SYNTHETIC line 1 | a = 0.6 (h/tw)^-0.9 (L/ry)^-0.5 (1 - PG/Pye)^2 <= 0.08 | b = 9 (h/tw)^-0.8 (L/ry)^-0.5 (1 - PG/Pye)^3 <= 0.09 | c = 0.3 - 0.3 PG/Pye | 0.5 a | 0.75 b | b |"
-TAB_CM = "| SYNTHETIC Cm | 1 to 2 | 3+ |\n| steel MF | 1.0 | 0.85 |\n| steel CBF | 1.0 | 0.95 |\n| steel EBF | 1.0 | 0.75 |\n| other | 1.0 | 1.0 |"
-EQ_C1 = "SYNTHETIC where a = 140 for Site Class A or B; 95 for Site Class C; 65 for Site Class D, E or F"
 
 
-def _hits(decoy=False, nsp=False):
+def _hits(decoy=False):
     h = {("exact_table", "A3.2"): [_hit("AISC_341_22", "table", "A3.2", ROW_A32, "6")]
                                   + ([_hit("AISC_341_22", "table", "A3.3", "| DECOY | 1.7 |", "7")] if decoy else []),
          ("exact_table", "A5.2"): [],
          ("exact_table", "C5.5"): [_hit("AISC_342_22", "table", "C5.5", ROW_BEAM + "\n" + FN_BEAM, "83")],
          ("exact_table", "C3.6"): [_hit("AISC_342_22", "table", "C3.6", ROW_COL, "47")],
          ("exact_section", "C3.4a"): [_hit("AISC_342_22", "section", "C3.4a", "SYNTHETIC prose", "34")]}
-    if nsp:
-        h[("exact_table", "7-4")] = [_hit("ASCE_41_23", "table", "17-4", "| DECOY 17-4 | 0.5 |", "235"), _hit("ASCE_41_23", "table", "7-4", TAB_CM, "72")]
-        h[("exact_equation", "7-30")] = [_hit("ASCE_41_23", "eq", "7-30", EQ_C1, "76")]
     return h
 
 
@@ -136,8 +131,8 @@ def offline(monkeypatch):
     rag._status_cache = None
     monkeypatch.setattr(collect, "DECODERS", {})               # the synthetic cells are not the converter's layout
 
-    def setup(decoy=False, with_nsp=False, **over):
-        hits = _hits(decoy, with_nsp)
+    def setup(decoy=False, **over):
+        hits = _hits(decoy)
         answers = dict(ANSWERS, **over)
 
         def search(query, document="ASCE7", top_k=5, clause="", chapter="", timeout=60.0, qtype="", want_commentary=False, neighbors=None):
@@ -213,44 +208,11 @@ def test_the_agent_transcription_input_is_not_offered():
         assert not hasattr(collect, name), name
 
 
-# ---------------------------------------------------------------- B35, Collect side: the nsp group (never gating)
-NSP_GOOD = {"C1_site_factor_a.A": _q(140, "a = 140 for Site Class A or B"), "C1_site_factor_a.B": _q(140, "a = 140 for Site Class A or B"),
-            "C1_site_factor_a.C": _q(95, "95 for Site Class C"), "C1_site_factor_a.D": _q(65, "65 for Site Class D, E or F"),
-            "C1_site_factor_a.E": _q(65, "65 for Site Class D, E or F"), "C1_site_factor_a.F": _q(65, "65 for Site Class D, E or F"),
-            "Cm_1_2_stories": _q(1.0, "| steel MF | 1.0 |"), "Cm_steel_MF_3plus_stories": _q(0.85, "| steel MF | 1.0 | 0.85 |"),
-            "Cm_steel_CBF_3plus_stories": _q(0.95, "| steel CBF | 1.0 | 0.95 |"), "Cm_steel_EBF_3plus_stories": _q(0.75, "| steel EBF | 1.0 | 0.75 |"),
-            "Cm_other_3plus_stories": _q(1.0, "| other | 1.0 | 1.0 |")}
-
-
-def test_nsp_group_is_collected_with_quotes_when_it_reads_cleanly(tmp_path, offline):
-    offline(with_nsp=True, nsp=NSP_GOOD)
-    job = _job(tmp_path)
-    r = collect.run(job, emit=collect.Emitter(io.StringIO()), conn=CONN)
-    assert r["ok"], r
-    d = json.load(open(r["path"], encoding="utf-8"))
-    n = d["nsp"]
-    assert n["C1_site_factor_a"] == {"A": 140, "B": 140, "C": 95, "D": 65, "E": 65, "F": 65}
-    assert n["Cm_steel_MF_3plus_stories"] == 0.85 and n["Cm_steel_EBF_3plus_stories"] == 0.75 and n["quotes"]
-    assert "Table 7-4" in n["source"] and "p." in n["source"]
-    assert "hazard_levels.BSE-2N" in n["unverified"] and "C1_site_factor_a.D" not in n["unverified"]   # not read -> named
-    ev = json.load(open(os.path.join(job, collect.EVIDENCE_NAME), encoding="utf-8"))
-    assert ev["extended"]["nsp"]["collected"] is True
-    assert any(nf["query"] == "7-4" and "17-4" in nf["refused"][0]["returned"] for nf in ev["not_found"])   # B34 on the real trap
-    # the engine reads the collected keys
-    from pushover import postprocess as PP
-    import types
-    assert PP._cm(types.SimpleNamespace(system="SMF"), d, 5, 0.8)[0] == 0.85
-
-
-def test_an_nsp_group_that_fails_keeps_the_template_and_does_not_close_the_gate(tmp_path, offline):
-    bad = dict(NSP_GOOD, Cm_steel_MF_3plus_stories=_q(0.9, "| steel MF | 1.0 | 0.85 |"))      # 0.9 is not in the quote
-    offline(with_nsp=True, nsp=bad)
-    job = _job(tmp_path)
-    r = collect.run(job, emit=collect.Emitter(io.StringIO()), conn=CONN)
-    assert r["ok"] and r["verified"] and os.path.basename(r["path"]) == collect.OUT_NAME
-    d = json.load(open(r["path"], encoding="utf-8"))
-    tpl = json.load(open(os.path.join(ROOT, "pushover", "hinge_params.json"), encoding="utf-8"))
-    assert d["nsp"] == tpl["nsp"]
-    ev = json.load(open(os.path.join(job, collect.EVIDENCE_NAME), encoding="utf-8"))
-    assert ev["extended"]["nsp"]["collected"] is False and any("not in the quote" in p for p in ev["extended"]["nsp"]["problems"])
-    assert any("Extended groups" in l and "NOT collected" in l for l in d["_README"])
+# ---------------------------------------------------------------- B35 Collect side: removed at integration
+def test_collect_reads_only_the_four_component_groups():
+    """Integration: the B35 Collect extension (nsp group: ASCE 41-23 Table 7-4, Eq. 7-30) was removed -- the user
+    declined live checking beyond what Collect already did (B37). Its template values raise the UNVERIFIED banner
+    at run time instead (params_schema, offline provenance)."""
+    assert set(collect.PLAN) == {"material", "beam_flexure", "column_flexure", "brace_axial"}
+    assert "nsp" not in collect.FIELDS and not hasattr(collect, "EXTENDED")
+    assert not any(d == "ASCE41" for g in collect.PLAN.values() for d, _h, _q, _n in g)
