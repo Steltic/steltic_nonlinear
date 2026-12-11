@@ -102,12 +102,19 @@ python -m snl run <package.zip | folder> [--out DIR] [--steltic-engine DIR] [--p
                   [--only pushover nlrha ddm] [--skip ...] [--parallel 2]
                   [--site-class D] [--risk-category IV] [--n-records 11] [--dt 0.01] [--integrator hht|newmark]
                   [--tail auto|fine_step|arclength|none] [--post-cap-ratio 0.5] [--no-block] [--acceptance-decimals N]
+                  [--allow-cfg-fallback]
 python -m snl report  <job folder> [--acceptance-decimals N]   # four_analyses.html + snl_summary.json + the viewer hub from what exists
-python -m snl inspect <package.zip | folder>
+python -m snl inspect <package.zip | folder> [--steltic-engine DIR] [--allow-cfg-fallback]
 python -m snl review  <job folder> [--focus "..."] [--no-standards] [--max-searches N]   # the model's review (below); N = 0 (default) is no cap
 python -m snl revise  <job folder>                                                       # after review: retrieve and record clause citations (below)
 python -m snl confirm <job folder> [--check] [--json] [--by NAME] [--note TEXT]          # user-designed building (below)
 ```
+
+**The package's `cfg.py` must execute.** `snl run` and `snl inspect` execute `cfg.py` with the HR engine
+(`--steltic-engine` / `STELTIC_ENGINE_DIR`). If it cannot be executed (a missing import or file), they stop and name what
+is missing. `--allow-cfg-fallback` proceeds on the fallback basis: seismic factors from `calc_package.json`, then the named
+factors in `report.html`, loads and heights from tool defaults and the model. The use of the flag is disclosed in
+`snl_run.json`, `cfg_fallback.json`, `four_analyses.html` and `snl_summary.json`.
 
 **Grounding: how the component parameters reach the standards (`snl collect`).** The repository
 `pushover/hinge_params.json` is a placeholder (`verified: false`). Before `snl run`, `snl collect` is the pre-run
