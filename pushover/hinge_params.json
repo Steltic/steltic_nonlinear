@@ -263,6 +263,15 @@
       "BSE-1N": 1.0,
       "BSE-2N": 1.5
     },
+    "C1_C2_floor_1": false,
+    "accidental_torsion": "amplify",
+    "multidirectional": "auto",
+    "column_fc_check": "verdict",
+    "column_axial_criticality": "critical",
+    "knowledge_factor": 1.0,
+    "column_oop_015_permission": false,
+    "gamma_chi_cap_1_5": true,
+    "keys_note": "B25: load_pattern, Ke_at_fraction_of_Vy (0.6) and fema_p695.delta_u_at_strength_fraction (0.8) are FIXED in the engine -- any other value stops the run with an error; push_to_fraction_of_target is the checked multiple of delta_t (>= 1.5, ASCE 41-23 7.4.3.2.1); numerics.tail_strategies is used unless --tail is given; gravity_for_pushover is applied by the gravity builder. C1_site_factor_a: ASCE 41-23 Eq. 7-30 lists A/B 130, C 90, D/E/F 60 only -- BC, CD, DE map to the adjacent softer class unless given here (USER DECISION). C1_C2_floor_1: Eqs. 7-30/7-31 print no lower bound (option, default off). accidental_torsion: amplify (ASCE 41-23 7.2.4.2.3 item 3(b), default) | off (item 7 exclusion, USER DECISION). multidirectional: auto | on | off (7.2.6). column_fc_check: verdict (AISC 342-22 C3.4a.2.b requires C3-9/C3-10/C3-11) | informative. column_axial_criticality: critical (gamma 1.3) | noncritical (1.0), ASCE 41-23 Table 7-8 / 7.5.1.2, USER DECISION. knowledge_factor: kappa in C3-9..C3-11 (USER DECISION; ASCE 41-23 Table 6-1 is written for linear procedures). column_oop_015_permission: AISC 342-22 C3.4a.2.a.2 permission, both values always reported. gamma_chi_cap_1_5: 7.5.3.2.3 Exception 2.",
     "note": "BSE-1N spectrum = ASCE 7 design spectrum (SDS, SD1); BSE-2N = 1.5x (MCE_R). Performance levels of the BPON follow the Risk Category (ASCE 41-23 Table 2-5): RC I/II LS at BSE-1N, CP at BSE-2N; RC III Damage Control / Limited Safety (Table 2-1: halfway IO-LS / LS-CP; Section 7.5.3.2.2: DC at the a point, LtdS the average of LS and CP); RC IV IO / LS. Confirm Table 7-4/7-5 and Eq. 7-28..7-32 numbering in ASCE 41-23."
   },
   "numerics": {
