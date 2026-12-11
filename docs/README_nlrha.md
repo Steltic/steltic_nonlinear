@@ -122,6 +122,14 @@ ordinates to the NSP and the NLRHA.
 
 ## Scope fixes C1 (2026-12)
 
+- **Records per event (B19; user default decision 2026-12-11).** The ranked selection keeps at most 4 pairs from one
+  earthquake (name + year) by default (`selection.max_records_per_event = 4`). ASCE 7-22 Commentary C16.2.2
+  (non-mandatory) considers a limit of three or four reasonable; the standard's 16.2.2 sets none.
+  `--max-records-per-event 0` removes the limit. The shipped FEMA P-695 far-field set has at most 2 pairs per event.
+- **Collapse-drift stop (B17) stays OFF.** There is no defensible default drift: neither the standard nor the
+  commentary gives a fixed collapse drift ratio (plan nlfix-defaults-001). Peak drift above 150 % of the mean limit
+  already counts as an unacceptable response (16.4.1.1 item 5).
+
 - **Gusset springs on by default (B9; user default decision 2026-12-11).** `brace_axial.physical_theory.gusset.mode =
   springs`: physical-theory braces get the gusset out-of-plane rotational spring wherever the parameter file gives the
   geometry (K_rot, or t, Whitmore width and L_ave; Hsiao et al. 2012 form, literature). HR packages record no gusset

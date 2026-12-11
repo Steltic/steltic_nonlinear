@@ -297,3 +297,14 @@ def test_ddm_moment_frame_default_is_stubs_plus_scissors_and_the_gate_passes_at_
     stubs = TG.run(nm, cfg, P.LAT_X, P.LAT_Y, **kw)
     both = TG.run(nm, cfg, P.LAT_X, P.LAT_Y, panel_zones={"mode": a.panel_zones, "material": a.pz_material}, **kw)
     assert not stubs["ok"] and both["ok"], (stubs["rows"], both["rows"])
+
+
+# ---------------------------------------------------------------- user default decision (d), B19, 2026-12-11
+def test_b19_default_four_per_event_from_ch16_and_zero_means_no_limit():
+    import types
+    from nlrha import ch16 as C16, cli as NC
+    ch = C16.load(None)
+    assert ch["selection"]["max_records_per_event"] == 4 and "C16.2.2" in ch["selection"]["note"]
+    assert NC._max_per_event(types.SimpleNamespace(max_records_per_event=None), ch) == 4
+    assert NC._max_per_event(types.SimpleNamespace(max_records_per_event=0), ch) is None      # explicit: no limit
+    assert NC._max_per_event(types.SimpleNamespace(max_records_per_event=2), ch) == 2

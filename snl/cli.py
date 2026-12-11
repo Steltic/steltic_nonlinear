@@ -170,7 +170,7 @@ def cmd_run(a):
             if getattr(a, "ch16", None): cmd += ["--ch16", os.path.abspath(a.ch16)]                 # B36
             for fc in getattr(a, "fc_class", None) or []: cmd += ["--fc-class", fc]               # B1
             if getattr(a, "accidental_torsion", None): cmd += ["--accidental-torsion", a.accidental_torsion]   # B8
-            if getattr(a, "max_records_per_event", None): cmd += ["--max-records-per-event", str(a.max_records_per_event)]  # B19
+            if getattr(a, "max_records_per_event", None) is not None: cmd += ["--max-records-per-event", str(a.max_records_per_event)]  # B19 (0 = no limit)
         else:
             if not env.get("STELTIC_ENGINE_DIR"):
                 status["steps"][s] = dict(returncode=None, skipped="STELTIC_ENGINE_DIR / --steltic-engine not set (the DDM regenerates the load combinations with Steltic's design_pipeline)")
@@ -318,7 +318,7 @@ def main(argv=None):
     r.add_argument("--ch16", help="NLRHA (B36): job copy of nlrha/ch16_params.json (the Chapter 16 rules; recorded in the package)")
     r.add_argument("--fc-class", action="append", default=None, metavar="KEY=CLASS", help="NLRHA (B1): force-controlled action class, e.g. columns=critical (USER DECISION)")
     r.add_argument("--accidental-torsion", default=None, choices=["auto", "on", "off"], help="NLRHA (B8, 16.3.4): mass placements (default auto)")
-    r.add_argument("--max-records-per-event", type=int, default=None, help="NLRHA (B19 option, default off): at most N pairs from one earthquake")
+    r.add_argument("--max-records-per-event", type=int, default=None, help="NLRHA (B19): at most N pairs from one earthquake (default 4 from ch16_params; 0 = no limit)")
     r.add_argument("--records-set", nargs="*", default=None, help="NLRHA record set folder(s): indexed sets and/or user folders of PEER .AT2 / CSV pairs (default: the shipped P-695 far-field set)")
     r.add_argument("--target", default="auto", choices=["auto", "code", "mcer", "cs"],
                    help="C1-10 spectrum route: auto (default) = multi-period MCE_R whenever multi-period values are available (--spectrum-file, "

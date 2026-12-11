@@ -685,7 +685,8 @@ def fc_class_arg(values):
 
 
 def _max_per_event(args, ch16):
-    """B19: --max-records-per-event N, else ch16 selection.max_records_per_event (default null = no limit, 16.2.2)."""
+    """B19: --max-records-per-event N, else ch16 selection.max_records_per_event (default 4 since 2026-12-11, ASCE 7-22
+    Commentary C16.2.2; 0 / null = no limit, the standard's 16.2.2 has none)."""
     v = getattr(args, "max_records_per_event", None)
     if v is None:
         v = ((ch16 or {}).get("selection") or {}).get("max_records_per_event")
@@ -723,7 +724,8 @@ def main(argv=None):
                                 "W14X90@180=noncritical (section @ element base elevation, in). Overrides ch16 force_controlled.action_class")
         if name in ("scale", "run"):
             p.add_argument("--max-records-per-event", type=int, default=None,
-                           help="B19 option (default off; 16.2.2 sets no limit): at most N pairs from one earthquake (name + year); the ranking skips to the next record")
+                           help="B19: at most N pairs from one earthquake (name + year); the ranking skips to the next record. Default: ch16 "
+                                "selection.max_records_per_event = 4 (user default 2026-12-11; ASCE 7-22 Commentary C16.2.2, non-mandatory); 0 = no limit")
             p.add_argument("--target", default="auto", choices=["auto", "code", "mcer", "cs"],
                            help="scaling target (C1-10): auto (default) = the multi-period MCE_R whenever multi-period values are available "
                                 "(--spectrum-file, --lat/--lon, or the package's site_hazard.json), else 1.5 x the two-period design spectrum under "

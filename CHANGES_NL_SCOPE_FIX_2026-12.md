@@ -647,3 +647,24 @@ Decisions the user made through Admin on 2026-12-11. Each one is its own commit.
   - Effect: none for HR packages as delivered. Where geometry is supplied, buckling loads rise (end restraint) and
     post-buckling hinging moves toward the gussets.
   - Run time: one extra zeroLength material per pinned end where the springs are used; negligible.
+- **(d) "Turn all on by default", B19 / B17 / B22 / B21 part.** The thresholds were checked with plan
+  nlfix-defaults-001 (Query file manager; evidence in the job folder).
+  - **B19, records per event: ON with 4.**
+    - The standard's 16.2.2 sets no limit. ASCE 7-22 Commentary C16.2.2 (pdf 841, printed 780; non-mandatory)
+      considers a limit of three or four motions per event reasonable for most cases, and 4 (the upper value) is
+      the default.
+    - `--max-records-per-event 0` or `selection.max_records_per_event = null` removes the limit.
+    - `snl run` now forwards an explicit 0; before, 0 was dropped as falsy.
+    - Effect: none on the shipped P-695 far-field set (at most 2 pairs per event). With a project library that has
+      many records from one event, the ranking skips to the next record, so selection and scale factors can change.
+    - Run time: unchanged.
+  - **B17, collapse-drift stop: NOT turned on, because there is no defensible default.**
+    - Neither the standard nor the commentary gives a fixed collapse drift ratio (q3/q4). 16.4.1.1 only states the
+      relative rules: non-convergence, peak drift above 150 % of the permissible mean, and residual drift above
+      0.015 hsx over 240 ft.
+    - Any value would be invented. The option stays available with an engineer-supplied drift.
+  - **B22, DDM λu deformation cap: NOT turned on, because there is no defensible default.**
+    - AISC 360-22 App. 1 1.3.2 / 1.3.3 and the commentary give no numeric strain or drift cap (q5/q6). The commentary
+      takes the strength at the peak of the load-deflection curve.
+    - The option stays available with an engineer-supplied cap.
+  - **B21, DDM panel zones: ON** through (c).
