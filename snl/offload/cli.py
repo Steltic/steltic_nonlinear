@@ -83,11 +83,22 @@ def main(argv=None) -> int:
     rn.add_argument("--slice-time-limit-s", type=float, default=0.0,
                     help="runner-level backstop: stop a VM whose solver has run this long (pull partial results first; 0 = off). "
                          "The analyses themselves stop at their own 2 h limit per push direction / record / sweep")
+    rn.add_argument("--alloc-wait-min", type=float, default=RN.DEFAULT_ALLOC_WAIT_MIN,
+                    help="RF-17: per VM, how long to wait for a Colab slot (account-wide queue) and to retry a refused "
+                         "allocation ('precondition failed') with exponential backoff (default %(default)s; 0 = fail on the first refusal)")
+    rn.add_argument("--alloc-backoff-s", type=float, default=RN.DEFAULT_ALLOC_BACKOFF_S,
+                    help="RF-17: first retry delay after a refused allocation, doubled up to --alloc-backoff-max-s")
+    rn.add_argument("--alloc-backoff-max-s", type=float, default=RN.DEFAULT_ALLOC_BACKOFF_MAX_S)
+    rn.add_argument("--slot-poll-s", type=float, default=RN.DEFAULT_SLOT_POLL_S, help="RF-17: slot queue poll interval")
+    rn.add_argument("--session-limit", type=int, default=0,
+                    help="RF-17: the account's concurrent-session limit, if known (default 0 = detected from the first refusal; "
+                         "also $SNL_COLAB_SESSION_LIMIT)")
     rv = sub.add_parser("recover"); rv.add_argument("job"); rv.add_argument("--stop-only", action="store_true"); rv.add_argument("--force", action="store_true")
     st = sub.add_parser("stop", help="stop this job's live VM(s) now: pull partial results first, then stop and confirm")
     st.add_argument("job"); st.add_argument("--session")
     mg = sub.add_parser("merge"); mg.add_argument("job"); mg.add_argument("--session", required=True)
     sw = sub.add_parser("sweep"); sw.add_argument("--job", action="append", default=[]); sw.add_argument("--jobs-root"); sw.add_argument("--stop", action="store_true")
+    sub.add_parser("slots", help="RF-17: show the account-wide Colab slot queue (no network)")
     a = ap.parse_args(argv)
     a.passthrough = passthrough
     if passthrough and a.cmd not in ("pack", "run"):
@@ -146,6 +157,10 @@ def main(argv=None) -> int:
         return RN.merge_session(a.job, a.session)
     if a.cmd == "sweep":
         return RN.sweep(a)
+    if a.cmd == "slots":
+        from . import slots as SL
+        print(json.dumps(SL.SlotRegistry().snapshot(), indent=1))
+        return 0
     return RN.RC_ERROR
 
 

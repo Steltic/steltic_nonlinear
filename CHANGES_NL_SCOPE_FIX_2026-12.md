@@ -1133,3 +1133,46 @@ the run as "complete" (exit 2).
   (exit 2), nothing is disclosed into the outputs, and a warning names the session folder that holds the outputs and
   logs, plus `snl offload merge <job> --session <s>` to merge them on purpose. Tier 2 already kept a failed `po` step out.
 - Test: `tests/test_rf15_vm_cwd.py::test_rf16_tier1_failed_remote_step_is_not_merged`.
+
+## RF-17 allocation wait and account-wide slot queue
+
+Ex8 route C attempt 3 (2026-12-12): the loop 0 aggregation VM got "Allocation refused (precondition failed)", and the
+run failed at once, because the three loop 1 VMs held the account's concurrent-session limit. Ex12 and Ex13 will run at
+the same time, and each tier-2 run wants 4 VMs (po, n1, n2, agg).
+
+- **Bounded wait and backoff.** A refused allocation is no longer final. The slice records the refusal, gives its slot
+  back and retries with exponential backoff (`--alloc-backoff-s` 60 s, doubling up to `--alloc-backoff-max-s` 900 s),
+  keeping its place in the queue. The wait for a slot and the retries share one cap per VM, `--alloc-wait-min`
+  (default 360; 0 = fail on the first refusal, the earlier behaviour). Reaching the cap fails the run cleanly: no VM is
+  left allocated, and the warning gives the detected limit and the number of active sessions. A refusal never triggers
+  the standard-shape fallback; the refusal is not about the shape.
+- **Account-wide slot queue.** `snl/offload/slots.py` keeps one registry for every job on this computer:
+  `$SNL_OFFLOAD_SLOTS`, else `$SNL_JOBS/_colab_offload/slots.json`, else `~/.steltic/colab_offload_slots.json`.
+  - It records the slot holders, the waiters (served in ticket order: earlier runs first, then the NLRHA shards and
+    `agg` ahead of `po`, then arrival) and the detected limit. Holders whose runner process is gone are pruned.
+  - When the registry is the `$SNL_JOBS` one, VMs in the per-job `sessions.json` files that were started by runners
+    without the queue (an older checkout, e.g. the Ex8 loop 1 runner) also count as holders while their runner is alive.
+  - `snl offload slots` prints the registry state (no network).
+- **The limit is detected, not hard-coded.** It is unknown until the first refusal. It is then the number of active
+  assignments that `colab sessions` lists at that refusal, or the registry count when the listing fails. An allocation
+  that succeeds above the recorded limit raises it. `--session-limit` or `$SNL_COLAB_SESSION_LIMIT` sets it explicitly.
+- **Tier 2 with fewer slots.** At the start of a run, free slots = limit - max(registry holders, `colab sessions`
+  count).
+  - If tier 2 was chosen automatically and fewer than 2 slots are free, the run uses tier 1 (one VM).
+  - An explicit `--tier 2` keeps its VMs. They queue for slots and run one after another (with one slot:
+    po, n1, n2, then agg).
+  - The run record has `tier_reason` and `slots` (registry, limit, source, free at start); each slice records
+    `slot` (wait seconds, refusals, the detected limit).
+- Per-job `sessions.json` states gain `queued` and `refused_waiting`.
+- Tests: `tests/test_rf17_slot_queue.py` (10, fake Colab with a session limit). The cases are:
+  - refusal, wait, then run;
+  - the wait cap reached;
+  - a cap of 0;
+  - the limit detected and raised;
+  - two concurrent tier-2 jobs against a limit of 2 (never more than 2 VMs, both complete);
+  - the auto tier-1 fallback;
+  - explicit tier 2 with one slot;
+  - foreign-runner VMs counted;
+  - pruning and the `slots` subcommand.
+
+  The test fixture points `SNL_OFFLOAD_SLOTS` at a temporary file.

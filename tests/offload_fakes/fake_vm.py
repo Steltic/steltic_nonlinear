@@ -24,6 +24,10 @@ class Server:
         self.assigned = {}                # session -> endpoint
         self.calls = []                   # (session, command)
         self.fail_high_mem = False
+        self.session_limit = None         # RF-17: refuse `new` ("precondition failed") when this many VMs are assigned
+        self.refusals = 0
+        self.max_assigned = 0
+        self.foreign = {}                 # RF-17: assignments not started by this runner (counted toward the limit)
         self.fail_listing = False
         self.stop_noop = False
         self.fail_bootstrap = False
@@ -50,9 +54,14 @@ class FakeColab:
 
     def new(self, session, high_mem=True):
         self.s.calls.append((session, "new" + (" --high-mem" if high_mem else "")))
+        if self.s.session_limit is not None and len(self.s.assigned) + len(self.s.foreign) >= self.s.session_limit:
+            self.s.refusals += 1
+            return self._cp(1, "Allocation refused (precondition failed). This can mean too many active sessions, or a "
+                               "temporary usage or capacity limit for the requested runtime.")
         if high_mem and self.s.fail_high_mem:
             return self._cp(1, "no high-mem capacity")
         self.s.assigned[session] = "ep-" + session
+        self.s.max_assigned = max(self.s.max_assigned, len(self.s.assigned))
         self.s.vm(session)
         if self.config:
             self.config.parent.mkdir(parents=True, exist_ok=True)
@@ -74,7 +83,7 @@ class FakeColab:
     def assignments(self):
         if self.s.fail_listing:
             return None
-        return [{"name": "?", "endpoint": ep} for ep in self.s.assigned.values()]
+        return [{"name": "?", "endpoint": ep} for ep in list(self.s.assigned.values()) + list(self.s.foreign.values())]
 
     def usage(self):
         return "Current balance: 100.00 compute units\nUsage rate: 0.26 / hr"
