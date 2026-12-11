@@ -274,7 +274,14 @@ def _basis_from_report(report_html: Path, b: DesignBasis):
     grab("SDS", r"S\s*DS\s*=\s*" + _NUM)
     grab("SD1", r"S\s*D1\s*=\s*" + _NUM)
     grab("S1", r"S\s*1\s*=\s*" + _NUM)
-    grab("R", r"\bR\s*=\s*" + _NUM)
+    # B-3 (ex8-nl-r1): the seismic R only where the text names it as one -- "R = 8, Cd = 4, Ω₀ = 2", "R=8.0, Cd=5.5, Ω 0 =3.0",
+    # "R = 8.0, I e = 1.5" or "Seismic R = 8". A bare "R = <n>" is never read: HR reports also print the rain load
+    # (ASCE 7-22 Ch. 8 "R = 5.2 (ds + dh + dp)", "R = 22.2 psf") and connection reactions ("web shear R = 80 kip").
+    grab("R", r"\bR\s*=\s*" + _NUM + r"\s*,?\s*(?=C\s*d\b|Ω|Omega|I\s*e\s*=)")
+    grab("R", r"\bSeismic\s+R\s*=\s*" + _NUM)
+    grab("Cd", r"\bR\s*=\s*[0-9.]+\s*,\s*C\s*d\s*=\s*" + _NUM)
+    grab("Om0", r"\bR\s*=\s*[0-9.]+\s*,\s*(?:C\s*d\s*=\s*[0-9.]+\s*,\s*)?(?:Ω|Omega)\s*(?:₀|0|_0|o)?\s*=\s*" + _NUM)
+    grab("Cd", r"\bR\s*=\s*[0-9.]+\s*,\s*(?:Ω|Omega)\s*(?:₀|0|_0|o)?\s*=\s*[0-9.]+\s*,\s*C\s*d\s*=\s*" + _NUM)
     grab("Ie", r"I\s*e\s*=\s*" + _NUM)
     mo = re.search(r"R\s*/\s*Cd\s*/\s*Ω0\s*/\s*Ie\s*" + r"\s*/\s*".join([_NUM] * 4), txt)
     if mo:
@@ -321,6 +328,27 @@ def _seismic_by_direction(calc: dict) -> dict:
             v["W_kip"] = c["V"] / c["Cs"]
         out[d] = v
     return out
+
+
+def _factors_from_calc(calc: dict, b: DesignBasis):
+    """B-3 (ex8-nl-r1): R, Cd, Omega0 and Ie from the HR engine's STRUCTURED per-direction design record
+    (calc_package.json seismic_by_direction / framework_screen.seismic_by_direction) before any report.html text match.
+    Set only when every direction carries the same value (a single-system building); a mixed-system building keeps its
+    per-direction sets in by_dir (NL-R2-17) and its building-level value from cfg.py / report.html as before."""
+    sbd = _seismic_by_direction(calc)
+    dirs = [c for c in sbd.values() if isinstance(c, dict)]
+    if not dirs:
+        return
+    src = "calc_package.json %sseismic_by_direction (all directions)" % ("" if calc.get("seismic_by_direction") else "framework_screen.")
+    for attr, keys in (("R", ("R",)), ("Cd", ("Cd",)), ("Om0", ("Omega0", "Om0")), ("Ie", ("Ie",))):
+        if getattr(b, attr) is not None:
+            continue
+        vals = []
+        for c in dirs:
+            v = next((c[k] for k in keys if isinstance(c.get(k), (int, float)) and not isinstance(c.get(k), bool)), None)
+            vals.append(v)
+        if vals and all(v is not None for v in vals) and len({round(float(v), 6) for v in vals}) == 1:
+            setattr(b, attr, float(vals[0])); b.sources[attr] = src
 
 
 def _basis_from_calc(calc: dict, b: DesignBasis):
@@ -417,6 +445,7 @@ def read_basis(root: Path, calc: dict, model: Optional[ElasticModel] = None) -> 
     b.heights_in, src = _heights(root, model)                         # NL-R2-06
     if b.heights_in:
         b.sources["heights_in"] = src
+    _factors_from_calc(calc, b)                                       # B-3: structured R / Cd / Omega0 / Ie before any text
     if (root / "report.html").exists():
         _basis_from_report(root / "report.html", b)
     _basis_from_calc(calc, b)

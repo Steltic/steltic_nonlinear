@@ -100,7 +100,9 @@ def test_overlay_opt_in_reaches_pythonpath_and_is_disclosed(tmp_path, capsys, fa
     summ = json.loads((job / "snl_summary.json").read_text())
     assert summ["offload"]["overlays"][0]["source"] == str(ov.resolve())
     assert str(ov.resolve()) in (job / "four_analyses.html").read_text()
-    assert "steltic" not in summ["offload"]["pins"]                          # no DDM -> no HR engine pin needed
+    # ex8-nl-r1 B-2: an HR package's cfg.py is executed through the HR engine in every step, so the steltic pin (and
+    # --steltic-engine) is needed on the VM even without the DDM
+    assert summ["offload"]["pins"]["steltic"] == PINS[3].split("=", 1)[1]
 
 
 def test_no_silent_high_mem_fallback(tmp_path, capsys, fake_server):

@@ -106,6 +106,10 @@ def cmd_run(a):
     log = os.path.join(job, "snl_run.log")
     if a.steltic_engine:
         os.environ.setdefault("STELTIC_ENGINE_DIR", os.path.abspath(a.steltic_engine))
+    if not _cfg_gate(job, a, status):                             # ex8-nl-r1: never run silently on a fallback basis
+        status["finished"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+        json.dump(status, open(os.path.join(job, "snl_run.json"), "w"), indent=1)
+        return 4
     from pushover import existing as EX                           # NL-R2-04 (warning only): new-building criteria
     _exist = EX.existing_structure(job)
     EX.print_warning(_exist, "every SNL analysis (pushover, NLRHA, DDM)")
@@ -260,9 +264,43 @@ def cmd_confirm(a):
     return 0 if r["ok"] else 1
 
 
+def _cfg_gate(job, a, status=None) -> bool:
+    """ex8-nl-r1: the package's cfg.py is the design input; when it cannot be executed every analysis would read its
+    basis from fallbacks (calc_package.json, report.html, tool defaults such as a 50 psf live load). Stop by default and
+    name the missing import / file; --allow-cfg-fallback proceeds on the fallback basis and is disclosed (cfg_fallback.json
+    in the job, read by four_analyses.html / snl_summary.json; snl_run.json `cfg_fallback`). True = go on."""
+    from pushover import cfg_values as CV
+    marker = os.path.join(job, CV.FALLBACK_MARKER)
+    prob = CV.cfg_problem(job)
+    if prob is None:
+        if os.path.exists(marker):
+            os.remove(marker)                                     # cfg.py executes now: the old disclosure no longer applies
+        return True
+    txt = CV.problem_text(prob)
+    if not getattr(a, "allow_cfg_fallback", False):
+        print("!! NOT RUN -- %s.\n   Every analysis would read its design basis from fallbacks (calc_package.json, report.html, "
+              "tool defaults) instead of the design input. Make cfg.py executable (the HR engine on STELTIC_ENGINE_DIR / "
+              "--steltic-engine, and every module it imports), or rerun with %s to proceed on the fallback basis "
+              "(disclosed in every output)." % (txt, CV.FALLBACK_FLAG), flush=True)
+        if status is not None:
+            status["cfg_gate"] = dict(stopped=True, problem=prob, problem_text=txt)
+        return False
+    rec = dict(problem=prob, problem_text=txt, statement=CV.FALLBACK_STATEMENT, at=time.strftime("%Y-%m-%dT%H:%M:%S"))
+    print("!! %s -- proceeding on the FALLBACK design basis (%s, disclosed)" % (txt, CV.FALLBACK_FLAG), flush=True)
+    if status is not None:
+        json.dump(rec, open(marker, "w", encoding="utf-8"), indent=1)
+        status["cfg_fallback"] = rec
+    return True
+
+
 def cmd_inspect(a):
     job = _unpack(a.package, a.out)
+    if getattr(a, "steltic_engine", None):
+        os.environ["STELTIC_ENGINE_DIR"] = os.path.abspath(a.steltic_engine)
+    if not _cfg_gate(job, a):
+        return 4
     subprocess.run([sys.executable, "-m", "pushover", "inspect", job])
+    return 0
 
 
 def _spectrum_route_args(a, job, status, fetch=None):
@@ -348,6 +386,10 @@ def main(argv=None):
     r.add_argument("--trim-ends", default="both", choices=["both", "head", "tail"], help="which quiet end(s) --trim-records trims")
     r.add_argument("--resume", action="store_true", help="NLRHA: keep the records already finished by an interrupted run (<job>/nlrha/records/r<i>.pkl) and run only the rest")
     r.add_argument("--no-criteria", action="store_true", help="do not write the 16.1.4 design criteria draft at the end of the run")
+    r.add_argument("--allow-cfg-fallback", action="store_true",
+                   help="proceed when the package's cfg.py cannot be executed: the design basis then comes from calc_package.json, "
+                        "report.html and tool defaults (disclosed in snl_run.json, four_analyses.html and snl_summary.json). "
+                        "Default: stop and name the missing import")
     r.add_argument("--project", help="project name for the design criteria document"); r.add_argument("--engineer"); r.add_argument("--reviewer")
     fb = sub.add_parser("feedback", help="the three re-design loops back to HR Steel: plan (and optionally run) one, or promote a verified candidate")
     fb.add_argument("job"); fb.add_argument("--loop", choices=["drift", "resize", "mechanism"], help="which loop to plan / run")
@@ -381,6 +423,9 @@ def main(argv=None):
                                         "the analyses then run on cited values. Do this BEFORE `run`.")
     co.add_argument("job"); co.add_argument("--out", default="hinge_params_collected.json", help="file name written into the job folder")
     i = sub.add_parser("inspect"); i.add_argument("package"); i.add_argument("--out")
+    i.add_argument("--steltic-engine", help="path to steltic/steel_engine (or set STELTIC_ENGINE_DIR): cfg.py is executed with it")
+    i.add_argument("--allow-cfg-fallback", action="store_true",
+                   help="read the basis even when cfg.py cannot be executed (fallback sources; default: stop and name the missing import)")
     cf = sub.add_parser("confirm", help="user-designed building (HR build-only): run the confirmation checks and, unless --check, "
                                         "write nl_basis.json so `run` may start (warnings on your own T1 / V / W do not block)")
     cf.add_argument("job"); cf.add_argument("--check", action="store_true", help="only run the checks; do not confirm")

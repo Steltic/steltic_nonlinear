@@ -897,3 +897,46 @@ default. It is off by default. The local `snl run` is unchanged apart from the t
 - Tests: `tests/test_offload_privacy.py`, `tests/test_offload_consent.py` and `tests/test_offload_runner.py`, with the
   fakes in `tests/offload_fakes/`. They use no network and never call the real CLI.
 - Not ported: the site-local workflow orchestrator.
+
+## ex8fix
+
+Findings of job ex8-nl-r1 (Phase 1, gold Ex8 EBF package whose `cfg.py` needs an out-of-repository toolkit).
+
+- **B-2, `snl offload`: the HR engine on the VM whenever `cfg.py` needs it.**
+  - `snl/offload/pins.py`: new `hr_engine_need(job, steps)`. It is true for the DDM and for every HR package
+    (`design/calc_package.json`, no `calc_package_cfs.json`) with a `cfg.py`, because each step executes `cfg.py`
+    through `steltic_ddm.ingest.load_cfg`, which imports `engine3d`.
+  - The steltic pin used to be dropped unless the DDM was a step, so `cfg.py` could never execute on the VM in a
+    pushover / NLRHA offload and the basis silently came from fallbacks.
+  - A missing pin is refused with the reason.
+  - `snl/offload/bundle.py`: the plan records `hr_engine`; the dry-run prints "HR engine on the VM".
+  - `runner._snl_argv` already passes `--steltic-engine` to every VM (tier 1, po, shards, aggregation) once the pin
+    is present.
+  - Effect: the bundle hash of pushover / NLRHA offloads of HR packages now includes the steltic pin. A consent
+    recorded before this change does not match and must be asked again.
+- **B-3, `pushover/package_reader.read_basis`: structured factors before text.**
+  - New `_factors_from_calc`. It reads R, Cd, Omega0 and Ie from `calc_package.json` (`seismic_by_direction` /
+    `framework_screen.seismic_by_direction`) before `report.html`, where every direction agrees. Mixed systems keep
+    `by_dir` as before.
+  - The `report.html` regex no longer reads a bare "R = n". It reads R only where Cd, Omega0 or Ie follows, or in
+    "Seismic R =", and reads Cd and Omega0 from the same phrase.
+  - On Ex8 the old reader took the rain-load "R = 5.2 (ds + dh + dp)".
+  - Effect: only packages whose `cfg.py` cannot execute are affected. Their R / Cd / Omega0 now equal the design
+    values (Ex8: R 8, Cd 4, Omega0 2 instead of 5.2 / none / none). This reaches the comparison sheet, mu_T vs R and
+    Omega vs Omega0.
+  - No structured floor live load exists in `calc_package.json`. The loads still need the executed `cfg.py`, hence
+    the stop below.
+- **`cfg.py` not executable: stop by default.**
+  - `snl run` and `snl inspect` stop (exit 4) and name the missing import or file
+    (`pushover/cfg_values.cfg_problem`, `problem_text`).
+  - `--allow-cfg-fallback` proceeds on the fallback basis. It writes `<job>/cfg_fallback.json`, recorded in
+    `snl_run.json` (`cfg_fallback`); `four_analyses.html` shows a red banner and a disclosure line, and
+    `snl_summary.json` gets `cfg_fallback`.
+  - The marker is removed when `cfg.py` executes again.
+  - A package without `cfg.py` is unchanged: the existing fallback applies, as documented.
+  - `snl inspect` gains `--steltic-engine`.
+  - Effect: no change to results for packages whose `cfg.py` executes. A run that used to proceed silently on
+    fallbacks (for example without `STELTIC_ENGINE_DIR`) now stops until the engine is given or the flag is set.
+- Tests: `tests/test_scopefix_ex8fix_engine_basis.py`. `tests/test_offload_runner.py`: the overlay test now expects
+  the steltic pin for an HR package (the old assertion encoded B-2).
+- Docs: README (run/inspect options and the cfg rule), `docs/README_offload.md` (pins row).

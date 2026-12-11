@@ -529,6 +529,20 @@ def build(job, out_name="four_analyses.html", title=None, not_evaluated=None):
                                         statement=_UD.warning_text(_ud, "every nonlinear check on this sheet (pushover, NLRHA, DDM)"))
         disc.insert(0, "USER-DESIGNED building (HR build-only): design basis supplied by the user, not checked by Steltic HR (banner at the top).")
         disc.insert(0, "EXISTING STRUCTURE declared by the package: assessed with NEW-building criteria, not an ASCE 41 evaluation (banner at the top).")
+    # ex8-nl-r1: a run made on the FALLBACK design basis because cfg.py could not be executed (--allow-cfg-fallback)
+    _cfgfb = None
+    try:
+        _fbp = os.path.join(job, "cfg_fallback.json")
+        if os.path.exists(_fbp):
+            _cfgfb = json.load(open(_fbp, encoding="utf-8"))
+    except (OSError, ValueError):
+        _cfgfb = {"statement": "cfg_fallback.json present but unreadable: the run may have used the fallback design basis"}
+    if _cfgfb:
+        summary["cfg_fallback"] = _cfgfb
+        exist_banner += ('<div class="banner cfg-fallback" style="border:2px solid #b00020;background:#fdecea;color:#5f0010;'
+                         'padding:10px 12px;margin:10px 0;font-weight:600">FALLBACK DESIGN BASIS: '
+                         + html.escape(str(_cfgfb.get("problem_text") or "")) + " -- " + html.escape(str(_cfgfb.get("statement") or "")) + "</div>")
+        disc.insert(0, "FALLBACK DESIGN BASIS (cfg.py not executable, --allow-cfg-fallback): " + html.escape(str(_cfgfb.get("problem_text") or "")))
     # NL-R2-L2 follow-up: an engine that refused the package up front (system not supported) is NOT EVALUATED, said so
     ne_banner = ""
     if not_evaluated:
