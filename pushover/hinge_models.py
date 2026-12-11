@@ -397,13 +397,13 @@ def column_hinge(section: str, L_in: float, PG_kip: float, prm: dict, tag=None) 
 
 
 # NL-R2-32: minor-axis (y-axis) column hinge of the concentrated-plasticity model.
-# AISC 342-22 C3.4a.2.a.1 (PDF p.73, printed 41): "Mpcey, the expected plastic flexural strength of the section about
-# the minor principal axis (y-axis) at PUF, shall be determined using Equations C3-5 and C3-6, except that Mpey shall be
-# substituted for Mpex. Exception: It is permitted to determine Mpcey for wide-flange sections as follows":
+# AISC 342-22 C3.4a.2.a.1 (PDF p.73, printed 41; paraphrase): Mpcey, the expected minor-axis (y-axis) plastic
+# flexural strength at PUF, follows Eqs. C3-5 and C3-6 with Mpey in place of Mpex; for wide-flange sections the
+# exception permits the alternative:
 #   (1 - |P|/(4 Pye)) Mpey for |P|/Pye < 0.4 kappa (Eq. C3-7),  3/2 (1 - |P|/Pye) Mpey otherwise (Eq. C3-8).
 # The two lines cross at |P|/Pye = 0.4, so with kappa = 1 the piecewise form is their minimum (as for the major axis,
 # params_schema.MPCE_AISC342). Mpey = Mn of AISC 360-22 F6 (W) / F7 (HSS) for the limit state of yielding with Fye
-# (AISC 342-22 C2.3a.1 via the Mpey definition "in accordance with Section C2.3a.1"): W Fye min(Zy, 1.6 Sy), HSS Fye Zy.
+# (AISC 342-22 C2.3a.1, to which the Mpey definition refers): W Fye min(Zy, 1.6 Sy), HSS Fye Zy.
 MPCE_MINOR_W = "min(1 - PG/(4*Pye), 3/2*(1 - PG/Pye))"
 
 

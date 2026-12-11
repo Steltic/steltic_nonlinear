@@ -422,7 +422,7 @@ The force-controlled column check follows 16.4.2.1 as printed in the corpus:
 
 Combination with flexure:
 - AISC 360 H1-1 is identical to AISC 342 C3-9 with C3-12 / C3-13.
-- Deformation-controlled flexure uses m = 1 and M_CE, as AISC 342 C3.4b ("shall also satisfy Equations C3-9, C3-10, and C3-11 … m taken as unity") requires.
+- Deformation-controlled flexure uses m = 1 and M_CE, as AISC 342 C3.4b requires (paraphrase: Eqs. C3-9, C3-10 and C3-11 also apply, with m taken as 1).
 - C3-10 is checked.
 - Hand check of a test case: Pr = 650.8, DC_axial 0.6508, H1-1a, tension 339.8.
 - SUPERSEDED (NL-R2-16 round 4, Ch. 16 column check, user decision): ASCE 7-22 16.4.2 takes only the classification of actions

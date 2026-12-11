@@ -11,16 +11,16 @@ corpus (ASCE_41_23.md, Table 2-5):
 (The letter is the nonstructural level; this module uses only the structural level. F9, integration 2026-12: the
 letters checked against Table 2-5 in retrieval plan nlfix-ground-001 -- RC I/II BSE-1N is 3-B, RC IV BSE-2N is 3-D.)
 
-Damage Control and Limited Safety are intermediate levels (ASCE 41-23 Table 2-1, S-2 and S-4):
-  "Acceptance criteria [...] based on the Damage Control Structural Performance Level shall be taken as
-   halfway between those for Immediate Occupancy and Life Safety";
-  "[...] Limited Safety [...] shall be taken halfway between those for Life Safety and Collapse Prevention".
-For the nonlinear procedures, Section 7.5.3.2.2 adds: "Acceptance criteria for Damage Control shall be taken
-as the a or e point specified in the tables that specify force-deformation curve modeling parameters [...].
-Acceptance criteria for Limited Safety shall be the average of the acceptance criteria for Life Safety and
-Collapse Prevention."  This tool takes the Damage Control limit as the LOWER of the two readings -- half-way
-IO-LS (Table 2-1) and the `a` point (Section 7.5.3.2.2; hinges only, a brace backbone has no printed a point)
--- and Limited Safety as the average of LS and CP (both clauses agree).
+Damage Control and Limited Safety are intermediate levels (ASCE 41-23 Table 2-1, S-2 and S-4; paraphrase, no
+specification text reproduced):
+  * Table 2-1: the Damage Control acceptance criteria lie halfway between those of Immediate Occupancy and Life
+    Safety; the Limited Safety criteria lie halfway between those of Life Safety and Collapse Prevention.
+  * Section 7.5.3.2.2 (nonlinear procedures): the Damage Control criterion is the a (or e) point of the table that
+    gives the force-deformation modelling parameters; Limited Safety is the average of the Life Safety and
+    Collapse Prevention criteria.
+This tool takes the Damage Control limit as the LOWER of the two readings by default -- halfway IO-LS (Table 2-1)
+and the `a` point (Section 7.5.3.2.2; hinges only, a brace backbone has no printed a point; `nsp.dc_rule`
+selects the a point alone, C1-22) -- and Limited Safety as the average of LS and CP (both clauses agree).
 """
 from __future__ import annotations
 

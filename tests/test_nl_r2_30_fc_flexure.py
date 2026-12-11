@@ -2,9 +2,9 @@
 
 NL-R2-16 (round 4, Ch. 16 column check -- user decision): ASCE 7-22 16.4.2 takes only the classification of actions
 from ASCE 41; a deformation-controlled column moment is judged by 16.4.2.2 (valid range of modelling) and Chapter 16
-adopts no P-M interaction for it. AISC 342-22 C3.4a.2b ("Columns or braces classified as deformation-controlled for
-flexure shall also satisfy Equations C3-9, C3-10, and C3-11 when the column or brace is in compression except that
-values for mx and my shall be taken as unity") is therefore computed as INFORMATIVE by default (DC_C3_9_info: analysed
+adopts no P-M interaction for it. AISC 342-22 C3.4a.2b (paraphrase: a column or brace whose flexure is
+deformation-controlled also meets Eqs. C3-9, C3-10 and C3-11 when in compression, with mx and my taken as 1) is
+therefore computed as INFORMATIVE by default (DC_C3_9_info: analysed
 moment, M_CE, m = 1, compression only) and enters the verdict only with force_controlled.column_flexure_interaction =
 "verdict". A force-controlled moment stays in both equations, transformed like the axial force, in both settings."""
 import pytest

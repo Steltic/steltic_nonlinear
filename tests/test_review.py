@@ -92,10 +92,10 @@ class FakeRAG(BaseHTTPRequestHandler):
         if stem and stem not in FakeRAG.docs:
             note = "%s is not in the corpus yet -- convert it on the Convert tab (canonical stem %s) and rebuild the index" % (stem, stem)
         elif (clause == "16.4.1.2" or "drift" in q) and (not stem or stem == "ASCE7") and "ASCE7" in FakeRAG.docs:
-            hits = [{"text": "16.4.1.2 Story Drift. The mean story drift ratio shall not exceed two times the limits of Table 12.12-1.",
+            hits = [{"text": "16.4.1.2 Story Drift. (test fixture, paraphrased) Mean story drift ratio limited to two times the Table 12.12-1 limits.",
                      "doc": "ASCE7", "section_id": "16.4.1.2", "title": "Story Drift", "printed_label": "149", "score": 12.5, "authoritative": True}]
         elif "target displacement" in q and (not stem or stem == "ASCE_41_23") and not clause:
-            hits = [{"text": "7.4.3.3.2 Target Displacement. The target displacement shall be calculated in accordance with Eq. (7-28).",
+            hits = [{"text": "7.4.3.3.2 Target Displacement. (test fixture, paraphrased) Target displacement computed by Eq. (7-28).",
                      "doc": "ASCE_41_23", "section_id": "7.4.3.3.2", "title": "Target Displacement", "printed_label": "112", "score": 9.1, "authoritative": True}]
         elif "drift" in q and not stem and "ASCE7" not in FakeRAG.docs:
             hits = [{"text": "7.5.3.2 ... the story drift at the target displacement ...", "doc": "ASCE_41_23", "section_id": "7.5.3.2", "title": "Acceptance",

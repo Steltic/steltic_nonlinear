@@ -27,9 +27,9 @@ analysis when a domainChange shrinks the system ('symbolic analysis returns -8')
 displacement / velocity / acceleration from the committed nodes, so the response continues unchanged). From then on the
 brace carries nothing, exactly what its fractured fibres already said, without a near-zero-stiffness chain for Newton.
 
-Basis. AISC 341-22 Appendix 1, 1.5.4(d) (PDF p. 227, printed 9.1-173): brace models shall address "Fracture due to
-low-cycle fatigue degradation and peak ductility effects. If fracture is not included in the brace model, the peak
-deformation shall not exceed the values specified in ANSI/AISC 342, Section C3." The physical-theory brace includes
+Basis. AISC 341-22 Appendix 1, 1.5.4(d) (PDF p. 227, printed 9.1-173; paraphrase): a brace model addresses fracture
+from low-cycle fatigue and peak ductility; where the model leaves fracture out, the peak brace deformation is limited
+to the AISC 342 Section C3 values. The physical-theory brace includes
 fracture; this makes a fractured section actually sever the member. ASCE 7-22 16.3.1 (strength / stiffness degradation
 included in the hysteretic models). The monitor truss (zero stiffness) stays, so the brace's end-to-end deformation is
 still recorded for the 16.4.2 acceptance checks.

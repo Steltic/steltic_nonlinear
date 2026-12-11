@@ -36,7 +36,7 @@ def _res(*hits):
 
 def test_a_passage_must_be_the_table_and_name_the_component():
     gusset = {"section": "E2.4", "title": "Permissible Performance Parameters",
-              "text": "The region of gusset boundary to the beam, column, and brace shall be modeled as rigid"}
+              "text": "(test fixture, paraphrased) gusset boundary region at the beam, column and brace modelled rigid"}
     table = {"section": "C5.4b", "title": "Force-Controlled Actions", "page": 78,
              "text": "TABLE C5.5 Modeling Parameters and Permissible Deformations for Nonlinear Analysis Procedures - Beams"}
     # the gusset clause mentions 'beam' but is not a modelling-parameter table

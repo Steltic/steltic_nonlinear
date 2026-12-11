@@ -1,9 +1,8 @@
 """drift.py -- ASCE 7-22 16.4.1.2 transient story drift at vertically aligned points.
 
-16.4.1.2 (verified against the converted ASCE 7-22 text, pdf p. 250): "The transient story drift ratio shall be
-computed as the absolute value of the largest difference of the deflections of vertically aligned points at the top
-and bottom of the story under consideration along any of the edges of the structure within a single response history
-analysis."
+16.4.1.2 (verified against the converted ASCE 7-22 text, pdf p. 250; paraphrase): within one response history, the
+transient story drift ratio is the largest absolute difference between the deflections of vertically aligned points
+at the top and the bottom of the story, taken along any edge of the structure.
 
 Earlier builds monitored two (x, y)-sorted slave nodes per level. On set-backs and stepped plans those two nodes are
 not vertically aligned (Ex16: corner B at (1680,1008) on L1, (2352,1344) on L2, (1008,672) on L3), and on an L-plan
