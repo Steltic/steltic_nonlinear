@@ -1324,30 +1324,139 @@ def brace_element_form(prm: dict) -> str:
     return "physical_theory" if str(v).lower() in ("physical_theory", "fibre", "fiber", "fatigue") else "truss"
 
 
+# B9 (scope fix 2026-12): which brace shapes get the physical-theory brace. The Fatigue eps0 expression the repository
+# cites (Hsiao, Lehman & Roeder 2012, JCSR 73) is for RECTANGULAR HSS (its w/t is the flat-wall ratio). The cited
+# literature gives this repository no expression for round HSS / pipe or W braces, so those shapes are modelled with the
+# physical-theory brace only when the parameter file supplies their Fatigue parameters with a source
+# (brace_axial.physical_theory.round_hss / .w_shape: eps0 or eps0_expr, m); otherwise they keep the Hysteretic truss
+# (no cyclic degradation, no fracture) and the run says so.
+PT_SHAPE_KEYS = {"rect": None, "round": "round_hss", "pipe": "round_hss", "W": "w_shape"}
+
+
+def _pt_group(prm: dict) -> dict:
+    pt = dict((template_params().get("brace_axial") or {}).get("physical_theory") or {})
+    pt.update(((prm or {}).get("brace_axial") or {}).get("physical_theory") or {})
+    return pt
+
+
+def brace_pt_shape(section: str) -> str | None:
+    """'rect' / 'round' / 'pipe' / 'W' for a brace section the physical-theory fibre brace can mesh, else None."""
+    g = SDB.parse_hss_label(section)
+    if g:
+        if g.get("built_up"):
+            return None
+        if g["kind"] == "rect":
+            return "rect" if _hss_outside_and_tdes(section)[0] else None
+        return g["kind"]
+    s = str(section or "").strip().upper()
+    if s.startswith(("W", "HP")) and not s.startswith("WT"):
+        try:
+            p = SDB.props(s)
+            return "W" if all(isinstance(p.get(k), float) for k in ("d", "tw", "bf", "tf")) else None
+        except KeyError:
+            return None
+    return None
+
+
+def brace_physical_theory_support(section: str, prm: dict) -> tuple:
+    """(True, shape, basis) when brace `section` can be a physical-theory brace, else (False, shape, reason)."""
+    shape = brace_pt_shape(section)
+    if shape is None:
+        return False, None, "no fibre section for %s (rectangular HSS, round HSS / pipe and W braces only)" % section
+    key = PT_SHAPE_KEYS[shape]
+    if key is None:
+        return True, shape, "rectangular HSS: Hsiao et al. (2012) eps0 expression (or the supplied eps0)"
+    g = _pt_group(prm).get(key) or {}
+    if g.get("eps0") is None and not g.get("eps0_expr"):
+        return False, shape, ("no Fatigue eps0 for %s braces: the literature this repository cites (Hsiao et al. 2012) gives "
+                              "the expression for rectangular HSS only -- supply brace_axial.physical_theory.%s {eps0 or "
+                              "eps0_expr, m, source} to model it" % ("round HSS / pipe" if key == "round_hss" else "W-shape", key))
+    if g.get("m") is None:
+        return False, shape, "brace_axial.physical_theory.%s has no Coffin-Manson slope m" % key
+    return True, shape, "brace_axial.physical_theory.%s (%s)" % (key, g.get("source") or "NO SOURCE")
+
+
 def brace_fatigue_params(section: str, KLr: float, Fye: float, prm: dict) -> dict:
     """Fatigue (Coffin-Manson) parameters for the physical-theory brace fibres: brace_axial.physical_theory.{eps0, m}
     or the eps0 expression (template: Hsiao, Lehman & Roeder 2012 for rectangular HSS,
-    eps0 = 0.291 (KL/r)^-0.484 (w/t)^-0.613 (E/Fy)^0.303, m = -0.3). Flagged as literature values."""
+    eps0 = 0.291 (KL/r)^-0.484 (w/t)^-0.613 (E/Fy)^0.303, m = -0.3). Flagged as literature values.
+    B9: round HSS / pipe and W braces take brace_axial.physical_theory.round_hss / .w_shape (eps0 or eps0_expr with
+    KLr, Dt = OD/t, bf_2tf, h_tw, E, Fy; m) -- never the rectangular-HSS expression."""
     bp = prm.get("brace_axial") or {}
-    pt = dict((template_params().get("brace_axial") or {}).get("physical_theory") or {})
-    pt.update(bp.get("physical_theory") or {})
+    pt = _pt_group(prm)
     if not bp.get("physical_theory"):
         PS.mark_used(prm, "brace_axial", ["physical_theory (not in the parameter file: repository TEMPLATE literature values)"])
     else:
         PS.mark_used(prm, "brace_axial")
     flags = []
-    B, tdes = _hss_outside_and_tdes(section)
-    wt = ((B - 3.0 * tdes) / tdes) if (B and tdes) else 20.0
-    if pt.get("eps0") is not None:
-        eps0 = float(pt["eps0"]); flags.append("Fatigue eps0=%.4f (supplied)" % eps0)
+    shape = brace_pt_shape(section) or "rect"
+    key = PT_SHAPE_KEYS.get(shape)
+    if key is None:                                      # rectangular HSS: unchanged
+        B, tdes = _hss_outside_and_tdes(section)
+        wt = ((B - 3.0 * tdes) / tdes) if (B and tdes) else 20.0
+        if pt.get("eps0") is not None:
+            eps0 = float(pt["eps0"]); flags.append("Fatigue eps0=%.4f (supplied)" % eps0)
+        else:
+            env = dict(KLr=max(KLr, 1.0), wt=max(wt, 1.0), E=E_KSI, Fy=Fye, math=math)
+            eps0 = float(eval(pt.get("eps0_expr", "0.091"), {"__builtins__": {}}, env))
+            flags.append("Fatigue eps0=%.4f from %s (literature; verify)" % (eps0, pt.get("eps0_expr")))
+        m = float(pt.get("m", -0.3))
     else:
-        env = dict(KLr=max(KLr, 1.0), wt=max(wt, 1.0), E=E_KSI, Fy=Fye, math=math)
-        eps0 = float(eval(pt.get("eps0_expr", "0.091"), {"__builtins__": {}}, env))
-        flags.append("Fatigue eps0=%.4f from %s (literature; verify)" % (eps0, pt.get("eps0_expr")))
-    m = float(pt.get("m", -0.3))
+        g = pt.get(key) or {}
+        p = SDB.props(section)
+        env = dict(KLr=max(KLr, 1.0), E=E_KSI, Fy=Fye, math=math, bf_2tf=p.get("bf_2tf") or 1.0, h_tw=p.get("h_tw") or 1.0)
+        if key == "round_hss":
+            from steltic_ddm.sections_fiber import round_hss_dims
+            dims = round_hss_dims(section)
+            env["Dt"] = (dims[0] / dims[1]) if dims else 1.0
+        if g.get("eps0") is not None:
+            eps0 = float(g["eps0"]); how = "supplied"
+        else:
+            eps0 = float(eval(g["eps0_expr"], {"__builtins__": {}}, env)); how = "from %s" % g["eps0_expr"]
+        m = float(g["m"])
+        src = str(g.get("source") or "").strip()
+        flags.append("Fatigue eps0=%.4f %s, m=%.3f (brace_axial.physical_theory.%s; %s)" % (eps0, how, m, key, src or "NO SOURCE"))
+        if not src:
+            PS.mark_used(prm, "brace_axial", ["physical_theory.%s (no source)" % key])
     return dict(eps0=eps0, m=m, camber=float(pt.get("camber_over_L", 1.0 / 1000.0)), nseg=int(pt.get("nseg", 4)),
                 nip=int(pt.get("nip", 4)), b=float(pt.get("hardening", 0.003)), R0=float(pt.get("R0", 20.0)), flags=flags,
+                shape=shape,
                 element="forceBeamColumn" if str(pt.get("element", "dispBeamColumn")).lower().startswith("force") else "dispBeamColumn")
+
+
+GUSSET_MODES = ("off", "springs")
+
+
+def gusset_spring(section: str, tag, prm: dict):
+    """B9: out-of-plane rotational stiffness (kip-in/rad) of the gusset at each pinned end of a physical-theory brace, or
+    (None, reason) when brace_axial.physical_theory.gusset.mode is 'off' (default: the brace ends stay pinned in both
+    bending planes, as before). HR packages do not record gusset geometry, so the engineer gives it per brace tag or
+    section (by_tag / by_section, else `default`): either K_rot_kip_in_per_rad, or the plate thickness t_in, the
+    Whitmore width Ww_in (AISC 360-22 Commentary J4.4 defines the Whitmore section; grounded plan nlfix-model-b-001 q4)
+    and the average free length L_ave_in, giving the elastic flexural stiffness of that strip E (Ww t^3 / 12) / L_ave
+    -- the form used by Hsiao, Lehman & Roeder (2012), the literature this model already cites (a literature modelling
+    choice, no specification clause; verify). Returns (K, basis)."""
+    g = _pt_group(prm).get("gusset") or {}
+    mode = str(g.get("mode", "off")).strip().lower()
+    if mode not in GUSSET_MODES:
+        raise ValueError("brace_axial.physical_theory.gusset.mode must be one of %s, not %r" % (GUSSET_MODES, mode))
+    if mode == "off":
+        return None, "gusset out-of-plane springs OFF (brace ends pinned in both bending planes)"
+    ent = ((g.get("by_tag") or {}).get(str(tag)) or
+           {str(k).upper().replace(" ", ""): v for k, v in (g.get("by_section") or {}).items()}.get(str(section).upper().replace(" ", ""))
+           or g.get("default"))
+    if not ent:
+        return None, "gusset springs ON but no geometry for brace %s (%s): ends kept pinned" % (tag, section)
+    src = str(ent.get("source") or "").strip()
+    if not src:
+        PS.mark_used(prm, "brace_axial", ["physical_theory.gusset (no source)"])
+    if ent.get("K_rot_kip_in_per_rad") is not None:
+        K = float(ent["K_rot_kip_in_per_rad"])
+        return K, "gusset K_rot %.4g kip-in/rad supplied (%s)" % (K, src or "NO SOURCE")
+    t, Ww, La = (float(ent[k]) for k in ("t_in", "Ww_in", "L_ave_in"))
+    K = E_KSI * Ww * t ** 3 / 12.0 / La
+    return K, ("gusset K_rot = E Ww t^3 / (12 L_ave) = %.4g kip-in/rad (t %.3g, Ww %.3g, L_ave %.3g in; %s)"
+               % (K, t, Ww, La, src or "NO SOURCE"))
 
 
 def brace_axial_force(tag: int, h: dict) -> float:

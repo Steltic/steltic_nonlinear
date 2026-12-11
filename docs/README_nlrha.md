@@ -104,7 +104,7 @@ disaggregation it was ranked against.
 
 ## Limitations (roadmap)
 
-- Cyclic deterioration off (Λ = 0); braces are phenomenological trusses (no fracture); panel zones default rigid (opt-in `panel_zones.mode=scissors` in the shared hinge_params — same builder as pushover); bare frame.
+- Cyclic deterioration off (Λ = 0); braces: with `brace_axial.nlrha_element = physical_theory`, rectangular HSS braces are cambered fibre braces with Steel02 + Fatigue (buckling, cyclic degradation, fracture; Hsiao et al. 2012 ε<sub>0</sub>); round HSS / pipe and W braces get the same element only when the parameter file supplies their Fatigue ε<sub>0</sub> and m (`physical_theory.round_hss` / `.w_shape`, no literature default) and otherwise stay phenomenological trusses (no cyclic degradation, no fracture; named in the model warnings); gusset out-of-plane rotational springs are an option (`physical_theory.gusset.mode = springs`, default off: ends pinned); panel zones default rigid (opt-in `panel_zones.mode=scissors` in the shared hinge_params — same builder as pushover); bare frame.
 - Without `nlrha hazard`, selection is by spectral shape against the code spectrum; with it, M / R consistency is a
   soft ranking against the disaggregation mean and the pulse share rests on the library's metadata — the tectonic
   regime and pulse classification of user records are not verified by the tool.

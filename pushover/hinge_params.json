@@ -159,7 +159,28 @@
       "eps0": null,
       "eps0_expr": "0.291*KLr**-0.484*wt**-0.613*(E/Fy)**0.303",
       "m": -0.3,
-      "note": "LITERATURE values (Hsiao et al. 2012 rectangular HSS: eps0 expression with KLr = KL/r, wt = (B-3t)/t, m = -0.3) -- the user verifies or supplies eps0/m. Used only by the NLRHA; the NSP keeps the Table C3.4 backbone. Set nlrha_element='truss' to keep the Hysteretic truss in the NLRHA (then 16.3.1 brace degradation is reported as NOT modelled)."
+      "note": "LITERATURE values (Hsiao et al. 2012 rectangular HSS: eps0 expression with KLr = KL/r, wt = (B-3t)/t, m = -0.3) -- the user verifies or supplies eps0/m. Used only by the NLRHA; the NSP keeps the Table C3.4 backbone. Set nlrha_element='truss' to keep the Hysteretic truss in the NLRHA (then 16.3.1 brace degradation is reported as NOT modelled).",
+      "round_hss": {
+        "eps0": null,
+        "eps0_expr": null,
+        "m": null,
+        "source": "",
+        "note": "B9: round HSS / pipe braces. The literature this repository cites (Hsiao et al. 2012) gives eps0 for rectangular HSS only, so there is no template value: with eps0 (or eps0_expr in KLr, Dt = OD/t, E, Fy) and m supplied with a source the NLRHA models these braces as physical-theory fibre braces; otherwise they keep the Hysteretic truss (no cyclic degradation, no fracture; disclosed)."
+      },
+      "w_shape": {
+        "eps0": null,
+        "eps0_expr": null,
+        "m": null,
+        "source": "",
+        "note": "B9: W-shape braces, as round_hss (eps0_expr variables KLr, bf_2tf, h_tw, E, Fy). Fibre W with the web in the frame plane, cambered and buckling out of plane about the weak axis."
+      },
+      "gusset": {
+        "mode": "off",
+        "default": null,
+        "by_section": {},
+        "by_tag": {},
+        "note": "B9: out-of-plane rotational springs at the gusset ends of physical-theory braces (in-plane bending stays released). Default off (ends pinned in both planes, as before). Per brace: K_rot_kip_in_per_rad, or t_in, Ww_in (Whitmore width, AISC 360-22 Commentary J4.4) and L_ave_in -> K = E Ww t^3 / (12 L_ave) (the gusset model of Hsiao et al. 2012; literature, verify), with a source. HR packages do not record gusset geometry."
+      }
     }
   },
   "brb_axial": {
