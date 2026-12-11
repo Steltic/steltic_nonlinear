@@ -60,8 +60,12 @@ def plan_rungs(max_rungs: int = DEFAULT_MAX_RUNGS):
     return list(DEFAULT_RUNGS[:max_rungs])
 
 
-def _write_temp_params(base_params: str | None, panel_zone: str, out_dir: str, tag: str) -> str | None:
-    """Copy hinge_params (or repo default) with panel_zones.mode overridden."""
+def _write_temp_params(base_params: str | None, panel_zone: str | None, out_dir: str, tag: str, knobs: dict | None = None) -> str | None:
+    """Copy hinge_params (or repo default) with panel_zones.mode overridden (None = keep) and, B23, the rung's model
+    settings written into `numerics` -- plasticity, member_nseg and (fibre) fibre_nip / fibre_nf_flange / fibre_nf_web --
+    so the rung takes precedence over the params file (pushover.nonlinear_model reads numerics BEFORE the SNL_* env,
+    and the NLRHA workers re-read the params file: before this fix every fibre rung ran the params file's nip / fibres,
+    only nseg varied, and the ModIMK stages ran the file's member_nseg 4 in the workers)."""
     import json as _json
     src = base_params
     if not src:
@@ -70,7 +74,23 @@ def _write_temp_params(base_params: str | None, panel_zone: str, out_dir: str, t
     if not src or not os.path.isfile(src):
         return base_params
     doc = _json.load(open(src, encoding="utf-8"))
-    doc.setdefault("panel_zones", {})["mode"] = panel_zone
+    if panel_zone is not None:
+        doc.setdefault("panel_zones", {})["mode"] = panel_zone
+    if knobs:
+        num = doc.setdefault("numerics", {})
+        if knobs.get("plasticity"):
+            num["plasticity"] = knobs["plasticity"]
+        if knobs.get("member_nseg") is not None:
+            num["member_nseg"] = int(knobs["member_nseg"])
+        if knobs.get("fibre_nip") is not None:
+            num["fibre_nip"] = int(knobs["fibre_nip"])
+        if knobs.get("fibre_nf_flange"):
+            num["fibre_nf_flange"] = list(knobs["fibre_nf_flange"])
+        if knobs.get("fibre_nf_web"):
+            num["fibre_nf_web"] = list(knobs["fibre_nf_web"])
+        doc["_mesh_rung"] = dict(tag=tag, **{k: (list(v) if isinstance(v, tuple) else v) for k, v in knobs.items() if k != "env"},
+                                 note="B23: written by mesh_convergence.driver -- the rung's settings take precedence over the params file")
+    os.makedirs(out_dir, exist_ok=True)
     path = os.path.join(out_dir, "hinge_params_%s.json" % tag)
     _json.dump(doc, open(path, "w"), indent=2)
     return path
@@ -107,6 +127,8 @@ def run_nsp_or_ddm_ladder(analysis: str, package: str, out_root: str, *, args) -
             params = ["--params", os.path.abspath(args.params)] if args.params else []
             site = ["--site-class", args.site_class]
             if analysis in ("nsp", "pushover"):
+                pth = _write_temp_params(args.params, None, rung_dir, rung["level"], kn)     # B23: rung settings take precedence
+                params = ["--params", os.path.abspath(pth)] if pth else params
                 cmd = [py, "-m", "pushover", "run", package, "--out", rung_dir,
                        "--plasticity", "fibre", "--member-nseg", str(kn["member_nseg"])] + site + params
                 st = _run(cmd, log, env=env)
@@ -269,6 +291,15 @@ def run_nlrha_product_ladder(package: str, out_root: str, *, args) -> dict:
                 })
             kn = dict(kn, plasticity=plast)
             kn.setdefault("env", {})["SNL_PLASTICITY"] = plast
+            # B24: what "refine" means for the Gate B probe. Fibre lock: the next mesh rung. ModIMK lock: the model has no
+            # mesh to refine, so the probe halves the time step at each refine step (dt/2, dt/4, ...) -- earlier builds
+            # re-ran identical settings and called it a refinement.
+            n_ref = sum(1 for m in rung_meta if m.get("mode") == "fc_refine" and not m.get("fc_refine_record_unacceptable")) + 1
+            if plast == "fibre":
+                kn["refinement"] = "mesh rung %s" % ((stage.get("rung") or {}).get("level") or "next")
+            else:
+                kn["dt_factor"] = 0.5 ** n_ref
+                kn["refinement"] = "time step dt/%d (ModIMK has no mesh to refine)" % (2 ** n_ref)
         else:
             if stage.get("rung"):
                 kn = rung_knobs(stage["rung"], "nlrha")
@@ -303,7 +334,7 @@ def run_nlrha_product_ladder(package: str, out_root: str, *, args) -> dict:
                                   plasticity=plast, panel_zone=pz))
         else:
             env = _env_with(env_base, kn)
-            params_path = _write_temp_params(args.params, pz, rung_dir, tag)
+            params_path = _write_temp_params(args.params, pz, rung_dir, tag, kn)                # B23
             params = ["--params", os.path.abspath(params_path)] if params_path else []
             site = ["--site-class", args.site_class]
             n_suite = int(args.n_records)
@@ -388,13 +419,18 @@ def run_nlrha_product_ladder(package: str, out_root: str, *, args) -> dict:
                                       fc_not_computed=True))
                 print(">>", "FC refine aborted: governing record unknown", flush=True)
                 break
+            dt_run = float(args.dt) * float(kn.get("dt_factor", 1.0))                             # B24
             cmd = [py, "-m", "nlrha", "run", package, "--out", rung_dir,
                    "--plasticity", plast, "--member-nseg", str(kn.get("member_nseg", 4)),
-                   "--parallel", str(args.parallel), "--dt", str(args.dt),
+                   "--parallel", str(args.parallel), "--dt", "%g" % dt_run,
                    "--n", str(n_for_run),
                    "--early-abort-nc", str(getattr(args, "early_abort_nc", EARLY_ABORT_NC))] + site + params + gov_rec_args
             if args.risk_category:
                 cmd += ["--risk-category", args.risk_category]
+            if getattr(args, "ch16", None):                                                       # B36
+                cmd += ["--ch16", os.path.abspath(args.ch16)]
+            for fc in getattr(args, "fc_class", None) or []:                                      # B1
+                cmd += ["--fc-class", fc]
             st = _run(cmd, log, env=env)
             row = MX.from_nlrha(rung_dir)
             # Detect early abort from package if present
@@ -405,8 +441,12 @@ def run_nlrha_product_ladder(package: str, out_root: str, *, args) -> dict:
                 try:
                     pkg = json.load(open(pkg_path))
                     results = pkg.get("results") or []
-                    n_nc = sum(1 for r in results if not r.get("converged"))
-                    early = bool((pkg.get("meta") or {}).get("early_aborted")) or should_early_abort(results)
+                    # B15: genuine non-convergence only (incomplete / time-out records are not NC); the abort itself is
+                    # the CLI's (meta.early_aborted: more NC than 16.4.1.1 permits for the Risk Category)
+                    n_nc = sum(1 for r in results if r.get("status") == "nonconvergence")
+                    allowed = (pkg.get("verdict") or {}).get("unacceptable_allowed")
+                    thr = max(int(getattr(args, "early_abort_nc", EARLY_ABORT_NC) or EARLY_ABORT_NC), int(allowed) + 1) if allowed is not None else EARLY_ABORT_NC
+                    early = bool((pkg.get("meta") or {}).get("early_aborted")) or n_nc >= thr
                 except Exception:
                     pass
             row = dict(row, n_nc=n_nc, early_aborted=early, _run=st,
@@ -464,7 +504,7 @@ def run_nlrha_product_ladder(package: str, out_root: str, *, args) -> dict:
                         # Re-run same mesh stage with next candidate (do not advance mesh yet)
                         continue
             metric_rows.append(row)
-            rung_meta.append(dict(stage=stage, knobs=kn, run=st, mode=nlrha_mode,
+            rung_meta.append(dict(stage=stage, knobs=kn, run=st, mode=nlrha_mode, rung_dir=rung_dir, dt=dt_run, refinement=kn.get("refinement"),
                                   plasticity=plast, panel_zone=pz, early_aborted=early, n_nc=n_nc,
                                   fc_not_computed=bool(row.get("fc_not_computed")),
                                   fc_refine_record_unacceptable=bool(row.get("fc_refine_record_unacceptable"))))
@@ -487,8 +527,10 @@ def run_nlrha_product_ladder(package: str, out_root: str, *, args) -> dict:
 
         # Full-suite / method path
         row = metric_rows[-1]
+        _al = row.get("unacceptable_allowed")
+        _thr = max(EARLY_ABORT_NC, int(_al) + 1) if _al is not None else EARLY_ABORT_NC      # B15: same threshold as the CLI
         early = bool(row.get("early_aborted")) or should_early_abort(
-            row.get("record_results") or []) or int(row.get("n_nc") or 0) >= EARLY_ABORT_NC
+            row.get("record_results") or [], max_nc=_thr) or int(row.get("n_nc") or 0) >= _thr
         decision = plan_after_row(stage, row, early_aborted=early)
         print(">>", decision.get("message"), flush=True)
 
@@ -608,7 +650,70 @@ def run_nlrha_product_ladder(package: str, out_root: str, *, args) -> dict:
     print(">> scorecard", path, "status=", ladder["status"],
           "stop_level=", ladder.get("stop_level"),
           "no_fibre_for_fc=", (fc_settings or {}).get("no_fibre_for_fc"), _dry_note(ladder))
-    return dict(scorecard=path, ladder=ladder, metrics=metric_rows)
+    aor = None
+    if not args.dry_run:
+        aor = write_analysis_of_record(package, out_root, ladder, rung_meta, metric_rows, lock_level, lock_stage, scorecard=path, args=args)
+    return dict(scorecard=path, ladder=ladder, metrics=metric_rows, analysis_of_record=aor)
+
+
+def _stage_label(stage):
+    if not stage:
+        return None
+    if stage.get("mesh_level"):
+        return "fibre + mesh %s" % stage["mesh_level"]
+    return {"modimk": "ModIMK (rigid panel zones)", "pz_once": "ModIMK + scissors panel zones"}.get(stage.get("id"), stage.get("id"))
+
+
+def write_analysis_of_record(package, out_root, ladder, rung_meta, metric_rows, lock_level, lock_stage, scorecard=None, args=None):
+    """B6: the NLRHA analysis of record of a mesh-converge ladder.
+
+    Every full-suite rung folder gets ladder_stage.json (its stage, Gate A / Gate B, locked or not) and its report is
+    re-rendered so the stage banner is on the page; <job>/nlrha/analysis_of_record.json points to the locked stage (or
+    says that none locked). compare / four_analyses read <job>/nlrha/ -- when it holds no suite of its own, the locked
+    stage's nlrha_package.json is copied there with the pointer, so the job's NLRHA results ARE the locked stage."""
+    ga = ladder.get("gate_a") or {}; gb = ladder.get("gate_b") or {}
+    locked_meta = rung_meta[lock_level] if (lock_level is not None and lock_level < len(rung_meta)) else None
+    locked_dir = (locked_meta or {}).get("rung_dir")
+    status = ladder.get("status")
+    gate_txt = lambda g: dict(passed=g.get("passed"), reason=(g.get("rule") or g.get("fail_reason") or ("passed" if g.get("passed") else "not passed")))
+    for i, m in enumerate(rung_meta):
+        d = m.get("rung_dir")
+        if not d or m.get("mode") == "fc_refine" or not os.path.isdir(d):
+            continue
+        st = dict(stage=(m.get("stage") or {}).get("id"), label=_stage_label(m.get("stage")), locked=(i == lock_level), status=status,
+                  gate_a=gate_txt(gate_a_suite(metric_rows[i]) if i < len(metric_rows) else {}),
+                  gate_b=gate_txt(gb if i == lock_level else (gate_b_fc(metric_rows[i]) if i < len(metric_rows) else {})),
+                  rung_dir=d, scorecard=scorecard, refinement=m.get("refinement"))
+        json.dump(st, open(os.path.join(d, "ladder_stage.json"), "w", encoding="utf-8"), indent=1, default=str)
+        if os.path.isfile(os.path.join(d, "raw_results.pkl")):
+            cmd = [sys.executable, "-m", "nlrha", "report", package, "--out", d]
+            if getattr(args, "risk_category", None):
+                cmd += ["--risk-category", args.risk_category]
+            if getattr(args, "ch16", None):
+                cmd += ["--ch16", os.path.abspath(args.ch16)]
+            _run(cmd, os.path.join(out_root, "mesh_convergence_nlrha.log"))
+    job_nl = os.path.join(package, "nlrha")
+    os.makedirs(job_nl, exist_ok=True)
+    ptr = dict(source="snl mesh-converge", generated=time.strftime("%Y-%m-%dT%H:%M:%S"), locked=bool(locked_dir), status=status,
+               stage=(lock_stage or {}).get("id"), label=_stage_label(lock_stage), rung_dir=locked_dir, scorecard=scorecard,
+               gate_a=gate_txt(ga), gate_b=gate_txt(gb), message=ladder.get("message"),
+               note=("the NLRHA analysis of record is the locked ladder stage" if locked_dir else
+                     "NO stage locked (Gate A never passed): there is no mesh-converged analysis of record; the last full suite is reported as not converged"))
+    if not locked_dir:
+        last = next((m.get("rung_dir") for m in reversed(rung_meta) if m.get("mode") != "fc_refine" and m.get("rung_dir")), None)
+        ptr["last_full_suite_dir"] = last
+    own = os.path.isfile(os.path.join(job_nl, "nlrha_package.json")) and not os.path.isfile(os.path.join(job_nl, "analysis_of_record.json"))
+    src_dir = locked_dir or ptr.get("last_full_suite_dir")
+    if src_dir and not own:
+        for f in ("nlrha_package.json", "nlrha_report.html", "ladder_stage.json"):
+            if os.path.isfile(os.path.join(src_dir, f)):
+                shutil.copy2(os.path.join(src_dir, f), os.path.join(job_nl, f))
+        ptr["copied_from"] = src_dir
+    elif own:
+        ptr["note"] += "; <job>/nlrha already holds a single-run suite (kept) -- compare reads the pointer and reports the ladder stage separately"
+    json.dump(ptr, open(os.path.join(job_nl, "analysis_of_record.json"), "w", encoding="utf-8"), indent=1, default=str)
+    print(">> NLRHA analysis of record:", ptr["stage"] or "none locked", "->", os.path.join(job_nl, "analysis_of_record.json"), flush=True)
+    return ptr
 
 
 def run_analysis_ladder(analysis: str, package: str, out_root: str, *, args) -> dict:
@@ -673,6 +778,8 @@ def cli_main(argv=None) -> int:
     ap.add_argument("--max-rungs", type=int, default=DEFAULT_MAX_RUNGS)
     ap.add_argument("--site-class", default="D")
     ap.add_argument("--risk-category", choices=["I", "II", "III", "IV"])
+    ap.add_argument("--ch16", help="B36: job copy of nlrha/ch16_params.json passed to every nlrha run of the ladder")
+    ap.add_argument("--fc-class", action="append", default=None, help="B1: force-controlled action class KEY=CLASS (nlrha run --fc-class)")
     ap.add_argument("--n-records", type=int, default=11)
     ap.add_argument("--parallel", type=int, default=1)
     ap.add_argument("--dt", type=float, default=0.01)

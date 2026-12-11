@@ -159,6 +159,10 @@ def cmd_run(a):
             nseg = a.member_nseg if a.member_nseg is not None else (4 if plast in ("fibre", "fiber") else 1)
             cmd += ["--plasticity", plast, "--member-nseg", str(nseg)]
             if a.risk_category: cmd += ["--risk-category", a.risk_category]
+            if getattr(a, "ch16", None): cmd += ["--ch16", os.path.abspath(a.ch16)]                 # B36
+            for fc in getattr(a, "fc_class", None) or []: cmd += ["--fc-class", fc]               # B1
+            if getattr(a, "accidental_torsion", None): cmd += ["--accidental-torsion", a.accidental_torsion]   # B8
+            if getattr(a, "max_records_per_event", None): cmd += ["--max-records-per-event", str(a.max_records_per_event)]  # B19
         else:
             if not env.get("STELTIC_ENGINE_DIR"):
                 status["steps"][s] = dict(returncode=None, skipped="STELTIC_ENGINE_DIR / --steltic-engine not set (the DDM regenerates the load combinations with Steltic's design_pipeline)")
@@ -264,6 +268,10 @@ def main(argv=None):
     r.add_argument("--no-block", action="store_true", help="DDM: do not write the ddm_analysis block into calc_package.json")
     r.add_argument("--plasticity", default=None, choices=["fibre", "fiber", "imk"], help="override plasticity (defaults: NSP fibre, NLRHA imk)")
     r.add_argument("--member-nseg", type=int, default=None, help="member subdivisions (default 4 fibre / 1 imk)")
+    r.add_argument("--ch16", help="NLRHA (B36): job copy of nlrha/ch16_params.json (the Chapter 16 rules; recorded in the package)")
+    r.add_argument("--fc-class", action="append", default=None, metavar="KEY=CLASS", help="NLRHA (B1): force-controlled action class, e.g. columns=critical (USER DECISION)")
+    r.add_argument("--accidental-torsion", default=None, choices=["auto", "on", "off"], help="NLRHA (B8, 16.3.4): mass placements (default auto)")
+    r.add_argument("--max-records-per-event", type=int, default=None, help="NLRHA (B19 option, default off): at most N pairs from one earthquake")
     r.add_argument("--records-set", nargs="*", default=None, help="NLRHA record set folder(s): indexed sets and/or user folders of PEER .AT2 / CSV pairs (default: the shipped P-695 far-field set)")
     r.add_argument("--target", default="code", choices=["code", "mcer", "cs"], help="NLRHA scaling target (mcer / cs need `nlrha hazard` first)")
     r.add_argument("--site-hazard", help="site_hazard.json from `nlrha hazard` (default <job>/nlrha/site_hazard.json)")
@@ -298,6 +306,8 @@ def main(argv=None):
     mc.add_argument("--early-abort-nc", type=int, default=2, help="NLRHA: abandon suite after N NC records (product default 2)")
     mc.add_argument("--rigid-end-offset", type=float, default=None, help="HR DDM rigid end offset fraction")
     mc.add_argument("--no-rigid-end-offset", action="store_true")
+    mc.add_argument("--ch16", help="B36: job copy of nlrha/ch16_params.json for every NLRHA run of the ladder")
+    mc.add_argument("--fc-class", action="append", default=None, metavar="KEY=CLASS", help="B1: force-controlled action class (nlrha run --fc-class)")
     p = sub.add_parser("report"); p.add_argument("job")
     rs = sub.add_parser("revise", help="re-issue the reports with the standards corpus behind them: needs review.md "
                                        "from the Review tab, re-asks ASCE 7 / ASCE 41 / AISC 342 through RAG_API_URL, "

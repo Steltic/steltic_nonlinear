@@ -204,6 +204,26 @@ def svg_lambda(sel):
     o.append("</svg>"); return "".join(o)
 
 
+def nlrha_of_record(job):
+    """B6: (nlrha_package, stage) -- the NLRHA results the sheet reports. <job>/nlrha/analysis_of_record.json (written by
+    `snl mesh-converge`) points to the locked ladder stage: its package is used and the stage and gate results are
+    printed with it; without a pointer <job>/nlrha/nlrha_package.json is a single `nlrha run` (not mesh-converged)."""
+    ptr = _load_json(os.path.join(job, "nlrha", "analysis_of_record.json"))
+    if ptr:
+        src = ptr.get("rung_dir") or ptr.get("last_full_suite_dir")
+        nl = _load_json(os.path.join(src, "nlrha_package.json")) if src else None
+        if nl is None:
+            nl = _load_json(os.path.join(job, "nlrha", "nlrha_package.json"))
+        ga = (ptr.get("gate_a") or {}); gb = (ptr.get("gate_b") or {})
+        txt = ("%s mesh-ladder stage %s (%s) -- Gate A %s, Gate B %s; ladder status %s" % (
+            "LOCKED" if ptr.get("locked") else "NO STAGE LOCKED -- last full suite of the", ptr.get("label") or ptr.get("stage") or "?",
+            src or "?", "passed" if ga.get("passed") else "not passed", "passed" if gb.get("passed") else "not passed", ptr.get("status")))
+        return nl, dict(source="mesh-converge", locked=bool(ptr.get("locked")), stage=ptr.get("stage"), dir=src, gate_a=ga, gate_b=gb, text=txt)
+    nl = _load_json(os.path.join(job, "nlrha", "nlrha_package.json"))
+    return nl, dict(source="single run", locked=False, stage=None, dir=os.path.join(job, "nlrha"),
+                    text="single nlrha run (no snl mesh-converge ladder) -- results not mesh-converged")
+
+
 # --------------------------------------------------------------------------------------------- the sheet
 def build(job, out_name="four_analyses.html", title=None, not_evaluated=None):
     job = os.path.abspath(job)
@@ -211,7 +231,7 @@ def build(job, out_name="four_analyses.html", title=None, not_evaluated=None):
     po = _load_json(os.path.join(job, "pushover", "pushover_package.json"))
     if po:
         _PF.augment_package(po)                                  # DC / LtdS limits for packages written before them
-    nl = _load_json(os.path.join(job, "nlrha", "nlrha_package.json"))
+    nl, nl_stage = nlrha_of_record(job)                             # B6: the mesh-ladder analysis of record, when there is one
     dd = _load_json(os.path.join(job, "ddm_results.json"))
     prm = _load_json(os.path.join(job, "pushover", "hinge_params_used.json"), {})
     name = st["building"]
@@ -334,8 +354,9 @@ def build(job, out_name="four_analyses.html", title=None, not_evaluated=None):
                    + (f"Not evaluated: {'; '.join(V['not_evaluated'])}. " if V.get("not_evaluated") else "")
                    + (f"Deformation-controlled CP D/C {worst_def['DC_CP']:.2f} ({worst_def['kind']} {worst_def['section']}); " if worst_def else "")
                    + (f"force-controlled columns D/C {worst_fc['DC']:.2f}. " if worst_fc else "")
-                   + f"Risk Category {rc.replace('_', '/')} rules (Table 12.12-1 row {L.get('table_12_12_1', 0.02):.3f}).")
-        summary["nlrha"] = dict(verdict=nl_verdict, n_records=V["n_records"], n_unacceptable=V["n_unacceptable"], mean_drift_max=V["mean_drift_max"], mean_limit=L["mean_limit"],
+                   + f"Risk Category {rc.replace('_', '/')} rules (Table 12.12-1 row {L.get('table_12_12_1', 0.02):.3f}). "
+                   + f"<b>Model stage:</b> {html.escape(nl_stage['text'])}.")
+        summary["nlrha"] = dict(stage=nl_stage, verdict=nl_verdict, n_records=V["n_records"], n_unacceptable=V["n_unacceptable"], mean_drift_max=V["mean_drift_max"], mean_limit=L["mean_limit"],
                                 roof_mean_in=roof_mean, worst_DC_CP=(worst_def["DC_CP"] if worst_def else None), worst_DC_force_controlled=(worst_fc["DC"] if worst_fc else None), retried=[r["label"] for r in recs if r.get("retry")])
     else:
         nl_v, nl_vl, nl_foot = "not run", "", "nlrha/nlrha_package.json not found in the job folder."
