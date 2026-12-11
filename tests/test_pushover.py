@@ -107,7 +107,7 @@ def test_panel_zones_scissors_push_plausible():
     # Infinite-K scissors must recover rigid twin (topology check)
     prm_k = copy.deepcopy(prm_s)
     prm_k["panel_zones"]["K_theta"] = 1.0e14
-    h_k, _ = NM.build_nonlinear(pkg, prm_k, PG, verbose=False)
+    h_k, _ = NM.build_nonlinear(pkg, prm_k, PG, verbose=False, plasticity="imk")   # same element form as the rigid twin (an earlier test may leave SNL_PLASTICITY=fibre)
     run_k = NM.pushover(pkg, h_k, "X", loads, prm_k, max_roof_drift=0.004, verbose=False,
                         gravity_table=table, tail_strategies=())
     assert abs(run_k["pattern"]["T1"] - T_r) / T_r < 0.01
