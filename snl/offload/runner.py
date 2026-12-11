@@ -140,6 +140,7 @@ class Ctx:
         self.cancel = threading.Event()
         self.reg = Registry(job)
         self.echo = echo
+        self.reports: list[dict] = []                          # every slice report, also of a slice that raised
         self.constraints_text = pathlib.Path(plan["constraints"]["path"]).read_text(encoding="utf-8")
 
 
@@ -235,6 +236,7 @@ def run_slice(ctx: Ctx, role: str, session: str, tar_path, uploaded: dict, argv:
             rep["timings"]["vm_s"] = round(time.time() - t0, 1)
         rep["sdir"] = str(sdir)
         S.write_json(sdir / "slice_report.json", rep)
+        ctx.reports.append(rep)
 
 
 def stop_and_confirm(cli, session, endpoint, reg: Registry, echo=print) -> dict:
@@ -401,13 +403,12 @@ def run(job, opts, client_factory=None, echo=print) -> int:
     usage_before = base_cli.usage()
     resume = not opts.no_resume
     t0 = time.time()
-    slices, status, warnings = [], "complete", []
+    slices, status, warnings = ctx.reports, "complete", []
     rc = RC_OK
     try:
         if tier == "1":
             argv = _snl_argv(plan, steps, resume)
             rep = run_slice(ctx, "single", "snl-%s-%s" % (slug, run_id[-4:]), tar_path, uploaded, argv, {}, run_id)
-            slices.append(rep)
             res = pathlib.Path(rep["sdir"]) / "results"
             rep["merged"] = _merge_into_job(job, res)
             rep["changed_inputs"] = merge_changed_inputs(job, res, plan, echo)
@@ -427,9 +428,9 @@ def run(job, opts, client_factory=None, echo=print) -> int:
                 try:
                     for f in concurrent.futures.as_completed(futs):
                         try:
-                            slices.append(f.result())
-                        except Exception as ex:                  # noqa: BLE001
-                            slices.append({"role": futs[f], "error": "%s: %s" % (type(ex).__name__, ex), "warnings": []})
+                            f.result()                           # the report is in ctx.reports either way
+                        except Exception:                        # noqa: BLE001
+                            pass
                 except KeyboardInterrupt:
                     ctx.cancel.set()
                     raise
@@ -474,7 +475,6 @@ def run(job, opts, client_factory=None, echo=print) -> int:
                 argv = _snl_argv(plan, ["nlrha"], True)
                 agg = run_slice(ctx, "agg", "snl-%s-agg-%s" % (slug, run_id[-4:]), agg_tar, agg_uploaded, argv, {"NLRHA_RESUME_ONLY": "1"}, run_id)
                 agg["derived_files_uploaded"] = sorted(extra)
-                slices.append(agg)
                 res = pathlib.Path(agg["sdir"]) / "results"
                 if agg.get("remote_returncode") != 0:
                     status, rc = "incomplete", RC_INCOMPLETE

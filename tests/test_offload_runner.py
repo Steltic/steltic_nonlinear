@@ -134,6 +134,18 @@ def test_unconfirmed_stop_is_a_warning_and_exit_4(tmp_path, capsys, fake_server)
     assert "could not be read" in capsys.readouterr().out
 
 
+def test_failure_after_allocation_still_stops_and_is_recorded(tmp_path, capsys, fake_server):
+    job = make_job(tmp_path)
+    _consent(job, capsys, "--only", "pushover")
+    fake_server.fail_bootstrap = True
+    assert OC.main(["run", str(job), *PINS, *FAST, "--only", "pushover"]) == RN.RC_ERROR
+    assert [c for _, c in fake_server.calls][-1] == "stop" and fake_server.assigned == {}
+    rec = json.loads((job / "colab_offload" / "offload_run_record.json").read_text())
+    assert rec["status"] == "failed" and rec["slices"][0]["stop_confirmed"] is True
+    assert "bootstrap failed" in rec["slices"][0]["error"] and rec["disclosed_in"] == []
+    assert not (job / "snl_summary.json").exists()
+
+
 def test_tier2_shards_then_remote_resume_only_aggregation(tmp_path, capsys, fake_server):
     job = make_job(tmp_path)
     pt = ["--n-records", "4"]

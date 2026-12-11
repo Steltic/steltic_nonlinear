@@ -46,7 +46,7 @@ for name, url, sha in {repos!r}:
     run(["git", "checkout", "--force", sha], cwd=rdir)
     got = subprocess.run(["git", "rev-parse", "HEAD"], cwd=rdir, capture_output=True, text=True).stdout.strip()
     if not got.startswith(sha):
-        raise SystemExit("pinned commit not checked out for %s: wanted %s, got %s" % (name, sha, got))
+        raise RuntimeError("pinned commit not checked out for %s: wanted %s, got %s" % (name, sha, got))
 cons = {S.REMOTE_ROOT + "/constraints.txt"!r}
 open(cons, "w").write({constraints_text!r})
 run(["uv", "pip", "install", "--python", venv_py, "-c", cons, "-e", {S.REMOTE_REPOS + "/steltic_nonlinear"!r}])
@@ -69,7 +69,10 @@ if os.path.exists(meta_path) and not os.path.exists(rc_path):
     print("LAUNCHED:" + json.dumps(dict(json.load(open(meta_path)), already=True)), flush=True); sys.exit(0)
 os.makedirs(job_dir, exist_ok=True)
 with tarfile.open({S.REMOTE_ROOT + "/job_bundle.tar.gz"!r}, "r:gz") as tf:
-    tf.extractall(job_dir, filter="data")
+    try:
+        tf.extractall(job_dir, filter="data")
+    except TypeError:                                            # Python without tarfile extraction filters
+        tf.extractall(job_dir)
 env = dict(os.environ)
 env.update({{"OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THREADS": "1", "NUMEXPR_NUM_THREADS": "1", "MPLBACKEND": "Agg"}})
 env.update({env_extra!r})

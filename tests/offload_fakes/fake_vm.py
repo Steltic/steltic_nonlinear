@@ -26,6 +26,7 @@ class Server:
         self.fail_high_mem = False
         self.fail_listing = False
         self.stop_noop = False
+        self.fail_bootstrap = False
         self.on_upload = None             # callback(session, local, remote)
         self.extra_env = {}
         self.uploads = []
@@ -100,6 +101,8 @@ class FakeColab:
             raise RuntimeError("exec on a session that is not assigned: %s" % session)
         if "# VM_BOOTSTRAP" in code:
             self.s.calls.append((session, "exec bootstrap"))
+            if self.s.fail_bootstrap:
+                raise RuntimeError("bootstrap failed on the fake VM")
             return self._cp(0, 'VM_FACTS:{"vcpus": 8, "ram_gb": 51.0}\nVM_FREEZE:["openseespy==3.8.0.0"]\n'
                                'VM_CODE:{"code": "fakecode", "opensees": "3.8.0.0"}\n')
         self.s.calls.append((session, "exec " + ("launch" if "# VM_LAUNCH" in code else "poll")))
