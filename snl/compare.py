@@ -147,7 +147,7 @@ def svg_curves(po, V_design):
     for dn, v in Vd.items():
         if v:
             o.append(f'<line x1="{ml}" y1="{Y(v):.1f}" x2="{ml+pw}" y2="{Y(v):.1f}" stroke="var(--muted)" stroke-dasharray="2,4"/><text class="lab" x="{ml+pw-2}" y="{Y(v)-4:.1f}" text-anchor="end">design V{(" " + dn) if dn else ""} = {v:,.0f} kip (R-reduced)</text>')
-    cols = {"X": "var(--hot)", "Y": "var(--steel)"}
+    cols = {"X": "var(--hot)", "Y": "var(--steel)", "X-": "var(--warm, #d98b3a)", "Y-": "var(--teal)"}   # B8: both senses
     for k, (name, d) in enumerate(dirs.items()):
         col = cols.get(name, "var(--teal)")
         pts = " ".join(f"{X(u):.1f},{Y(v):.1f}" for u, v in zip(d["curve_u_in"], d["curve_V_kip"])); o.append(f'<polyline points="{pts}" fill="none" stroke="{col}" stroke-width="2"/>')
@@ -414,9 +414,13 @@ def build(job, out_name="four_analyses.html", title=None, not_evaluated=None):
         dirn = "Y"
         if nl and mean_X: dirn = "X" if max(mean_X) > max(mean_Y) else "Y"
         elif po: dirn = max(po["directions"], key=lambda k: po["directions"][k]["acceptance"]["BSE-2N"].get("max_story_drift") or 0.0)
-        stp = (st["drift_X"] if dirn == "X" else st["drift_Y"]) if st["drift_X"] else None
+        ax = dirn[:1]                                     # B8 (nsp): pushes are X, X-, Y, Y-; the linear and NLRHA drifts are per axis
+        if po and dirn not in po["directions"]:           # NLRHA picked the axis: the worse pushover sense of that axis
+            _ds = [k for k in po["directions"] if k[:1] == ax]
+            dirn = max(_ds, key=lambda k: po["directions"][k]["acceptance"]["BSE-2N"].get("max_story_drift") or 0.0) if _ds else dirn
+        stp = (st["drift_X"] if ax == "X" else st["drift_Y"]) if st["drift_X"] else None
         pop = [100 * x["drift_ratio"] for x in po["directions"][dirn]["acceptance"]["BSE-2N"]["story_drifts"]] if po and dirn in po["directions"] else None
-        figs.append(f"<figure>{svg_drifts(stp, pop, (mean_X if dirn == 'X' else mean_Y) if (nl and mean_X) else None, (max_X if dirn == 'X' else max_Y) if (nl and mean_X) else None, 100*nl['limits']['mean_limit'] if nl else None, st['drift_limit_pct'], dirn)}"
+        figs.append(f"<figure>{svg_drifts(stp, pop, (mean_X if ax == 'X' else mean_Y) if (nl and mean_X) else None, (max_X if ax == 'X' else max_Y) if (nl and mean_X) else None, 100*nl['limits']['mean_limit'] if nl else None, st['drift_limit_pct'], dirn)}"
                     f"<figcaption>Storey drift profiles, direction {dirn}: design drift, pushover at δ<sub>t</sub> BSE-2N, Chapter 16 suite mean and record maximum, with the ASCE 7 design limit and the Chapter 16 mean limit.</figcaption></figure>")
     if dd:
         grav = [r for r in dd["runs"] if r["kind"] == "gravity"]; lat = [r for r in dd["runs"] if r["kind"] != "gravity"]

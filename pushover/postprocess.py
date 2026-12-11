@@ -77,14 +77,80 @@ def shortfall_is_failure(sf) -> bool:
 
 
 # --------------------------------------------------------------------------- spectra
-def spectrum_sa(T, SXS, SX1):
-    """ASCE 7 / ASCE 41 general horizontal response spectrum (5% damping, TL ignored -> flagged)."""
+def spectrum_sa(T, SXS, SX1, TL=None):
+    """ASCE 41-23 2.3.2.2 two-period general horizontal spectrum (5 % damping) = ASCE 7-22 11.4.5.2 with S_XS, S_X1
+    (grounded: plans nlfix-nsp-001 q26r2 and nlfix-nsp-002 q01): rising branch to T0, plateau to Ts, S_X1/T to T_L and
+    S_X1 T_L / T^2 beyond T_L (B12). TL None = the long-period branch is not applied (older callers)."""
     Ts = SX1 / SXS; T0 = 0.2 * Ts
     if T < T0:
         return SXS * (0.4 + 0.6 * T / T0)
     if T <= Ts:
         return SXS
+    if TL is not None and T > TL:
+        return SX1 * TL / T ** 2
     return SX1 / T
+
+
+# --------------------------------------------------------------------------- B12 / B25: NSP settings
+# ASCE 41-23 Eq. 7-30 site class factor a (grounded: plan nlfix-nsp-001 q23, pdf 123): 130 for A or B, 90 for C, 60 for
+# D, E or F. The equation lists no value for the ASCE 7-22 classes BC, CD and DE: they are mapped to the adjacent SOFTER
+# listed class (smaller a -> larger C1, conservative) and flagged USER DECISION (the 110 / 75 of the LSP Eq. 7-22 list
+# are not this equation's values).
+SITE_SOFTER_NEIGHBOUR = {"BC": "C", "CD": "D", "DE": "E"}
+
+
+def c1_site_factor(prm, site_class):
+    """(a, basis text, user_decision bool) for Eq. 7-30. Raises ValueError for a site class with no value and no
+    listed neighbour -- never a silent default."""
+    sc = str(site_class or "").strip().upper()
+    amap = {str(k).upper(): v for k, v in ((prm.get("nsp") or {}).get("C1_site_factor_a") or {}).items()}
+    if sc in amap:
+        return float(amap[sc]), "Eq. 7-30 a for site class %s" % sc, False
+    nb = SITE_SOFTER_NEIGHBOUR.get(sc)
+    if nb and nb in amap:
+        return (float(amap[nb]), "USER DECISION: Eq. 7-30 lists no a for site class %s; the adjacent softer class %s "
+                "value (a = %g, conservative) is used -- set nsp.C1_site_factor_a.%s to override" % (sc, nb, amap[nb], sc), True)
+    raise ValueError("site class %r: ASCE 41-23 Eq. 7-30 gives no site class factor a and nsp.C1_site_factor_a has no "
+                     "entry for it -- add one to the job parameter file" % site_class)
+
+
+def validate_nsp_params(prm):
+    """B25: the parameter keys the engine does not take as free inputs. Each is either wired in (push_to_fraction_of_target,
+    numerics.tail_strategies -- cli) or must hold the value the engine implements; anything else is an ERROR, never a
+    silently ignored edit. Returns the list of (key, value used, how) for the report."""
+    n = prm.get("nsp") or {}
+    errs, used = [], []
+    lp = n.get("load_pattern", "first mode")
+    if not ("FIRST MODE" in str(lp).upper().replace("_", " ")):
+        errs.append("nsp.load_pattern = %r: only the first-mode pattern (first translational mode x mass) is implemented" % lp)
+    used.append(("nsp.load_pattern", "first translational mode x mass at the level centres of mass", "fixed in the engine"))
+    f = float(n.get("push_to_fraction_of_target", 1.5))
+    if f < 1.5:
+        errs.append("nsp.push_to_fraction_of_target = %g < 1.5: ASCE 41-23 7.4.3.2.1 requires the curve from 0 to 150%% of "
+                    "delta_t (grounded nlfix-nsp-001 q20r1)" % f)
+    used.append(("nsp.push_to_fraction_of_target", f, "check that the curve reached this multiple of delta_t"))
+    ke = float(n.get("Ke_at_fraction_of_Vy", 0.6))
+    if abs(ke - 0.6) > 1e-9:
+        errs.append("nsp.Ke_at_fraction_of_Vy = %g: the engine implements the secant at 0.6 Vy (ASCE 41-23 7.4.3.2.5, "
+                    "Figure 7-3, as cited in postprocess.idealize); other values are not supported" % ke)
+    used.append(("nsp.Ke_at_fraction_of_Vy", 0.6, "fixed in the engine (secant at 0.6 Vy)"))
+    du = float(((prm.get("fema_p695") or {}).get("delta_u_at_strength_fraction", 0.8)))
+    if abs(du - 0.8) > 1e-9:
+        errs.append("fema_p695.delta_u_at_strength_fraction = %g: delta_u, the tail criterion and the target-shortfall test "
+                    "all use 0.8 Vmax (20%% strength loss); other values are not supported" % du)
+    used.append(("fema_p695.delta_u_at_strength_fraction", 0.8, "fixed in the engine (delta_u at 0.8 Vmax)"))
+    ts = (prm.get("numerics") or {}).get("tail_strategies", ["fine_step", "arclength"])
+    if not isinstance(ts, (list, tuple)) or any(x not in ("fine_step", "arclength") for x in ts):
+        errs.append("numerics.tail_strategies = %r: allowed entries are 'fine_step' and 'arclength' (or an empty list)" % (ts,))
+    used.append(("numerics.tail_strategies", list(ts) if isinstance(ts, (list, tuple)) else ts, "used unless --tail is given"))
+    from . import column_fc as CFC, torsion as TOR
+    try:
+        CFC.settings(prm); TOR.mode(prm)
+    except ValueError as ex:
+        errs.append(str(ex))
+    if errs:
+        raise ValueError("hinge_params: " + "; ".join(errs))
+    return used
 
 
 # --------------------------------------------------------------------------- NSP applicability, higher modes
@@ -100,7 +166,7 @@ def _cqc_rho(Ti, Tj, xi=HM_DAMPING):
     return 8 * xi * xi * (1 + r) * r ** 1.5 / den if den > 0 else 1.0
 
 
-def higher_mode_check(pattern, SXS, SX1, limit=HM_RATIO_LIMIT, mass_target=HM_MASS_TARGET):
+def higher_mode_check(pattern, SXS, SX1, limit=HM_RATIO_LIMIT, mass_target=HM_MASS_TARGET, TL=None):
     """ASCE 41-23 7.3.2.1 item 2 (NL-R2-12): "a modal response spectrum analysis shall be performed for the structure
     using sufficient modes to produce 90% mass participation. A second response spectrum analysis shall also be
     performed, considering only the first mode participation. Higher mode effects shall be considered significant if
@@ -111,11 +177,11 @@ def higher_mode_check(pattern, SXS, SX1, limit=HM_RATIO_LIMIT, mass_target=HM_MA
     (nonlinear_model.modal_pattern): modes in eigen order up to and including the one where the cumulative effective
     mass in the push direction first reaches 90 %; modal level forces F_kn = Gamma_n m_k phi_kn Sa(T_n) g on the
     diaphragm levels; story shear V_i,n = sum over levels k >= i; modes combined by CQC (5 % damping); "first mode" =
-    the push-direction mode the load pattern uses. Spectrum: ASCE 7 / 41 general shape with S_XS, S_X1 (T_L ignored);
+    the push-direction mode the load pattern uses. Spectrum: ASCE 7 / 41 general shape with S_XS, S_X1 and T_L (B12);
     the ratio does not depend on the hazard level because BSE-1N and BSE-2N have the same shape.
     -> dict(status "not_significant" | "significant" | "not_evaluated", ratios per story, max_ratio, ...)."""
     out = dict(clause="ASCE 41-23 7.3.2.1 item 2", limit=limit, mass_target=mass_target,
-               combination="CQC (5% damping)", spectrum="S_XS %.3f g, S_X1 %.3f g (T_L ignored)" % (SXS, SX1),
+               combination="CQC (5% damping)", spectrum=("S_XS %.3f g, S_X1 %.3f g, " % (SXS, SX1)) + (("T_L %.1f s" % TL) if TL else "T_L not applied"),
                ratios=[], max_ratio=None, story_max=None, n_modes_used=0, cum_mass_frac=None)
     modes = (pattern or {}).get("modes") or []
     first = (pattern or {}).get("mode")
@@ -136,7 +202,7 @@ def higher_mode_check(pattern, SXS, SX1, limit=HM_RATIO_LIMIT, mass_target=HM_MA
     ks = sorted(mk)
 
     def shears(m):
-        sa = spectrum_sa(m["T"], SXS, SX1) * G_IN
+        sa = spectrum_sa(m["T"], SXS, SX1, TL) * G_IN
         F = {k: m["gamma"] * mk[k] * float(m["phi"].get(k, m["phi"].get(str(k), 0.0))) * sa for k in ks}
         return [sum(F[k] for k in ks[i:]) for i in range(len(ks))]
 
@@ -286,27 +352,44 @@ def nsp_target(run, basis, prm, hazard_factor, site_class="D"):
     C0 = sum(mk[k] * phi[k] for k in phi) / sum(mk[k] * phi[k] ** 2 for k in phi) * 1.0     # Gamma1 * phi_roof (=1)
     nst = len(phi)
     Cm, Cm_basis = _cm(basis, prm, nst, T1)
-    a_site = prm["nsp"]["C1_site_factor_a"].get(site_class.upper(), 60)
+    a_site, a_basis, a_user = c1_site_factor(prm, site_class)       # B12: BC / CD never silently 60
+    TL = prm.get("_TL_s")                                           # B12: long-period branch (cli reads cfg.py)
+    floor1 = bool((prm.get("nsp") or {}).get("C1_C2_floor_1", False))
     u_end = float(max(u))
     dt_guess = 0.5 * u_end
     out = None
     for it in range(40):
         ide = idealize(u, V, dt_guess)
         Te = T1 * math.sqrt(Ki / ide["Ke"]) if ide["Ke"] > 0 else T1          # Eq. (7-28)
-        Sa = spectrum_sa(Te, SXS, SX1)
+        Sa = spectrum_sa(Te, SXS, SX1, TL)
         mu_str = Sa * Cm / (ide["Vy"] / W)                                      # Eq. (7-32)
         C1 = 1.0 if Te > 1.0 else 1.0 + (mu_str - 1.0) / (a_site * max(Te, 0.2) ** 2)   # Eq. (7-30); T < 0.2 s -> value at 0.2 s
         C2 = 1.0 if Te > 0.7 else 1.0 + (1.0 / 800.0) * ((mu_str - 1.0) / Te) ** 2      # Eq. (7-31)
+        # B12: Eqs. 7-30 / 7-31 print no lower bound (grounded nlfix-nsp-001 q23/q24): C1, C2 < 1 when mu_strength < 1
+        # are kept; nsp.C1_C2_floor_1 = true (option, practice) floors them at 1.0
+        C1_raw, C2_raw = C1, C2
+        if floor1:
+            C1, C2 = max(C1, 1.0), max(C2, 1.0)
         dt = C0 * C1 * C2 * Sa * (Te ** 2 / (4 * math.pi ** 2)) * G_IN         # Eq. (7-29) (in)
         out = dict(hazard_factor=hazard_factor, SXS=SXS, SX1=SX1, Te=Te, Ki=Ki, Ke=ide["Ke"], Vy=ide["Vy"], uy=ide["uy"],
                    alpha1=ide["alpha1"], Delta_d=ide["ud"], V_d=ide["Vd"], Vy_capped_at_Vmax=ide["Vy_capped_at_Vmax"],
-                   Sa=Sa, C0=C0, C1=C1, C2=C2, Cm=Cm, Cm_basis=Cm_basis, mu_strength=mu_str,
-                   target_disp_in=dt, target_over_H=dt / run["H"], reached_150pct=(u_end >= 1.5 * dt),
-                   reached_target=(u_end >= dt), u_end_in=u_end, W_kip=W, iterations=it + 1)
+                   Sa=Sa, C0=C0, C1=C1, C2=C2, C1_unfloored=C1_raw, C2_unfloored=C2_raw, C1_C2_floor_1=floor1, Cm=Cm,
+                   Cm_basis=Cm_basis, mu_strength=mu_str, site_class=str(site_class).upper(), C1_site_factor_a=a_site,
+                   C1_site_factor_basis=a_basis, C1_site_factor_user_decision=a_user, TL_s=TL,
+                   target_disp_cm_in=dt, W_kip=W, iterations=it + 1)
         if abs(dt - dt_guess) < 1e-4 * max(dt, 1.0):
             break
         dt_guess = dt
-    ide = idealize(u, V, out["target_disp_in"])
+    # B8: accidental torsion, ASCE 41-23 7.2.4.2.3 item 3(b) (grounded nlfix-nsp-001 q18r1): target at the centre of mass x
+    # eta(actual + accidental) / eta(actual), from run["torsion"] (cli -> torsion.for_run); never below 1
+    tor = run.get("torsion") or dict(status="not_evaluated", ratio=1.0, reason="no torsion record in this run")
+    tratio = max(1.0, float(tor.get("ratio") or 1.0))
+    dt = out["target_disp_cm_in"] * tratio
+    frac = float((prm.get("nsp") or {}).get("push_to_fraction_of_target", 1.5))          # B25: wired (>= 1.5)
+    out.update(torsion_ratio=tratio, torsion_status=tor.get("status"), torsion=tor, target_disp_in=dt,
+               target_over_H=dt / run["H"], push_to_fraction_of_target=frac, reached_150pct=(u_end >= frac * dt),
+               reached_target=(u_end >= dt), u_end_in=u_end)
+    ide = idealize(u, V, out["target_disp_cm_in"])
     # Eq. (7-33) maximum strength ratio (NSP applicability, 7.3.2.1 item 1) with alpha_e from Eq. (7-34); the
     # higher-mode test (item 2) below -- `nsp_permitted` is True only when both pass (NL-R2-12).
     alpha2, a2_basis = _alpha2(u, V, ide)
@@ -323,7 +406,7 @@ def nsp_target(run, basis, prm, hazard_factor, site_class="D"):
     h = 1.0 + 0.15 * math.log(max(out["Te"], 0.05))
     mu_max = (ide["ud"] / max(ide["uy"], 1e-9)) + (abs(alpha_e) ** (-h)) / 4.0 if alpha_e != 0 else float("inf")
     strength_ok = out["mu_strength"] < mu_max                      # 7.3.2.1 item 1
-    hm = higher_mode_check(run.get("pattern"), SXS, SX1)           # 7.3.2.1 item 2 (NL-R2-12)
+    hm = higher_mode_check(run.get("pattern"), SXS, SX1, TL=TL)    # 7.3.2.1 item 2 (NL-R2-12)
     nst = nsp_status(strength_ok, hm)
     permitted = nst == "permitted"                                 # NSP alone permitted: BOTH tests passed
     sf = target_shortfall(run, out["target_disp_in"])              # NL-R2-24: failure vs numerical stop
@@ -671,6 +754,11 @@ def level_verdict(acc, perf):
     if st == NOT_EVALUATED:
         return None
     from . import acceptance_rounding as AR                         # B29: unrounded unless --acceptance-decimals
+    cf = acc.get("column_fc")                                       # B7: AISC 342-22 C3-9/C3-10/C3-11 at delta_t
+    if cf and cf.get("perf") == perf:
+        from . import column_fc as CFC
+        if CFC.fails(cf):
+            return False
     fcb = acc.get("ebf_brace_fc")                                   # NL-R2-22: force-controlled EBF braces
     if fcb and not AR.dc_ok((fcb.get("worst_DC") or {}).get(perf if perf in ("CP", "LS", "IO") else "LS", 0.0)):
         return False
