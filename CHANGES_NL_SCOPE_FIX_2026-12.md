@@ -454,3 +454,13 @@ earlier plans named per item. Spec text is paraphrased only. C1-20 is done by th
   table prints alpha_P-Delta, its storey and basis, alpha_2, lambda and alpha_e. Effect: alpha_P-Delta can only become
   more negative, so mu_max can only fall and NSP permission (7.3.2.1 item 1) becomes harder; delta_t is unchanged.
   Small for regular frames; larger for soft or flexible upper storeys (Ex20 most exposed).
+- **C1-21 (ASCE 41-23 Table 2-5 nonstructural levels; grounded: plan c1-SNL-001b q48).** Wording. The pushover report
+  (component acceptance section) and README state that only the structural BPON levels are evaluated; the BPON
+  nonstructural levels (deemed met at BSE-2N through the ASCE 7 provisions for new nonstructural components) are
+  outside the tool. Effect: none on results.
+- **C1-22 (Damage Control rule; grounded: plan c1-SNL-001b q49 Table 2-1, q51 Section 7.5.3.2.2).** USER DECISION,
+  option. `nsp.dc_rule` = "lower_of_both" (default, earlier builds: lower of half-way IO-LS and the a point) or
+  "a_point" (the a point alone, the nonlinear-procedure clause; half-way IO-LS where a backbone has no a point, e.g.
+  braces). Validated (B25), recorded in each acceptance block (`dc_rule`) and stated in the report for RC III. The
+  module docstring (C1-20) is the integrator's F9 and is not edited here. Effect: none at the default; "a_point" is
+  less conservative where a > (IO+LS)/2. RC III only (none of HR13 / Ex20 / Ex24).

@@ -123,7 +123,7 @@ def _direction_results(pkg, prm, run, hinges, site_class):
     from . import postprocess as PP, performance as PF
     nsp = {lvl: PP.nsp_target(run, pkg.basis, prm, f, site_class) for lvl, f in prm["nsp"]["hazard_levels"].items()}
     p695 = PP.p695_factors(run, pkg.basis, nsp["BSE-1N"])
-    acc = {lvl: PF.augment(PP.acceptance(run, hinges, n["target_disp_in"], lvl, prm=prm), run, hinges) for lvl, n in nsp.items()}
+    acc = {lvl: PF.augment(PP.acceptance(run, hinges, n["target_disp_in"], lvl, prm=prm), run, hinges, prm) for lvl, n in nsp.items()}
     column_fc_levels(pkg, prm, run, acc)                          # B7 (companions added after all pushes, 7.2.6.1)
     sle = PP.strength_loss_events(run, hinges)                    # NL-R2-35: what made the curve drop
     return dict(nsp=nsp, p695=p695, acc=acc, hinges=hinges, strength_loss=sle)

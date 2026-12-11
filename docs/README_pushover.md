@@ -130,6 +130,12 @@ above the `a` point (Section 7.5.3.2.2); Limited Safety is the average of LS and
 (`risk_category`, `bpon_levels`, per-group `DC`/`LtdS` limits and D/C) and the four-analyses sheet use the same
 mapping (`pushover/performance.py`).
 
+Only the **structural** performance levels of Table 2-5 are evaluated (C1-21). The BPON's nonstructural levels (and,
+at BSE-2N, their deemed compliance through the ASCE 7 provisions for new nonstructural components) are outside the
+tool; the report says so. The Damage Control rule is a setting (C1-22, USER DECISION, RC III only):
+`nsp.dc_rule = "lower_of_both"` (default, the lower of half-way IO-LS and the `a` point) or `"a_point"` (the `a` point
+of Section 7.5.3.2.2 alone; half-way IO-LS where a backbone has no `a` point).
+
 ## Panel zones (opt-in)
 
 Default `panel_zones.mode` is **`rigid`** (centreline model, no behaviour change). Set `"mode": "scissors"` in

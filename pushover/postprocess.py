@@ -143,6 +143,11 @@ def validate_nsp_params(prm):
     if not isinstance(ts, (list, tuple)) or any(x not in ("fine_step", "arclength") for x in ts):
         errs.append("numerics.tail_strategies = %r: allowed entries are 'fine_step' and 'arclength' (or an empty list)" % (ts,))
     used.append(("numerics.tail_strategies", list(ts) if isinstance(ts, (list, tuple)) else ts, "used unless --tail is given"))
+    from . import performance as _PF                                       # C1-22
+    try:
+        used.append(("nsp.dc_rule", _PF.dc_rule(prm), "Damage Control limit (RC III; USER DECISION)"))
+    except ValueError as ex:
+        errs.append(str(ex))
     apd = str(n.get("alpha_pdelta_storey", "critical")).lower()            # C1-19
     if apd not in ("critical", "first"):
         errs.append("nsp.alpha_pdelta_storey = %r: allowed 'critical' (largest storey theta, default) or 'first' (storey 1, earlier builds)" % apd)

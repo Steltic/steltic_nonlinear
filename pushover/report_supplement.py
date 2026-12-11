@@ -349,6 +349,11 @@ def write(outdir, pkg, prm, runs, results, gravity_table, hinge_stats, elapsed_s
         H.append("<h3>Component acceptance at the target displacements</h3>")
         _rc = prm.get("_risk_category") or "I_II"
         H.append("<p>BPON structural performance levels — %s.</p>" % _PF.describe(_rc))
+        H.append('<p class="note">%s</p>' % BPON_SCOPE_NOTE)                                  # C1-21
+        if _rc == "III":                                                                    # C1-22
+            H.append('<p class="note">Damage Control limit rule: <b>%s</b> (nsp.dc_rule; USER DECISION). %s</p>'
+                     % (_PF.dc_rule(prm), "Lower of half-way IO-LS (ASCE 41-23 Table 2-1) and the backbone a point (Section 7.5.3.2.2), the conservative reading"
+                        if _PF.dc_rule(prm) == "lower_of_both" else "The backbone a point alone (Section 7.5.3.2.2, the nonlinear-procedure clause); half-way IO-LS where a backbone has no a point (braces)"))
         for lvl, acc in R["acc"].items():
             perf = _PF.level_for(_rc, lvl)                           # ASCE 41-23 Table 2-5 by Risk Category
             st = acc.get("status", "evaluated")
@@ -551,6 +556,13 @@ def _settings_item(prm, runs):
             % ("; ".join("%s = %s (%s)" % (k, v, how) for k, v, how in used) or "—", prm.get("_tail_strategies", "—"),
                prm.get("_tail_source", "—"), "; ".join(hv) or "—",
                next(iter(((r.get("halvings") or {}).get("max_consecutive") for r in runs.values())), 8)))
+
+
+# C1-21 (grounded: plan c1-SNL-001b q48, ASCE 41-23 Table 2-5 and its footnote): only the STRUCTURAL levels are evaluated
+BPON_SCOPE_NOTE = ("Scope: only the structural performance levels of the BPON (ASCE 41-23 Table 2-5) are evaluated here. "
+                   "The BPON also sets nonstructural performance levels at each hazard level (for BSE-2N they are deemed to be met "
+                   "through the ASCE 7 provisions for new nonstructural components); nonstructural components are outside this tool "
+                   "and must be addressed by the design of record.")
 
 
 def _site_item(prm, results):

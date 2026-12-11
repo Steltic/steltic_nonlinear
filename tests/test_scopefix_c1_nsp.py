@@ -39,3 +39,22 @@ def test_c1_19_governing_storey_lowers_mu_max_and_first_restores():
     prm2 = copy.deepcopy(prm); prm2["nsp"]["alpha_pdelta_storey"] = "middle"
     with pytest.raises(ValueError):
         PP.validate_nsp_params(prm2)
+
+
+def test_c1_22_dc_rule_option():
+    from pushover import performance as PF, postprocess as PP, hinge_models as HM
+    assert PF.dc_limit(0.01, 0.03, 0.015) == pytest.approx(0.015)                  # default: lower of both
+    assert PF.dc_limit(0.01, 0.03, 0.025) == pytest.approx(0.02)
+    assert PF.dc_limit(0.01, 0.03, 0.025, "a_point") == pytest.approx(0.025)       # a point alone
+    assert PF.dc_limit(0.01, 0.03, None, "a_point") == pytest.approx(0.02)         # no a point: half-way
+    prm = copy.deepcopy(HM.load_params())
+    assert PF.dc_rule(prm) == "lower_of_both"
+    prm["nsp"]["dc_rule"] = "a_point"; assert PF.dc_rule(prm) == "a_point"
+    prm["nsp"]["dc_rule"] = "halfway"
+    with pytest.raises(ValueError):
+        PP.validate_nsp_params(prm)
+
+
+def test_c1_21_bpon_scope_note():
+    from pushover import report_supplement as RS
+    assert "structural performance levels" in RS.BPON_SCOPE_NOTE and "nonstructural" in RS.BPON_SCOPE_NOTE
