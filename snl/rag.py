@@ -167,7 +167,13 @@ def _shape(data: dict, top_k: int, coll: str, max_chars: int = EXACT_MAX_CHARS) 
         res.append({"text": text, "source": str(h.get("source") or h.get("doc") or coll),
                     "section": str(h.get("section") or h.get("section_id") or ""), "title": str(h.get("title") or ""),
                     "page": h.get("page") or h.get("printed_label") or h.get("pdf_page"), "score": h.get("score"),
-                    "authoritative": bool(h.get("authoritative"))})
+                    "authoritative": bool(h.get("authoritative")),
+                    # B34: the ids the server returned, so a caller can check that the passage IS the provision it
+                    # asked for (rag_server.py passes `id` -- "spec-tbl:<doc>:<part>:<table id>:..." -- and `part`;
+                    # a raw corpus hit carries section_id / eq_id / table_id)
+                    "id": str(h.get("id") or ""), "part": str(h.get("part") or ""),
+                    "section_id": str(h.get("section_id") or ""), "eq_id": str(h.get("eq_id") or ""),
+                    "table_id": str(h.get("table_id") or "")})
     return res
 
 

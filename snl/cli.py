@@ -92,6 +92,9 @@ def cmd_run(a):
         return 3
     UD.print_warning(_ud, "every SNL analysis (pushover, NLRHA, DDM)")
     py = sys.executable
+    from pushover import acceptance_rounding as _AR                 # B29: the env carries it to every step (default unrounded)
+    _AR.set_decimals(getattr(a, "acceptance_decimals", None))
+    print(">> " + _AR.basis())
     env = dict(os.environ)
     if a.steltic_engine:
         env["STELTIC_ENGINE_DIR"] = os.path.abspath(a.steltic_engine)
@@ -206,6 +209,8 @@ def _hub(job):
 
 def cmd_report(a):
     from . import compare
+    from pushover import acceptance_rounding as _AR                 # B29
+    _AR.set_decimals(getattr(a, "acceptance_decimals", None))
     job = os.path.abspath(a.job)
     print(">> four analyses:", compare.build(job)); _hub(job)
 
@@ -217,8 +222,7 @@ def cmd_revise(a):
 
 def cmd_collect(a):
     from . import collect
-    r = collect.run(a.job, out_name=a.out, emit=collect.Emitter())
-    return 0 if r["ok"] else 2
+    return collect.cmd(a)
 
 
 def cmd_confirm(a):
@@ -260,6 +264,8 @@ def main(argv=None):
     r.add_argument("--only", nargs="*", choices=STEPS); r.add_argument("--skip", nargs="*", choices=STEPS)
     r.add_argument("--parallel", type=int, default=2); r.add_argument("--dt", type=float, default=0.01); r.add_argument("--integrator", default="hht", choices=["hht", "newmark"])
     r.add_argument("--n-records", type=int, default=11); r.add_argument("--site-class", default="D"); r.add_argument("--risk-category", choices=["I", "II", "III", "IV"])
+    from pushover import acceptance_rounding as _AR
+    _AR.add_argument(r)                                                                     # B29
     r.add_argument("--tail", choices=["auto", "fine_step", "arclength", "none"]); r.add_argument("--post-cap-ratio", type=float, help="tail-protocol rung 3 (disclosed modelling change)")
     r.add_argument("--no-block", action="store_true", help="DDM: do not write the ddm_analysis block into calc_package.json")
     r.add_argument("--plasticity", default=None, choices=["fibre", "fiber", "imk"], help="override plasticity (defaults: NSP fibre, NLRHA imk)")
@@ -298,7 +304,7 @@ def main(argv=None):
     mc.add_argument("--early-abort-nc", type=int, default=2, help="NLRHA: abandon suite after N NC records (product default 2)")
     mc.add_argument("--rigid-end-offset", type=float, default=None, help="HR DDM rigid end offset fraction")
     mc.add_argument("--no-rigid-end-offset", action="store_true")
-    p = sub.add_parser("report"); p.add_argument("job")
+    p = sub.add_parser("report"); p.add_argument("job"); _AR.add_argument(p)
     rs = sub.add_parser("revise", help="re-issue the reports with the standards corpus behind them: needs review.md "
                                        "from the Review tab, re-asks ASCE 7 / ASCE 41 / AISC 342 through RAG_API_URL, "
                                        "records every passage and replaces the placeholder wording with the citation")
@@ -307,6 +313,8 @@ def main(argv=None):
                                         "the standards corpus (RAG_API_URL) for this building and write hinge_params_collected.json; "
                                         "the analyses then run on cited values. Do this BEFORE `run`.")
     co.add_argument("job"); co.add_argument("--out", default="hinge_params_collected.json", help="file name written into the job folder")
+    from .collect import add_agent_args
+    add_agent_args(co)
     i = sub.add_parser("inspect"); i.add_argument("package"); i.add_argument("--out")
     cf = sub.add_parser("confirm", help="user-designed building (HR build-only): run the confirmation checks and, unless --check, "
                                         "write nl_basis.json so `run` may start (warnings on your own T1 / V / W do not block)")

@@ -670,12 +670,13 @@ def level_verdict(acc, perf):
         return False
     if st == NOT_EVALUATED:
         return None
+    from . import acceptance_rounding as AR                         # B29: unrounded unless --acceptance-decimals
     fcb = acc.get("ebf_brace_fc")                                   # NL-R2-22: force-controlled EBF braces
-    if fcb and (fcb.get("worst_DC") or {}).get(perf if perf in ("CP", "LS", "IO") else "LS", 0.0) > 1.0:
+    if fcb and not AR.dc_ok((fcb.get("worst_DC") or {}).get(perf if perf in ("CP", "LS", "IO") else "LS", 0.0)):
         return False
     v = (acc.get("worst_DC") or {}).get(perf)
     if v is None or (isinstance(v, float) and math.isnan(v)):
         return None
     if st is None and not acc.get("groups"):          # package written before the status field: empty = not evaluated
         return None
-    return bool(v <= 1.0)
+    return bool(AR.dc_ok(v))

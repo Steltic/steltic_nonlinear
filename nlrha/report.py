@@ -209,6 +209,8 @@ def write(outdir, pkg, ch16, prm, gm, results, acc, grav_table, grav_split, moda
     else:
         H.append("<tr><td>Mean transient story drift ≤ limit (vertically aligned points)</td><td>max mean %s vs limit %s %s</td><td>16.4.1.2 · 250</td></tr>" % (_pct(v.get("mean_drift_max")), _pct(acc["limits"]["mean_limit"]), _tag(v["mean_drift_ok"])))
     H.append("<tr><td>Deformation-controlled elements (mean vs CP · vs valid range b)</td><td>%s · %s</td><td>16.4.2.2 · 251</td></tr>" % (_tag(v["deformation_ok"], "CP ok", "CP exceeded"), _tag(v["valid_range_ok"], "within b", "beyond b")))
+    if (v.get("acceptance_rounding") or {}).get("decimals") is not None:        # B29: a practice setting, disclosed
+        H.append("<tr><td>Acceptance rounding (practice setting, not a 16.4 rule)</td><td>%s</td><td>--</td></tr>" % v["acceptance_rounding"]["basis"])
     x2 = v.get("FC_exception_2") or {}
     c39 = c3_9_setting(v)
     H.append("<tr><td>Force-controlled columns: " + ("axial force (flexure deformation-controlled: judged by 16.4.2.2); H1-1 with the transformed moments where flexure is force-controlled"
