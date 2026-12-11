@@ -143,6 +143,10 @@ def validate_nsp_params(prm):
     if not isinstance(ts, (list, tuple)) or any(x not in ("fine_step", "arclength") for x in ts):
         errs.append("numerics.tail_strategies = %r: allowed entries are 'fine_step' and 'arclength' (or an empty list)" % (ts,))
     used.append(("numerics.tail_strategies", list(ts) if isinstance(ts, (list, tuple)) else ts, "used unless --tail is given"))
+    apd = str(n.get("alpha_pdelta_storey", "critical")).lower()            # C1-19
+    if apd not in ("critical", "first"):
+        errs.append("nsp.alpha_pdelta_storey = %r: allowed 'critical' (largest storey theta, default) or 'first' (storey 1, earlier builds)" % apd)
+    used.append(("nsp.alpha_pdelta_storey", apd, "storey used for alpha_P-Delta in Eq. 7-34"))
     from . import column_fc as CFC, torsion as TOR
     try:
         CFC.settings(prm); TOR.mode(prm)
@@ -339,6 +343,35 @@ def _cm(basis, prm, n_stories, T1):
     return float(tab.get("Cm_other_3plus_stories", 1.0)), "Table 7-4 'Other' (system %r not recognised)" % sysname[:40]
 
 
+def storey_thetas(run, i, W=None):
+    """C1-19: storey stability coefficients theta_j = P_j Delta_j / (V_j h_j) at analysis step i of the push, with P_j the
+    NSP gravity at and above storey j (gravity_table_QG, else the level masses x g), V_j the storey shear of the lateral
+    pattern at that step (base shear x the pattern forces at and above storey j) and Delta_j the storey drift
+    displacement. [] where the record lacks the data."""
+    try:
+        su = [abs(float(x)) for x in run["rec"]["story_u"][i]]
+        hs = [float(h) for h in run["heights"]]
+        Vb = float(run["rec"]["V"][i])
+        pat = run.get("pattern") or {}
+        F = pat.get("F") or {}
+        keys = sorted(F, key=lambda k: float(k))
+        Fs = [abs(float(F[k])) for k in keys]
+        qg = list(run.get("gravity_table_QG") or [])
+        if len(qg) != len(su):
+            ms = pat.get("masses") or {}
+            qg = [float(ms[k]) * G_IN for k in sorted(ms, key=lambda k: float(k))]
+        if not (len(su) == len(hs) == len(Fs) == len(qg)) or Vb <= 0:
+            return []
+        out, prev = [], 0.0
+        sF = sum(Fs) or 1.0
+        for j in range(len(su)):
+            P = sum(qg[j:]); Vj = Vb * sum(Fs[j:]) / sF; d = abs(su[j] - prev); prev = su[j]
+            out.append(P * d / (Vj * hs[j]) if (Vj > 0 and hs[j] > 0) else 0.0)
+        return out
+    except (KeyError, IndexError, TypeError, ValueError):
+        return []
+
+
 # --------------------------------------------------------------------------- NSP target displacement
 def nsp_target(run, basis, prm, hazard_factor, site_class="D"):
     """ASCE 41-23 Eq. (7-29) target displacement for one hazard level (hazard_factor 1.0 = BSE-1N, 1.5 = BSE-2N).
@@ -398,7 +431,18 @@ def nsp_target(run, basis, prm, hazard_factor, site_class="D"):
     i_el = max(1, int(np.argmax(Varr >= 0.3 * max(V))))
     story1 = run["rec"]["story_u"][i_el][0]
     theta1 = QG * story1 / (V[i_el] * run["heights"][0]) if V[i_el] > 0 else 0.0
-    alpha_pd = -theta1                               # P-Delta slope ratio ~ -theta (first-storey stability coefficient)
+    # C1-19 (ASCE 41-23 Eq. 7-34 where-list, grounded: plan c1-SNL-001b q42 -- the negative slope ratio caused by P-Delta,
+    # no method prescribed): alpha_P-Delta = -(largest storey stability coefficient at the elastic step), default;
+    # nsp.alpha_pdelta_storey = "first" keeps the earlier first-storey value (disclosed)
+    thetas = storey_thetas(run, i_el, W)
+    pd_mode = str((prm.get("nsp") or {}).get("alpha_pdelta_storey", "critical")).lower()
+    if pd_mode == "first" or not thetas:
+        theta_pd, pd_story = theta1, 1
+    else:
+        pd_story = int(np.argmax(thetas)) + 1; theta_pd = max(thetas[pd_story - 1], theta1)
+    alpha_pd = -theta_pd                             # P-Delta slope ratio ~ -theta of the governing storey
+    pd_basis = ("-theta of storey %d (largest storey stability coefficient at the elastic step, %.4f; storey 1: %.4f)" % (pd_story, theta_pd, theta1)
+                if pd_mode != "first" else "-theta of storey 1 (nsp.alpha_pdelta_storey = first, earlier builds)")
     hl = (prm.get("nsp") or {}).get("hazard_levels") or {}
     SX1_bse2n = basis.SD1 * float(hl.get("BSE-2N", 1.5))
     lam = 0.8 if SX1_bse2n >= 0.6 else 0.2           # near-field factor on S_X1 for BSE-2N (Eq. 7-34)
@@ -419,6 +463,7 @@ def nsp_target(run, basis, prm, hazard_factor, site_class="D"):
     out.update(alpha2=alpha2, alpha2_basis=a2_basis, alpha_PDelta=alpha_pd, alpha_e=alpha_e, lambda_nf=lam,
                SX1_BSE2N=SX1_bse2n, mu_max=mu_max, nsp_permitted=permitted, nsp_strength_ok=bool(strength_ok),
                higher_modes=hm, nsp_status=nst, nsp_status_text=NSP_STATUS_TEXT[nst], theta_story1_elastic=theta1,
+               theta_storeys_elastic=thetas, alpha_PDelta_storey=pd_story, alpha_PDelta_basis=pd_basis,
                nsp_ok=bool(permitted and out["reached_target"]), target_shortfall=sf, target_status=tstat)
     return out
 

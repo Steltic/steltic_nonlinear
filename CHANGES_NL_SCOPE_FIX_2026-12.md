@@ -447,3 +447,10 @@ earlier plans named per item. Spec text is paraphrased only. C1-20 is done by th
   (16.2.2)" row: with a generic record set and no site disaggregation it reads OPEN ITEM (tectonic regime, magnitudes
   and distances not checked); with `nlrha hazard` it states the disaggregation ranking. Reported, not judged. Effect:
   none on results.
+- **C1-19 (ASCE 7-22 / ASCE 41-23 Eq. 7-34 alpha_P-Delta; grounded: plan c1-SNL-001b q42).** Default changed
+  (modelling correction, disclosed). alpha_P-Delta = minus the LARGEST storey stability coefficient at the elastic step
+  (theta_j = P_j Delta_j / (V_j h_j): NSP gravity at and above the storey, pattern storey shear, storey drift), not the
+  first storey's. `nsp.alpha_pdelta_storey = "first"` restores earlier builds; other values are rejected (B25). The NSP
+  table prints alpha_P-Delta, its storey and basis, alpha_2, lambda and alpha_e. Effect: alpha_P-Delta can only become
+  more negative, so mu_max can only fall and NSP permission (7.3.2.1 item 1) becomes harder; delta_t is unchanged.
+  Small for regular frames; larger for soft or flexible upper storeys (Ex20 most exposed).
