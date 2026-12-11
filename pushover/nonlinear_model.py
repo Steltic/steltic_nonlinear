@@ -1782,24 +1782,50 @@ class _Progress:
                  ("%.3f" % (V / Vmax)) if Vmax > 0 else "-", self.elapsed(), ("  " + extra) if extra else ""), flush=True)
 
 
-def _tail_recovery(an, rec, snapshot, roof, dof, dU0, umax, Vmax, strategies, verbose, progress=None):
+TAIL_BUDGET_S = 1800.0      # ex8fix2 (1): wall-clock budget of the whole escalation ladder per push direction (runtime guard)
+
+
+def tail_budget(prm):
+    """ex8fix2 (1): the wall-clock budget (s) of the descending-branch ladder for one push direction, from
+    numerics.tail_budget_s (default TAIL_BUDGET_S; 0 or null = no budget, the pre-fix behaviour). A runtime guard,
+    not a modelling change: hitting it leaves the tail as `lower_bound` (delta_u, mu_T and alpha_2 are lower-bound /
+    pre-peak values) and is disclosed in the report. Ex8 (fibre, EBF links at capping) needed 3-13 min per fine step."""
+    v = (prm.get("numerics") or {}).get("tail_budget_s", TAIL_BUDGET_S) if prm else TAIL_BUDGET_S
+    if v in (None, 0, 0.0, "none", "off"):
+        return None
+    v = float(v)
+    if v < 0:
+        raise ValueError("numerics.tail_budget_s must be >= 0 (0 or null = no budget), not %r" % (v,))
+    return v
+
+
+def _tail_recovery(an, rec, snapshot, roof, dof, dU0, umax, Vmax, strategies, verbose, progress=None, budget_s=None):
     """Descending-branch escalation ladder. Called only when the main push stopped on non-convergence
     BEFORE the curve fell to 0.8*Vmax. Each rung restarts from the last converged state:
       fine_step  -- displacement control with dU0/100 and a relaxed tolerance (1e-4, 200 iters)
       arclength  -- cylindrical arc-length integrator (handles the snap-through of the steep drop)
+    ex8fix2 (1): `budget_s` (None = unlimited) bounds the wall clock of the whole ladder; it is checked before every
+    analysis attempt, so the last attempt may overrun it by one step. When it runs out the ladder stops where it is
+    (tail status `lower_bound`, budget_hit = True).
     Returns a dict the bot can act on: needed / tried / captured / status / message."""
-    tail = dict(needed=True, tried=[], captured=False, status="lower_bound",
+    tail = dict(needed=True, tried=[], captured=False, status="lower_bound", budget_s=budget_s, budget_hit=False,
                 message="curve did not lose 20% of Vmax; delta_u and mu_T are lower bounds")
+    t_start = time.time()
+    def out_of_time():
+        if budget_s is not None and time.time() - t_start > budget_s:
+            tail["budget_hit"] = True
+            return True
+        return False
     def reached():
         return rec["V"][-1] <= 0.8 * Vmax or rec["u"][-1] >= umax
     tst = ("NormDispIncr", 1e-4, 200, 0)
     for strat in strategies:
-        if reached():
+        if reached() or out_of_time():
             break
         start_u, steps, fails = rec["u"][-1], 0, 0
         if strat == "fine_step":
             dU = dU0 / 100.0
-            while not reached() and fails < 6 and steps < 4000:
+            while not reached() and fails < 6 and steps < 4000 and not out_of_time():
                 integ = ("DisplacementControl", roof, dof, dU)
                 an.set(tst, ("KrylovNewton",), integ)
                 if ops.analyze(1) != 0:
@@ -1811,7 +1837,7 @@ def _tail_recovery(an, rec, snapshot, roof, dof, dU0, umax, Vmax, strategies, ve
                     progress("tail fine_step", steps, rec["u"][-1], rec["V"][-1], Vmax)
         elif strat == "arclength":
             s_arc = abs(dU0) / 20.0; back = 0          # B8: dU0 carries the push sense; the arc length is positive
-            while not reached() and fails < 6 and steps < 4000 and back < 20:
+            while not reached() and fails < 6 and steps < 4000 and back < 20 and not out_of_time():
                 integ = ("ArcLength", s_arc, 0.0)
                 an.set(tst, ("KrylovNewton",), integ)
                 if ops.analyze(1) != 0:
@@ -1826,13 +1852,18 @@ def _tail_recovery(an, rec, snapshot, roof, dof, dU0, umax, Vmax, strategies, ve
         else:
             continue
         tail["tried"].append(dict(strategy=strat, steps=steps, u_from=round(start_u, 2), u_to=round(rec["u"][-1], 2),
-                                  V_end=round(rec["V"][-1]), V_end_over_Vmax=round(rec["V"][-1] / Vmax, 3)))
+                                  V_end=round(rec["V"][-1]), V_end_over_Vmax=round(rec["V"][-1] / Vmax, 3),
+                                  stopped_by_budget=bool(tail["budget_hit"])))
         if verbose:
             print("[tail %s] %d steps, u %.2f -> %.2f in, V/Vmax %.3f" % (strat, steps, start_u, rec["u"][-1], rec["V"][-1] / Vmax))
     if rec["V"][-1] <= 0.8 * Vmax:
         tail.update(captured=True, status="captured", message="descending branch captured to 0.8*Vmax (delta_u valid)")
     elif rec["u"][-1] >= umax:
         tail.update(status="max_drift", message="reached the max roof drift before losing 20%; raise --max-drift to capture delta_u")
+    elif tail["budget_hit"]:
+        tail["message"] = ("descending-branch escalation stopped by its wall-clock budget (numerics.tail_budget_s = %.0f s) "
+                           "before the curve lost 20%% of Vmax; delta_u and mu_T are lower bounds" % budget_s)
+    tail["elapsed_s"] = round(time.time() - t_start, 1)
     return tail
 
 
@@ -1987,7 +2018,8 @@ def pushover(pkg, hinges, direction, loads, prm, max_roof_drift=0.08, dU0=None, 
         stop_reason += "; component rotation limit b reached (max theta_pl/b = %.2f)" % rec["b_ratio"][-1]
     elif stop_reason.startswith("solver") and not captured_main:
         if tail_strategies:
-            tail = _tail_recovery(an, rec, snapshot, roof, dof, sgn * dU0, umax, Vmax, tail_strategies, verbose, progress)
+            tail = _tail_recovery(an, rec, snapshot, roof, dof, sgn * dU0, umax, Vmax, tail_strategies, verbose, progress,
+                                  budget_s=tail_budget(prm))
             Vmax = max(Vmax, max(rec["V"]))
             if tail["captured"]:
                 stop_reason += "; descending branch recovered by %s" % "+".join(t["strategy"] for t in tail["tried"])

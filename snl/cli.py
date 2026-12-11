@@ -154,7 +154,7 @@ def cmd_run(a):
         return 1
     for s in steps:
         if s == "pushover":
-            cmd = [py, "-m", "pushover", "run", job] + site + params + route_args + (["--two-period"] if a.target == "code" else []) + (["--tail", a.tail] if a.tail else []) + (["--post-cap-ratio", str(a.post_cap_ratio)] if a.post_cap_ratio else [])
+            cmd = [py, "-m", "pushover", "run", job] + site + params + route_args + (["--two-period"] if a.target == "code" else []) + (["--tail", a.tail] if a.tail else []) + (["--post-cap-ratio", str(a.post_cap_ratio)] if a.post_cap_ratio else []) + (["--tail-budget-s", str(a.tail_budget_s)] if getattr(a, "tail_budget_s", None) is not None else [])
             plast = a.plasticity if a.plasticity else "fibre"
             nseg = a.member_nseg if a.member_nseg is not None else (4 if plast == "fibre" else 1)
             cmd += ["--plasticity", plast, "--member-nseg", str(nseg)]
@@ -357,7 +357,7 @@ def main(argv=None):
     r.add_argument("--n-records", type=int, default=11); r.add_argument("--site-class", default="D"); r.add_argument("--risk-category", choices=["I", "II", "III", "IV"])
     from pushover import acceptance_rounding as _AR
     _AR.add_argument(r)                                                                     # B29
-    r.add_argument("--tail", choices=["auto", "fine_step", "arclength", "none"]); r.add_argument("--post-cap-ratio", type=float, help="tail-protocol rung 3 (disclosed modelling change)")
+    r.add_argument("--tail", choices=["auto", "fine_step", "arclength", "none"]); r.add_argument("--tail-budget-s", type=float, help="pushover: wall-clock budget (s) of the descending-branch escalation per direction (default 1800; 0 = none)"); r.add_argument("--post-cap-ratio", type=float, help="tail-protocol rung 3 (disclosed modelling change)")
     r.add_argument("--no-block", action="store_true", help="DDM: do not write the ddm_analysis block into calc_package.json")
     r.add_argument("--plasticity", default=None, choices=["fibre", "fiber", "imk"], help="override plasticity (defaults: NSP fibre, NLRHA imk)")
     r.add_argument("--member-nseg", type=int, default=None, help="member subdivisions (default 4 fibre / 1 imk)")
