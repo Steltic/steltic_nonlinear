@@ -1266,10 +1266,14 @@ class GMNIAModel:
         from .loads import beam_udl
         total = 0.0
         for e in self.elems:
-            if e["kind"] != "beam" or e.get("rigid_stub"):
+            # F5 (integration 2026-12): the rigid end stubs carry their share too (they were skipped: the stub lengths'
+            # load, about 8 % of a beam with 5 % end offsets, was lost), and every element takes the tributary width at
+            # its true mid-point along the member (_frac), not the equal-division position s / nseg.
+            if e["kind"] != "beam":
                 continue
             m = self.nm.by_tag()[e["mtag"]] if not hasattr(self, "_bt") else self._bt[e["mtag"]]
-            w = beam_udl(self.cfg, self.nm, pres, m, e["s"], e.get("nseg", self.nsub_beam), fD, fL, fLr)
+            s_frac = (0.5 * (self._frac(m, e["n1"]) + self._frac(m, e["n2"]))) if ("n1" in e and "n2" in e) else None
+            w = beam_udl(self.cfg, self.nm, pres, m, e["s"], e.get("nseg", self.nsub_beam), fD, fL, fLr, s_frac=s_frac)
             if w:
                 ops.eleLoad("-ele", e["tag"], "-type", "-beamUniform", 0.0, -w, 0.0)
                 total += w * e["L"]

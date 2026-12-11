@@ -238,9 +238,11 @@ def roof_uplift_pressures(cfg, model, uplift):
     return qh, out
 
 
-def beam_udl(cfg, nm, pres, member, seg_index, nseg, fD, fL, fLr):
+def beam_udl(cfg, nm, pres, member, seg_index, nseg, fD, fL, fLr, s_frac=None):
     """kip/in on sub-element seg_index (0..nseg-1) of a grid beam -- LEGACY two-way 45-degree tributary, used only
-    when hr_gravity_geometry is unavailable (NL-R2-03: it ignores one-way decks / infill and overloads such beams)."""
+    when hr_gravity_geometry is unavailable (NL-R2-03: it ignores one-way decks / infill and overloads such beams).
+    s_frac (F5, integration 2026-12): the element's mid-point as a fraction of the member length; when given it replaces
+    the equal-division position from seg_index / nseg (rigid end stubs and unequal fibre segments)."""
     from . import portal_adapter as PA
     if PA.is_portal(cfg):
         return PA.portal_beam_udl(cfg, nm, member, seg_index, nseg, fD, fL, fLr)
@@ -266,7 +268,10 @@ def beam_udl(cfg, nm, pres, member, seg_index, nseg, fD, fL, fLr):
     wclad = fD * clad * th / 12000.0 if (clad and nb == 1) else 0.0
     x1, y1, _ = nm.nodes[member.n1]; x2, y2, _ = nm.nodes[member.n2]
     L = ((x2 - x1) ** 2 + (y2 - y1) ** 2) ** 0.5
-    s0 = L * seg_index / nseg; s1 = L * (seg_index + 1) / nseg; smid = 0.5 * (s0 + s1)
+    if s_frac is not None:
+        smid = L * min(max(float(s_frac), 0.0), 1.0)
+    else:
+        s0 = L * seg_index / nseg; s1 = L * (seg_index + 1) / nseg; smid = 0.5 * (s0 + s1)
     width_in = min(smid, L - smid, wcap)
     return nb * p * (width_in / 12.0) / 12000.0 + wclad
 
