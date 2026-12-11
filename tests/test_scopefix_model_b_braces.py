@@ -104,7 +104,7 @@ def test_round_and_w_physical_theory_brace_buckles(sec, key):
     assert h.get("form") == "physical_theory" and stats["brace_physical_theory"] == 1
     assert stats["brace_physical_theory_%s" % ("round" if key == "round_hss" else "W")] == 1
     assert 0.9 < P[2] / s.Pye_kip < 1.15                                   # tension yield at Fye A
-    assert 0.8 < -P[-1] / s.Pcre_kip < 1.15                                # first buckling near 1.14 Fcre A (weak axis)
+    assert 0.8 < -P[-1] / s.Pcre_kip < 1.15                                # first buckling near P_CE = Fcre A (weak axis)
     assert -P[-2] < 0.9 * -P[-1]                                           # post-buckling compression strength degrades
 
 

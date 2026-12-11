@@ -574,7 +574,10 @@ def write(outdir, pkg, ch16, prm, gm, results, acc, grav_table, grav_split, moda
         H.append('<p class="note">Buckling braces (AISC 342-22 Table C3.4): Q<sub>u</sub> is the TOTAL axial deformation the brace monitor records; the CP limit shown is '
                  '&Delta;<sub>y</sub> + the Table C3.4 value because IO / LS / CP are PLASTIC axial deformations (C3.4a.1.b: plastic = total &minus; &Delta;<sub>y</sub>, '
                  '&Delta;<sub>y</sub> = &Delta;<sub>C</sub> / &Delta;<sub>T</sub> by Eqs. C3-2 / C3-1); the valid range b is the modelling parameter d = n&Delta;, a TOTAL '
-                 'deformation (brace_axial.acceptance_measure = "total" restores the pre-2026-12-11 comparison).</p>')
+                 'deformation (brace_axial.acceptance_measure = "total" restores the pre-2026-12-11 comparison). Basis of &Delta; (user decision 2026-12-11): '
+                 '&Delta;<sub>C</sub> = P<sub>CE</sub>L<sub>c</sub>/(EA<sub>g</sub>) with P<sub>CE</sub> by AISC 360 Chapter E at F<sub>ye</sub>, the backbone buckling at P<sub>CE</sub>; '
+                 'where the work-point element is longer than L<sub>c</sub>, its elastic part P<sub>CE</sub>L/(EA<sub>g</sub>) is subtracted and the plastic '
+                 'allowances stay in &Delta;<sub>C</sub> units (not scaled by L/L<sub>c</sub>).</p>')
     H.append("<table><tr><th>Group</th><th>Section</th><th>elev. (in)</th><th>n</th><th>Q<sub>u</sub></th><th>CP limit</th><th>b (valid range)</th><th>D/C CP</th><th>D/C valid</th></tr>")
     for r in acc["deformation_groups"]:
         if r["kind"] == "brace":

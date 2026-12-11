@@ -813,10 +813,9 @@ User decision (2026-12-11): keep ruling 7, remove ruling B, finalise the reposit
   - The NLRHA CP D/C falls, but its valid-range check (b = n Delta, total) already sat at the old CP value, so the
     NLRHA brace verdict is essentially unchanged.
   - Braces in the legacy ASCE 41-17 placeholder mode are not changed.
-- Open item, found and NOT changed (pre-existing; for the user): the Table C3.4 multiples and the backbone use the
-  model's Delta_c = Pcre L / (E A), not Eq. C3-2's P_CE Lc / (E Ag). Pcre includes `Pcr_expected_factor` (placeholder
-  1.14), and L is the work-point length. Where the factor exceeds 1.0 or L exceeds Lc, the modelling parameter d and
-  the IO / LS / CP values are larger than the specification's (on the unconservative side).
+- Open item, found at first and NOT changed in this commit (pre-existing): the Table C3.4 multiples and the backbone
+  used the model's Delta_c = Pcre L / (E A), not Eq. C3-2's P_CE Lc / (E Ag). Pcre included `Pcr_expected_factor`
+  (placeholder 1.14), and L was the work-point length. Resolved by the user decision in section C below.
 - P2 (replay of the HR static beam loads as the gravity source): NOT added. It is not S/M. It needs:
   - parsing the model_static.py load channels (dead, floor live, roof live);
   - mapping them onto every nonlinear sub-element form, including condensed loads on released beams;
@@ -826,3 +825,46 @@ User decision (2026-12-11): keep ruling 7, remove ruling B, finalise the reposit
   - the dynamic gravity solve.
   The repository already applies tributary member gravity (model-a B3, ON). Listed as an open item.
 - Tests: `tests/test_final_brace_measure.py`.
+
+### C. Buckling-brace Delta on the Eq. C3-2 / C3-1 basis (user decision)
+
+- User decision 2026-12-11, relayed by Admin, verbatim: "Yes, use Eq. C3-2".
+- Grounding: plan nlfinal-002 (AISC 342-22 C3.4a.1.b and Eqs. C3-1 / C3-2, pdf 66-67, printed 34-35; C3.3a.1, pdf 64;
+  Table C3.4, pdf 70-71, printed 38-39). F2.3 of AISC 341-22: plan hr-ex30-n1-HR-W1 q97 (pdf 123, printed 9.1-69).
+- `pushover/hinge_models.brace_spec`:
+  - P_CE = Fcre Ag, AISC 360 Chapter E with Fye on Lc (C3.3a.1). The hysteretic backbone buckles at P_CE.
+  - Delta_C = P_CE Lc / (E Ag) (Eq. C3-2) and Delta_T = T_CE Lc / (E Ag) (Eq. C3-1), T_CE = Fye Ag. Tensile rupture
+    with Fue is not evaluated (disclosed, as before).
+  - Every Table C3.4 multiple is now of Delta_C / Delta_T: d, IO, LS, CP and the backbone plateau a.
+  - New BraceSpec fields: DeltaC, DeltaT, Lc_in, Pc_cl_kip.
+- `Pcr_expected_factor`: REMOVED from `pushover/hinge_params.json`. If a parameter file still supplies it, it is
+  ignored and a flag says so. Why: no provision grounds a factor on the buckling force that defines Delta or the
+  backbone; C3.3a.1 defines P_CE from Chapter E with Fye. The 1/0.877 factor stays only where AISC 341-22 F2.3 defines
+  it: the expected brace compression strength of the capacity-limited analyses, min(Ry Fy Ag, Fne Ag / 0.877). That is
+  the force the 16.4.2.1 Exception 2 column mechanism bound now uses (`nlrha/acceptance.py`, Pc_cl_kip). It was
+  1.14 Fcre A, uncapped.
+- Work point versus Lc:
+  - The truss spans the work-point length L and keeps E Ag / L. Its elastic deformation at P_CE is P_CE L / (E Ag).
+    That is what is subtracted to obtain the plastic deformation that IO / LS / CP bound (C3.4a.1.b).
+  - The plastic allowances stay in Delta_C (Lc) units and are NOT scaled by L / Lc. Scaling up would credit the elastic
+    length beyond Lc with plastic capacity.
+  - Hence total d in the model = elastic part + (n - 1) Delta_C, and the total limits = elastic part + table value.
+  - With L = Lc these are exactly the printed n Delta_C and Delta_C + table value.
+  - Disclosed in the brace flags, the NSP supplement note, the NLRHA report note and both READMEs.
+- Effect on results:
+  - Brace compression force on the backbone: -12.3 % (1/1.14). Brace force demands on columns, beams and connections
+    in the NSP / NLRHA fall accordingly.
+  - Compression d and IO / LS / CP fall by the same 1/1.14 where L = Lc, and further by Lc / L where L > Lc.
+    Tension allowances fall by Lc / L where L > Lc and are unchanged where L = Lc.
+  - Brace D/C (IO / LS / CP and valid range): up, in compression always and in tension where L > Lc. Verdicts of
+    braced frames analysed before this commit must be re-run.
+  - Exception 2 column bound: F2.3 force, about the same as before for slender braces (1/0.877 = 1.140) and lower for
+    stocky braces where Ry Fy Ag governs.
+  - The legacy ASCE 41-17 placeholder mode also loses the 1.14 on Pcre and dc (still reported UNVERIFIED).
+- Not changed: the shipped example parameter files (`examples/Ex22_SMF/hinge_params_ex22_aisc342.json` and
+  `hinge_params_used.json` outputs) still carry the old key. They are reference material; the key is ignored and
+  flagged when read.
+- Tests (`tests/test_final_brace_measure.py`, three new):
+  - known P_CE / Lc with a work point of 300 in and Lc of 220 in;
+  - independence from Pcr_expected_factor (absent, 1.0, 1.14 and 1.3);
+  - L = Lc reproduces the printed values, and L = 1.5 Lc keeps the plastic allowances.

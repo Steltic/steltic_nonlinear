@@ -157,6 +157,15 @@ ordinates to the NSP and the NLRHA.
   - Options: `"informative"`, the default of runs at 60c97e20 / c86cb29, which scored C3-9 as informative; `"verdict"`,
     the H1-1 form.
 
+- **Buckling braces, Table C3.4 (final 2026-12-11).** Q<sub>u</sub> is the TOTAL axial deformation the monitor records;
+  CP is judged on the plastic deformation (C3.4a.1.b), so the CP limit shown is the elastic part + the table value; the
+  valid range b is d (total). Δ is Δ<sub>C</sub> = P<sub>CE</sub>L<sub>c</sub>/(EA<sub>g</sub>) (Eq. C3-2) /
+  Δ<sub>T</sub> = T<sub>CE</sub>L<sub>c</sub>/(EA<sub>g</sub>) (Eq. C3-1), P<sub>CE</sub> by AISC 360 Chapter E at
+  F<sub>ye</sub> (user decision "Yes, use Eq. C3-2"); the hysteretic backbone buckles at P<sub>CE</sub>, and
+  `Pcr_expected_factor` no longer exists (ignored and flagged if supplied). A work-point element longer than
+  L<sub>c</sub> keeps EA<sub>g</sub>/L; its elastic part P<sub>CE</sub>L/(EA<sub>g</sub>) is subtracted and the plastic
+  allowances are not scaled by L/L<sub>c</sub>. The 16.4.2.1 Exception 2 mechanism bound uses the AISC 341-22 F2.3
+  expected compression min(R<sub>y</sub>F<sub>y</sub>A<sub>g</sub>, F<sub>ne</sub>A<sub>g</sub>/0.877).
 - **16.4.1.1 items 4 and 6 per record (C1-11, C1-12).** A record whose gravity-beam shear-connection rotation (its
   peak storey drift below the beam level) exceeds `gravity_system.connection_rotation_capacity_rad` is an unacceptable
   response; with no capacity supplied item 4 is reported NOT EVALUATED. For h<sub>n</sub> > 240 ft a record whose

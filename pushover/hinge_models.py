@@ -517,9 +517,9 @@ class BraceSpec:
     KL_r: float
     Fye_ksi: float
     Pye_kip: float         # expected tension yield  = A*Fye
-    Pcre_kip: float        # expected buckling      = 1.14*Fcre*A
-    dT: float              # elongation at Pye      = Pye*L/(E*A)
-    dc: float              # shortening at Pcre     = Pcre*L/(E*A)
+    Pcre_kip: float        # expected buckling P_CE = Fcre*A (AISC 342-22 C3.3a.1: Chapter E with Fye; final 2026-12-11)
+    dT: float              # model elongation at Pye  = Pye*L/(E*A), L = element (work-point) length
+    dc: float              # model shortening at Pcre = Pcre*L/(E*A)
     a_c: float; b_c: float; c_c: float          # compression backbone (in)
     a_t: float; b_t: float; c_t: float          # tension backbone (in)
     IO: float; LS: float; CP: float             # governing (compression) acceptance, in
@@ -530,8 +530,12 @@ class BraceSpec:
     # TOTAL axial deformation, so "plastic" limits are stored shifted by the yield axial deformation Delta_y of AISC
     # 342-22 Eqs. C3-1 / C3-2 (Delta_p = total - Delta_y), the modelling range b_c / b_t (Table C3.4 d) stays total.
     acceptance_measure: str = "total"
-    dy_c_acc: float = 0.0        # Delta_C = P_CE Lc / (E Ag), Eq. C3-2 (in)
-    dy_t_acc: float = 0.0        # Delta_T = T_CE Lc / (E Ag), Eq. C3-1 (in)
+    dy_c_acc: float = 0.0        # elastic part subtracted in compression: P_CE L / (E Ag) over the element length (in)
+    dy_t_acc: float = 0.0        # elastic part subtracted in tension:     T_CE L / (E Ag) (in)
+    DeltaC: float = 0.0          # Table C3.4 unit, Eq. C3-2: P_CE Lc / (E Ag) (in)  -- user decision 2026-12-11
+    DeltaT: float = 0.0          # Table C3.4 unit, Eq. C3-1: T_CE Lc / (E Ag) (in)
+    Lc_in: float = 0.0           # Lc of Eqs. C3-1 / C3-2 (the buckling length used for KL/r)
+    Pc_cl_kip: float = 0.0       # AISC 341-22 F2.3 expected compression (capacity-limited): min(Ry Fy Ag, Fne Ag / 0.877)
     # duck-typing for the hinge-based post-processing (theta_y / a_pl / b_pl used by acceptance + b-limit)
     @property
     def theta_y(self): return self.dc
@@ -567,10 +571,24 @@ def brace_spec(section: str, L_in: float, prm: dict, Lc_in: float = None, tag=No
     KLr = (Lc_in if Lc_in else bp["K_effective"] * L_in) / r
     Fe = math.pi ** 2 * E_KSI / KLr ** 2
     Fcre = (0.658 ** (Fye / Fe)) * Fye if KLr <= 4.71 * math.sqrt(E_KSI / Fye) else 0.877 * Fe     # AISC 360 E3 form with Fye
-    Pye = A * Fye; Pcre = bp["Pcr_expected_factor"] * Fcre * A
+    # Final 2026-12-11 (user decision, verbatim: "Yes, use Eq. C3-2"): the buckling force of the backbone is P_CE, AISC
+    # 360 Chapter E with Fye (AISC 342-22 C3.3a.1, grounded nlfinal-002 q7), and the Table C3.4 deformation unit is
+    # Delta_C = P_CE Lc / (E Ag) (Eq. C3-2) / Delta_T = T_CE Lc / (E Ag) (Eq. C3-1), T_CE = Fye Ag (tensile yielding;
+    # net-section rupture with Fue not evaluated) (grounded nlfinal-002 q2/q5, pdf 66-67). brace_axial.Pcr_expected_factor
+    # (the old 1.14 placeholder) no longer enters the backbone or any deformation; it is ignored and the flag says so.
+    # The 1/0.877 factor survives only where AISC 341-22 F2.3 defines it: the expected brace compression strength of the
+    # capacity-limited analyses (Pc_cl_kip, used by the 16.4.2.1 Exception 2 mechanism bound; grounded hr-ex30-n1-HR-W1
+    # q97, pdf 123, printed 9.1-69: the lesser of Ry Fy Ag and Fne Ag / 0.877, Fne by Chapter E with Ry Fy).
+    Pye = A * Fye; Pcre = Fcre * A; Pc_cl = min(Pye, Fcre * A / 0.877)
+    Lc = KLr * r
     k = E_KSI * A / L_in
-    dT, dc = Pye / k, Pcre / k
+    dT, dc = Pye / k, Pcre / k                                 # model yield deformations over the element length L
+    DeltaC, DeltaT = Pcre * Lc / (E_KSI * A), Pye * Lc / (E_KSI * A)      # Eqs. C3-2 / C3-1 (Table C3.4 unit)
     flags = []
+    if bp.get("Pcr_expected_factor") not in (None, 1, 1.0):
+        flags.append("brace_axial.Pcr_expected_factor = %s IGNORED (final 2026-12-11, user decision 'use Eq. C3-2'): the backbone "
+                     "buckles at P_CE = Fcre Ag (AISC 342-22 C3.3a.1); 1/0.877 is used only for the AISC 341-22 F2.3 capacity-"
+                     "limited brace force" % bp.get("Pcr_expected_factor"))
     if bp.get("mode") == "table_C3_4":
         # AISC 342-22 Table C3.4 rectangular HSS: n expressions; d = n*delta; f residual; IO/LS/CP as printed.
         lam_hd_coef = float(bp.get("lambda_hd_coef", 0.65))  # D1.1a Case 2 walls of rect. HSS
@@ -595,19 +613,27 @@ def brace_spec(section: str, L_in: float, prm: dict, Lc_in: float = None, tag=No
         if div != 1.0:
             flags.append("tension-only bracing: Table C3.4 values divided by 2.0 (note [d])")
         # Map C3.4 (d,f) to Hysteretic: brief post-buckling plateau then residual at total d = n*delta.
+        # Final 2026-12-11 (user decision "Yes, use Eq. C3-2"): every Table C3.4 multiple is of Delta_C / Delta_T
+        # (Eqs. C3-2 / C3-1, on Lc). WORK-POINT vs Lc: the truss spans the element (work-point) length L and keeps its
+        # elastic stiffness E Ag / L, so its elastic deformation at P_CE is dc = P_CE L / (E Ag) (= Delta_C when L = Lc).
+        # The PLASTIC deformation (what Table C3.4 IO / LS / CP bound, C3.4a.1.b) is length-independent: it is taken in
+        # Delta_C units and added to the element's elastic part. Hence total d in the model = dc + (n Delta_C - Delta_C),
+        # the plateau a = a_plateau Delta_C, and the acceptance limits (total) = dc + plastic limit; with L = Lc these are
+        # exactly the specification's n Delta_C and Delta_C + limit. The plastic part is never scaled by L / Lc
+        # (scaling up would credit elastic length with plastic capacity).
         a_plateau = float(bp["compression"].get("a_plateau_over_dc", 0.05))
-        a_c = a_plateau * dc
-        b_c = n_c * dc / div
+        a_c = a_plateau * DeltaC
+        b_c = dc + max(n_c * DeltaC / div - DeltaC, 0.0)
         c_c = sc["f"]
-        a_t = float(bp["tension"].get("a_plateau_over_dT", 0.05)) * dT
-        b_t = n_t * dT / div
+        a_t = float(bp["tension"].get("a_plateau_over_dT", 0.05)) * DeltaT
+        b_t = dT + max(n_t * DeltaT / div - DeltaT, 0.0)
         c_t = st_["f"]
-        IO = sc["IO_over"] * dc / div
-        LS = sc["LS_frac_of_n"] * n_c * dc / div
-        CP = sc["CP_frac_of_n"] * n_c * dc / div
-        IO_t = st_["IO_over"] * dT / div
-        LS_t = st_["LS_frac_of_n"] * n_t * dT / div
-        CP_t = st_["CP_frac_of_n"] * n_t * dT / div
+        IO = sc["IO_over"] * DeltaC / div
+        LS = sc["LS_frac_of_n"] * n_c * DeltaC / div
+        CP = sc["CP_frac_of_n"] * n_c * DeltaC / div
+        IO_t = st_["IO_over"] * DeltaT / div
+        LS_t = st_["LS_frac_of_n"] * n_t * DeltaT / div
+        CP_t = st_["CP_frac_of_n"] * n_t * DeltaT / div
         PS.mark_used(prm, "brace_axial")
         if IO > LS: IO = LS                                    # Table C3.4 note [g] (on the plastic values)
         if IO_t > LS_t: IO_t = LS_t
@@ -625,14 +651,13 @@ def brace_spec(section: str, L_in: float, prm: dict, Lc_in: float = None, tag=No
         measure = str(bp.get("acceptance_measure", "plastic")).strip().lower()
         if measure not in ("plastic", "total"):
             raise ValueError("brace_axial.acceptance_measure must be 'plastic' or 'total', not %r" % measure)
-        Lc_acc = KLr * r
-        dyC, dyT = Fcre * Lc_acc / E_KSI, Fye * Lc_acc / E_KSI      # Eqs. C3-2 / C3-1 (Ag cancels)
+        dyC, dyT = dc, dT                    # the element's elastic part at P_CE / T_CE (= Delta_C / Delta_T when L = Lc)
         if measure == "plastic":
             IO, LS, CP = dyC + IO, dyC + LS, dyC + CP
             IO_t, LS_t, CP_t = dyT + IO_t, dyT + LS_t, dyT + CP_t
-            flags.append("Table C3.4 IO/LS/CP on the PLASTIC axial deformation (C3.4a.1.b): limits = Delta_y + Table value, "
-                         "Delta_C %.3f in / Delta_T %.3f in (Eqs. C3-2 / C3-1, Lc %.0f in); modelling range d = n Delta (total)"
-                         % (dyC, dyT, Lc_acc))
+            flags.append("Table C3.4 on the Eq. C3-2 / C3-1 basis: Delta_C %.3f in / Delta_T %.3f in (P_CE %.0f kip, Lc %.0f in); IO/LS/CP on "
+                         "the PLASTIC axial deformation (C3.4a.1.b) = recorded total - elastic part %.3f / %.3f in over the element "
+                         "length %.0f in; modelling range d = elastic part + (n - 1) Delta (total)" % (DeltaC, DeltaT, Pcre, Lc, dyC, dyT, L_in))
         else:
             flags.append("brace_axial.acceptance_measure = total: Table C3.4 plastic limits compared with the TOTAL axial "
                          "deformation (conservative; not the C3.4a.1.b measure)")
@@ -641,7 +666,8 @@ def brace_spec(section: str, L_in: float, prm: dict, Lc_in: float = None, tag=No
         return BraceSpec("brace", section, L_in, A, r, KLr, Fye, Pye, Pcre, dT, dc,
                          a_c=a_c, b_c=b_c, c_c=c_c, a_t=a_t, b_t=b_t, c_t=c_t,
                          IO=IO, LS=LS, CP=CP, IO_t=IO_t, LS_t=LS_t, CP_t=CP_t,
-                         slenderness_class=cls, flags=tuple(flags), acceptance_measure=measure, dy_c_acc=dyC, dy_t_acc=dyT)
+                         slenderness_class=cls, flags=tuple(flags), acceptance_measure=measure, dy_c_acc=dyC, dy_t_acc=dyT,
+                         DeltaC=DeltaC, DeltaT=DeltaT, Lc_in=Lc, Pc_cl_kip=Pc_cl)
     sl, st = 4.2 * math.sqrt(E_KSI / Fye), 2.1 * math.sqrt(E_KSI / Fye)
     cS, cK = bp["compression"]["slender"], bp["compression"]["stocky"]
     if KLr >= sl: w, cls = 1.0, "slender"
@@ -650,14 +676,14 @@ def brace_spec(section: str, L_in: float, prm: dict, Lc_in: float = None, tag=No
     def mix(key): return cK[key] + w * (cS[key] - cK[key])
     tp = bp["tension"]
     PS.mark_used(prm, "brace_axial", ["mode (legacy ASCE 41-17 Table 9-8 stocky/slender form; AISC 342-22 Table C3.4 needs mode=table_C3_4)"])
-    flags = ["brace backbone is a PLACEHOLDER (ASCE 41-17 Table 9-8 form) -- verify against AISC 342-22",
-             "HSS local slenderness (b/t) not checked: aisc_shapes.csv carries no wall thickness for HSS"]
+    flags = flags + ["brace backbone is a PLACEHOLDER (ASCE 41-17 Table 9-8 form) -- verify against AISC 342-22",
+                     "HSS local slenderness (b/t) not checked: aisc_shapes.csv carries no wall thickness for HSS"]
     return BraceSpec("brace", section, L_in, A, r, KLr, Fye, Pye, Pcre, dT, dc,
                      a_c=mix("a_over_dc") * dc, b_c=mix("b_over_dc") * dc, c_c=mix("c"),
                      a_t=tp["a_over_dT"] * dT, b_t=tp["b_over_dT"] * dT, c_t=tp["c"],
                      IO=mix("IO_over_dc") * dc, LS=mix("LS_over_dc") * dc, CP=mix("CP_over_dc") * dc,
                      IO_t=tp["IO_over_dT"] * dT, LS_t=tp["LS_over_dT"] * dT, CP_t=tp["CP_over_dT"] * dT,
-                     slenderness_class=cls, flags=tuple(flags))
+                     slenderness_class=cls, flags=tuple(flags), DeltaC=DeltaC, DeltaT=DeltaT, Lc_in=Lc, Pc_cl_kip=Pc_cl)
 
 
 def make_brace_material(tag: int, b: BraceSpec, prm: dict):

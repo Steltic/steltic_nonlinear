@@ -695,7 +695,9 @@ def mechanism_axial_bounds(pkg, hinges_meta, specs, prm, plasticity=None):
                 if hasattr(s, "omega"):                              # BRB: AISC 342 C3.3 adjusted strengths
                     Nt = s.omega * s.Pye_kip; Nc = s.beta * s.omega * s.Pye_kip
                 else:                                                # AISC 341-22 F2.3 (a) expected / (b) post-buckling
-                    Nt = h_t * s.Pye_kip; Nc = s.Pcre_kip * (0.3 if analysis == "b" else 1.0)
+                    # final 2026-12-11: the F2.3 expected compression min(Ry Fy Ag, Fne Ag / 0.877) (hr-ex30-n1-HR-W1 q97,
+                    # pdf 123), no longer the backbone buckling force (now P_CE = Fcre Ag, AISC 342-22 C3.3a.1)
+                    Nt = h_t * s.Pye_kip; Nc = (getattr(s, "Pc_cl_kip", 0.0) or s.Pcre_kip) * (0.3 if analysis == "b" else 1.0)
                 dz = (pn[2] - pm[2]) / L
                 out.append((t, (lambda d, Nt=Nt, Nc=Nc, p=p_bt, dz=dz:
                                 (Nt if (p[0] * d[0] + p[1] * d[1]) > 1e-9 else (-Nc if (p[0] * d[0] + p[1] * d[1]) < -1e-9 else 0.0)) * dz)))

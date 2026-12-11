@@ -104,7 +104,15 @@ in the job copy. The schema (`"schema": "ASCE41-23/AISC342-22"`, see the file's 
   deformation (the backbone and the valid range b); IO / LS / CP are PLASTIC axial deformations, judged as total − Δy
   with Δy = Δ<sub>C</sub> / Δ<sub>T</sub> of Eqs. C3-2 / C3-1 (P<sub>CE</sub> = F<sub>cre</sub>A<sub>g</sub>,
   T<sub>CE</sub> = F<sub>ye</sub>A<sub>g</sub>, L<sub>c</sub>). The reported limits are Δy + the table value because the
-  monitors record the total deformation. The NSP also fails a level where a brace passes d at δ<sub>t</sub>
+  monitors record the total deformation. Basis of Δ (user decision 2026-12-11, "Yes, use Eq. C3-2"): every Table C3.4
+  multiple (d, IO, LS, CP, the backbone plateau) is of Δ<sub>C</sub> = P<sub>CE</sub>L<sub>c</sub>/(EA<sub>g</sub>) /
+  Δ<sub>T</sub> = T<sub>CE</sub>L<sub>c</sub>/(EA<sub>g</sub>), and the backbone buckles at P<sub>CE</sub>.
+  `Pcr_expected_factor` is removed from the template and ignored if supplied (flagged); 1/0.877 remains only in the
+  AISC 341-22 F2.3 capacity-limited brace force (min(R<sub>y</sub>F<sub>y</sub>A<sub>g</sub>, F<sub>ne</sub>A<sub>g</sub>/0.877)) used for
+  the column mechanism bound. Where the work-point element length L differs from L<sub>c</sub>, the truss keeps
+  EA<sub>g</sub>/L, its elastic part P<sub>CE</sub>L/(EA<sub>g</sub>) is subtracted, and the plastic allowances stay in
+  Δ<sub>C</sub> units on L<sub>c</sub> (not scaled by L/L<sub>c</sub>): d (total) = elastic part + (n − 1)Δ, limits =
+  elastic part + table value; with L = L<sub>c</sub> these are the printed nΔ and Δ + table value. The NSP also fails a level where a brace passes d at δ<sub>t</sub>
   (`nsp.brace_range_check`, default true). `"acceptance_measure": "total"` restores the earlier comparison of the total
   deformation with the plastic limits. The old stocky/slender ASCE 41-17 form is still read but always reported
   UNVERIFIED. Buckling-restrained braces: `brb_axial` (Table C3.3; acceptance as TOTAL axial deformation Δy + plastic).
