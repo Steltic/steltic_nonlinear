@@ -896,11 +896,23 @@ def validate(params: dict, needed: list) -> tuple[bool, dict]:
 
 # ---------------------------------------------------------------- assembling the file
 def _merge(template: dict, filled: dict, needed: list) -> dict:
-    """The template with the needed groups replaced by what the model returned. Nothing else moves."""
+    """The template with the needed groups replaced by what the model returned. Nothing else moves.
+
+    F1 (integration 2026-12): a template group copied unchanged keeps the TEMPLATE mark. Without its own `source` it
+    would otherwise take the collected file's top-level source (params_schema.group_unverified) and its repository
+    values (nsp, gravity_for_pushover, numerics.post_cap_ratio, fema_p695, the nl-elements groups) would pass as
+    verified, so the UNVERIFIED banner would not appear."""
+    from pushover import params_schema as _PS
     out = json.loads(json.dumps(template))
+    replaced = set()
     for gid in needed:
         if isinstance(filled.get(gid), dict):
             out[gid] = filled[gid]
+            replaced.add(gid)
+    for gid in _PS.GROUPS:
+        blk = out.get(gid)
+        if gid not in replaced and isinstance(blk, dict) and not str(blk.get("source") or "").strip():
+            blk["source"] = "TEMPLATE -- repository default copied by snl collect (not collected; supply and cite it)"
     return out
 
 
