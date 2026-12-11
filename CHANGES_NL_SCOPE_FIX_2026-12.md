@@ -1029,3 +1029,27 @@ analysis: one pushover direction, one NLRHA record, one DDM sweep. Never a suite
   stop, a pull failure with the stop still confirmed, and stop / recover on a live session (pull, then stop).
   - `tests/test_scopefix_ex8fix2_tail_budget.py` is removed (superseded).
   - `test_nlrha_fixes` pins the legacy `incomplete` policy for its INCOMPLETE case.
+
+## guardfix
+
+Ex8 (2026-12-11): the tier-2 aggregation upload stopped at "PrivacyBlocked: nlrha/records/r1.pkl: pickle carries
+publisher copyright line". The guard decoded the raw pickle bytes as a single latin-1 text. A framing byte 0xA9 (a
+BINPUT memo index, which reads as "©" in latin-1) sat in front of the tool's own hinge note "MINOR (y) axis: Mpcey =
+... (AISC" and matched the copyright marker. This was a false positive. On the old runner no aggregation VM was
+allocated and nothing was merged.
+
+- `snl/offload/privacy.py`: a pickle is still never unpickled.
+  - `pickle_strings` walks its opcode stream with `pickletools.genops` and collects every string argument (str
+    as-is; bytes decoded as latin-1, so text hidden in a bytes object is still seen).
+  - `scan_pickle` scans each string on its own with the same copyright / licence / specification-hit markers, the job
+    denylist and the "verbatim" / "excerpt" test.
+  - A pickle whose opcode stream cannot be parsed is blocked.
+  - Text and JSON files are scanned exactly as before.
+- Checked on the 55 Ex8 record checkpoints: the old scan blocked 51 of them, the new scan blocks none.
+- Tests: `tests/test_scopefix_guardfix_pickle_strings.py` covers these cases:
+  - a 0xA9 framing byte next to the note passes, while the old whole-bytes scan would have blocked it;
+  - real copyright, licence, specification-hit and verbatim strings inside a pickle are blocked, including inside a
+    bytes object;
+  - the denylist applies to pickle strings;
+  - an unparseable pickle is blocked;
+  - text files are unchanged, and a real "©" line in text is still blocked.
