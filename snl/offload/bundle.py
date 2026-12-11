@@ -152,7 +152,8 @@ def build_plan(job, *, steps=None, passthrough=None, overlays=None, resume=True,
     steps = [s for s in STEPS if s in (steps or STEPS)]
     remote_args, pt_staged = _rewrite_passthrough(passthrough)
     ov_staged, pypath, ov_info = _overlays(overlays)
-    pins = P.resolve(job, cli_pins, need_steltic=("ddm" in steps), code_repo=code_repo)
+    need_hr, why_hr = P.hr_engine_need(job, steps)                # B-2 (ex8-nl-r1): cfg.py needs the HR engine on the VM
+    pins = P.resolve(job, cli_pins, need_steltic=need_hr, code_repo=code_repo, why_steltic=why_hr)
     cons = P.constraints(constraints_path)
     deny = PV.load_denylist(job)
     files, blocked, seen = [], [], set()
@@ -177,7 +178,7 @@ def build_plan(job, *, steps=None, passthrough=None, overlays=None, resume=True,
         "schema": "snl-offload-bundle-1",
         "job": str(job), "job_name": job.name, "created": S.utc_now(),
         "steps": steps, "resume": bool(resume), "passthrough": list(passthrough or []), "remote_args": remote_args,
-        "pins": pins, "constraints": {"path": cons["path"], "sha256": cons["sha256"]},
+        "pins": pins, "hr_engine": {"needed": need_hr, "why": why_hr}, "constraints": {"path": cons["path"], "sha256": cons["sha256"]},
         "overlays": ov_info, "pythonpath": pypath,
         "files": files, "blocked": blocked, "not_staged": _not_staged(job, staged_src),
         "stripped_total": sum(len(f["stripped"]) for f in files),
@@ -229,6 +230,8 @@ def summary_text(plan: dict) -> str:
     L = ["Offload bundle for %s" % plan["job"],
          "  steps: %s   resume: %s" % (", ".join(plan["steps"]), plan["resume"]),
          "  pins: %s" % P.describe(plan["pins"]),
+         "  HR engine on the VM: %s" % (("yes, --steltic-engine passed (%s)" % plan["hr_engine"]["why"]) if (plan.get("hr_engine") or {}).get("needed")
+                                         else "not needed"),
          "  constraints: %s (sha256 %s)" % (plan["constraints"]["path"], plan["constraints"]["sha256"][:12]),
          "  remote snl run arguments: %s" % (" ".join(plan["remote_args"]) or "(none)"),
          "  overlays: %s" % ("; ".join("%s -> PYTHONPATH %s" % (o["source"], o["pythonpath"]) for o in plan["overlays"]) or "none (default)"),

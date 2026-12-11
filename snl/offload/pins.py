@@ -7,8 +7,11 @@ Order of precedence for each repository:
   3. steltic_nonlinear only: the commit of the code running this command, provided the checkout is clean (no tracked
      modification) and that commit is contained in ``origin/main`` as last fetched -- "new jobs on clean main".
 
-steltic (the HR engine; needed only when the DDM runs: it regenerates the load combinations) has no fallback: a DDM
-offload without a recorded or explicit steltic pin is refused rather than run on a guessed engine revision.
+steltic (the HR engine) has no fallback: an offload that needs it without a recorded or explicit steltic pin is refused
+rather than run on a guessed engine revision. It is needed (``hr_engine_need``) when the DDM runs (it regenerates the
+load combinations) AND whenever the job is an HR package with a cfg.py: every step executes cfg.py through
+steltic_ddm.ingest.load_cfg, which imports the HR engine (engine3d). Without the engine on the VM the cfg could not be
+executed there and the pushover / NLRHA design basis would come from fallbacks (ex8-nl-r1 finding B-2).
 """
 from __future__ import annotations
 
@@ -71,7 +74,46 @@ def recorded_pins(job) -> dict:
     return out
 
 
-def resolve(job, cli_pins: list[str] | None, need_steltic: bool, code_repo=None) -> dict:
+def hr_engine_need(job, steps) -> tuple[bool, str]:
+    """(needed, why) -- whether the VM needs the HR engine (the steltic pin) for these steps.
+
+    * the DDM is a step: it regenerates the load combinations with the engine;
+    * the job is an HR package (design/calc_package.json, no design/calc_package_cfs.json) with a cfg.py: the
+      pushover, the NLRHA and the DDM all execute cfg.py through steltic_ddm.ingest.load_cfg, which imports the HR
+      engine before the cfg runs (and the cfg itself imports engine modules), so cfg.py is executable on the VM only
+      with the engine there.
+    CFS packages (calc_package_cfs.json) are executed with the CFS engine, which offload does not install: not needed
+    here (disclosed by the caller's run record, unchanged behaviour)."""
+    job = pathlib.Path(job)
+    steps = list(steps or [])
+    if "ddm" in steps:
+        return True, "the DDM step regenerates the load combinations with the HR engine"
+    cfg = job / "cfg.py"
+    hr_pkg = (job / "design" / "calc_package.json").is_file() and not (job / "design" / "calc_package_cfs.json").is_file()
+    if cfg.is_file() and hr_pkg:
+        mods = sorted(_cfg_imports(cfg))
+        return True, ("the job's cfg.py is executed through the HR engine (steltic_ddm.ingest.load_cfg imports engine3d)%s"
+                      % ("; cfg.py imports %s" % ", ".join(mods) if mods else ""))
+    return False, ""
+
+
+def _cfg_imports(cfg_path) -> set:
+    """Top-level module names that cfg.py imports (parsed, never executed); empty set when it does not parse."""
+    import ast
+    try:
+        tree = ast.parse(pathlib.Path(cfg_path).read_text(encoding="utf-8", errors="replace"))
+    except (SyntaxError, ValueError, OSError):
+        return set()
+    out = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Import):
+            out |= {a.name.split(".")[0] for a in n.names}
+        elif isinstance(n, ast.ImportFrom) and n.module and not n.level:
+            out.add(n.module.split(".")[0])
+    return out
+
+
+def resolve(job, cli_pins: list[str] | None, need_steltic: bool, code_repo=None, why_steltic: str = "") -> dict:
     pins = recorded_pins(job)
     for item in cli_pins or []:
         name, _, sha = item.partition("=")
@@ -81,8 +123,9 @@ def resolve(job, cli_pins: list[str] | None, need_steltic: bool, code_repo=None)
     if "steltic_nonlinear" not in pins:
         pins["steltic_nonlinear"] = local_code_pin(code_repo)
     if need_steltic and "steltic" not in pins:
-        raise PinError("steltic: the DDM needs the HR engine (steel_engine) of the revision this job was designed with; no "
-                       "repositories.steltic in JOB_RECORD.json / offload_pins.json -- pass --pin steltic=<sha>")
+        raise PinError("steltic: the VM needs the HR engine (steel_engine) of the revision this job was designed with (%s); no "
+                       "repositories.steltic in JOB_RECORD.json / offload_pins.json -- pass --pin steltic=<sha>"
+                       % (why_steltic or "the DDM regenerates the load combinations"))
     if not need_steltic:
         pins.pop("steltic", None)
     for name, v in pins.items():
