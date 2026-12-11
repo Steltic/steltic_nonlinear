@@ -58,6 +58,42 @@ def _num(v, fmt="%.2f", none="—"):
     return (fmt % x) if np.isfinite(x) else none
 
 
+def spectrum_route_text(gm):
+    """C1-10: the spectrum route of the scaling target, its source and reason, and the ordinates used."""
+    r = (gm or {}).get("spectrum_route")
+    if not r:
+        return ("not recorded (results from a build before C1-10): the target was the two-period code spectrum unless "
+                "--target mcer|cs was used; re-run to record the route")
+    t = r.get("text") or ""
+    if r.get("route") == "multi_period":
+        t += " Ordinates (s: g): " + ", ".join("%g: %.3f" % (p, a) for p, a in zip(r.get("periods") or [], r.get("sa_mcer") or [])) + "."
+    if r.get("forced_fallback"):
+        t = "<b>" + t + "</b>"
+    return t
+
+
+def _route_short(gm):
+    r = (gm or {}).get("spectrum_route")
+    if not r:
+        return "not recorded (older build)"
+    if r.get("route") == "multi_period":
+        return "multi-period MCE<sub>R</sub> (%s; %d ordinates; T<sub>L</sub> %.1f s)" % (r.get("source"), len(r.get("periods") or []), r.get("TL_s") or 0)
+    return "two-period (%s)" % ("ASCE 7-22 11.4.5 Exception 2: no multi-period values available" if not r.get("forced_fallback") else "<b>" + (r.get("reason") or "") + "</b>")
+
+
+def _selection_16_2_2(gm):
+    """C1-25 -- the 16.2.2 selection condition stated in the verdict (reported, not a pass/fail: the tool cannot check
+    the tectonic regime). Generic library without a site disaggregation -> OPEN ITEM."""
+    gm = gm or {}
+    if gm.get("deagg"):
+        d = gm["deagg"]
+        return ("ranked against the site disaggregation (M %.2f, R %.0f km); tectonic regime and pulse content rest on the "
+                "library metadata -- <b>confirm against the project hazard</b> <small>(reported, not judged)</small>" % (d.get("M") or 0, d.get("R_km") or 0))
+    return ('<span class="warn">OPEN ITEM</span> -- generic record set selected by spectral shape only; consistency of the '
+            "records' tectonic regime, magnitudes and distances with the controlling hazard is <b>not checked</b> "
+            "(run <code>nlrha hazard</code> for a located site) <small>(reported, not judged)</small>")
+
+
 def _verdict_tag(v):
     st = v.get("status") or ("ACCEPTABLE" if v.get("overall") else "NOT ACCEPTABLE")
     cls = {"ACCEPTABLE": "ok", "NOT ACCEPTABLE": "ng"}.get(st, "warn")
@@ -136,9 +172,9 @@ def window_text(t):
 def _fc_phi_heading(acc):
     """B1: the action classes and phi / B actually used for the columns."""
     rows = acc.get("force_controlled_columns") or []
-    cl = sorted({(r.get("action_class") or "ordinary", r.get("phi", 0.9)) for r in rows})
+    cl = sorted({(r.get("action_class") or "critical", r.get("phi", 0.9)) for r in rows})
     bs = sorted({str(r.get("B", 1.0)) for r in rows}) or ["1.0"]
-    return "%s, B = %s" % (" · ".join("%s φ = %.2f" % (c, p) for c, p in cl) or "ordinary φ = 0.90", "/".join(bs))
+    return "%s, B = %s" % (" · ".join("%s φ = %.2f" % (c, p) for c, p in cl) or "critical φ = 0.90", "/".join(bs))
 
 
 def model_settings_html(st):
@@ -233,7 +269,9 @@ def _fc_class_text(ch16, acc):
     if isinstance(used.get("columns"), dict) and used["columns"]:
         parts.append("column elements: " + ", ".join("%d %s" % (n, k) for k, n in used["columns"].items()))
     else:
-        parts.append("columns %s" % cfg.get("columns", "ordinary"))
+        parts.append("columns %s" % cfg.get("columns", "critical"))
+    if used.get("table_basis"):
+        parts.append("class basis (C1-23): %s" % used["table_basis"])
     for key in ("by_section", "by_group"):
         for k, x in (cfg.get(key) or {}).items():
             parts.append("%s %s" % (k, x))
@@ -348,6 +386,15 @@ def write(outdir, pkg, ch16, prm, gm, results, acc, grav_table, grav_split, moda
     H.append("<tr><td>Unacceptable responses (16.4.1.1)</td><td>%d of %d records · allowed %d %s%s</td><td>16.4.1.1 · 250</td></tr>" % (v["n_unacceptable"], v["n_records"], v["unacceptable_allowed"], _tag(v["unacceptable_ok"]),
              ("<br><small>item 3 (B1): %d record(s) exceed a Critical / Ordinary force-controlled capacity with their own peak demand — %s</small>"
               % (fpr.get("n_records_exceeding", 0), "counted as unacceptable" if fpr.get("apply") else "<b>reported, not counted</b> (per_record_unacceptable.apply = false)")) if fpr else ""))
+    for key, what in (("unacceptable_item4", "item 4 (C1-11): gravity-beam shear connections beyond their rotation capacity, per record"),
+                      ("unacceptable_item6", "item 6 (C1-12): residual storey drift above 0.015 h<sub>sx</sub> (h<sub>n</sub> &gt; 240 ft), per record")):
+        it = v.get(key)
+        if it:
+            H.append("<tr><td>Unacceptable responses, %s</td><td>%s</td><td>16.4.1.1 · 250</td></tr>"
+                     % (what, ("%d record(s) flagged · %s" % (it.get("n_records", 0), it.get("basis"))) if it.get("status") == "evaluated" else
+                        ("<b>NOT EVALUATED</b> — %s" % it.get("basis")) if it.get("status") == "not_evaluated" else
+                        ("<b>switched off</b> — %s" % it.get("basis")) if it.get("status") == "off" else ("n/a — %s" % it.get("basis"))))
+    H.append("<tr><td>Ground-motion selection (16.2.2: tectonic regime, magnitude, distance)</td><td>%s</td><td>16.2.2 · 249</td></tr>" % _selection_16_2_2(gm))   # C1-25
     for sc in v.get("suite_checks") or []:                          # B18: 16.2.3.2 / 16.2.4 in the verdict
         H.append("<tr><td>Ground-motion suite (%s)</td><td>%s %s</td><td>%s</td></tr>" % (sc["clause"], sc["text"], _tag(sc["ok"]) if sc["in_verdict"] else "<small>(reported only)</small>", sc["clause"]))
     bdl = acc["limits"].get("by_dir") or {}
@@ -422,6 +469,7 @@ def write(outdir, pkg, ch16, prm, gm, results, acc, grav_table, grav_split, moda
     for lab, val, src in (("System", b.system if not bd else " · ".join("%s: %s" % (d, x.get("system")) for d, x in sorted(bd.items())), "cfg.py" if not bd else "per direction (12.2.2): " + b.sources.get("by_dir", "")),
                           ("S<sub>DS</sub> / S<sub>D1</sub> (g)", "%.2f / %.3f" % (b.SDS, b.SD1), "cfg.py"),
                           ("S<sub>MS</sub> / S<sub>M1</sub> (g) = 1.5 × design", "%.2f / %.3f" % (SMS, SM1), "16.2.1.1 → 11.4.6 (pdf 248, 107)"),
+                          ("Target spectrum route (C1-10)", _route_short(gm), "11.4.5 / 11.4.5.1 / 11.4.5.2"),
                           ("R / C<sub>d</sub> / Ω<sub>0</sub> / I<sub>e</sub>", ("%s / %s / %s / %s" % (b.R, b.Cd, b.Om0, b.Ie)) if not bd else
                            " · ".join("%s: %s / %s / %s / %s" % (d, x.get("R"), x.get("Cd"), x.get("Om0"), b.Ie) for d, x in sorted(bd.items())),
                            "Table 12.2-1 row of the package" + (" for each direction (not used by the Chapter 16 analysis itself)" if bd else "")),
@@ -448,6 +496,7 @@ def write(outdir, pkg, ch16, prm, gm, results, acc, grav_table, grav_split, moda
         H.append("</table>")
 
     H.append("<h2>3. Ground motions (16.2)</h2>")
+    H.append('<div class="note"><b>Target spectrum route (C1-10).</b> %s</div>' % spectrum_route_text(gm))
     H.append('<figure><img src="%s"><figcaption>Selected pairs (grey), suite mean of the maximum-direction spectra (blue) vs the MCE<sub>R</sub> target and its 90%% floor over the scaling range. Suite mean / target: min %.3f, mean %.3f %s. Orientation check 16.2.4 (±10%%): X %.2f, Y %.2f %s.</figcaption></figure>'
              % (fig_scaling(gm), gm["min_ratio_in_range"], gm["mean_ratio_in_range"], _tag(gm["passes_90pct"]), gm["orientation_dev_x"], gm["orientation_dev_y"], _tag(gm["orientation_ok"])))
     H.append("<table><tr><th>#</th><th>Earthquake · station</th><th>M</th><th>R<sub>rup</sub> km</th><th>Site</th><th>dt (s)</th><th>duration (s)</th><th>scale factor</th><th>comp → X</th><th>shape misfit σ<sub>ln</sub></th><th>pulse</th><th>analysed window (s) · spectral check</th></tr>")
@@ -486,8 +535,9 @@ def write(outdir, pkg, ch16, prm, gm, results, acc, grav_table, grav_split, moda
     for x in acc.get("records_not_run") or []:
         H.append("<tr><td>%s</td><td>—</td><td><span class='warn'>NOT RUN</span></td><td>not computed</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>" % x.get("label"))
     H.append("</table>")
-    H.append('<figure><img src="%s"><figcaption>Peak transient story drift per record and the suite statistic per 16.4 (mean, or 120%% of median ≥ mean when one unacceptable record is excluded). Limit = 2 × %.3f (Table 12.12-1 "all other structures", Risk Category %s) and, for h<sub>n</sub> > 100 ft, the 16.4.1.2 height formula (%.2f%%).</figcaption></figure>'
-             % (fig_drift(acc, results), acc["limits"].get("table_12_12_1", 0.02), acc["limits"].get("risk_category", "I_II").replace("_", "/"), 100 * acc["limits"]["mean_limit"]))
+    H.append('<figure><img src="%s"><figcaption>Peak transient story drift per record and the suite statistic per 16.4 (mean, or 120%% of median ≥ mean when one unacceptable record is excluded). Limit = 2 × %.3f (Table 12.12-1 "%s", Risk Category %s%s) and, for h<sub>n</sub> > 100 ft, the 16.4.1.2 height formula, not taken below 0.03 h<sub>sx</sub> (%.2f%%). The printed floor reads 0.03 h<sub>n</sub>; the commentary gives 0.03 h<sub>sx</sub> and no errata is available locally, so the conservative h<sub>sx</sub> reading is used (user decision 2026-12-11; the online errata may be checked later). The 12.12.1.1 ρ division is a Chapter 12 rule not cited by 16.4.1.2 and is not applied.</figcaption></figure>'
+             % (fig_drift(acc, results), acc["limits"].get("table_12_12_1", 0.02), acc["limits"].get("table_row") or "all other structures", acc["limits"].get("risk_category", "I_II").replace("_", "/"),
+                ("; " + acc["limits"]["table_row_note"]) if acc["limits"].get("table_row_note") else "", 100 * acc["limits"]["mean_limit"]))
     fb = fig_brace(results, pkg.name)
     if fb: H.append('<figure><img src="%s"><figcaption>Axial force–deformation history of one brace under one record (brace model and its degradation: see the 16.3.1 statement in section 1).</figcaption></figure>' % fb)
 

@@ -303,9 +303,14 @@ def write(outdir, pkg, prm, runs, results, gravity_table, hinge_stats, elapsed_s
                 ("C<sub>0</sub> (Γ<sub>1</sub>φ<sub>roof</sub>) · C<sub>1</sub> · C<sub>2</sub>", lambda n: "%.3f · %.3f · %.3f" % (n["C0"], n["C1"], n["C2"])),
                 ("Strength ratio μ<sub>strength</sub> = S<sub>a</sub>C<sub>m</sub>/(V<sub>y</sub>/W), Eq. (7-32)", lambda n: "%s (C<sub>m</sub> %s, %s)" % (_f(n["mu_strength"], 3), _f(n.get("Cm"), 2), n.get("Cm_basis", ""))),
                 ("μ<sub>max</sub> (Eq. 7-33, α<sub>e</sub> Eq. 7-34) → μ<sub>strength</sub> &lt; μ<sub>max</sub> (§7.3.2.1 item 1)?", lambda n: "%s → %s" % (_f(n["mu_max"], 2), _tag(n.get("nsp_strength_ok", n["nsp_permitted"]), "yes", "NO — use NDP"))),
+                ("α<sub>P-Δ</sub> in Eq. 7-34 (C1-19: governing storey) · α<sub>2</sub> · λ · α<sub>e</sub>",
+                 lambda n: "%s · %s · %s · %s<br><small>%s</small>" % (_f(n.get("alpha_PDelta"), 4), _f(n.get("alpha2"), 4), _f(n.get("lambda_nf"), 1), _f(n.get("alpha_e"), 4),
+                                                                   n.get("alpha_PDelta_basis") or "-theta of storey 1")),
                 ("Higher modes (§7.3.2.1 item 2): max story shear 90%-mass MRSA / first mode (limit 1.30)", _hm_txt),
                 ("<b>NSP applicability (§7.3.2.1)</b>", _nsp_txt),
                 ("Site class · a (Eq. 7-30) · T<sub>L</sub> (s)", _site_txt),
+                ("Spectrum route (C1-10) · S<sub>XS</sub>/S<sub>X1</sub> basis", lambda n: "%s (%s)<br><small>%s</small>" % (n.get("spectrum_route", "two_period"), n.get("spectrum_source", "—"), n.get("SXS_SX1_basis", "—"))),
+                ("λ (Eq. 7-34) from S<sub>X1</sub> at BSE-2N", lambda n: "%s (S<sub>X1</sub> %s g; %s)" % (_f(n.get("lambda_nf"), 1), _f(n.get("SX1_BSE2N"), 3), n.get("lambda_basis", "—"))),
                 ("C<sub>1</sub>, C<sub>2</sub> lower bound 1.0 (option; Eqs. 7-30/7-31 print none)", lambda n: ("applied (unfloored %.3f · %.3f)" % (n.get("C1_unfloored", n["C1"]), n.get("C2_unfloored", n["C2"]))) if n.get("C1_C2_floor_1") else "not applied"),
                 ("δ<sub>t</sub> at the centre of mass (in), Eq. (7-29)", lambda n: _f(n.get("target_disp_cm_in", n["target_disp_in"]), 2)),
                 ("Accidental torsion (§7.2.4.2.3 item 3(b)): η ratio", _tor_txt),
@@ -346,6 +351,11 @@ def write(outdir, pkg, prm, runs, results, gravity_table, hinge_stats, elapsed_s
         H.append("<h3>Component acceptance at the target displacements</h3>")
         _rc = prm.get("_risk_category") or "I_II"
         H.append("<p>BPON structural performance levels — %s.</p>" % _PF.describe(_rc))
+        H.append('<p class="note">%s</p>' % BPON_SCOPE_NOTE)                                  # C1-21
+        if _rc == "III":                                                                    # C1-22
+            H.append('<p class="note">Damage Control limit rule: <b>%s</b> (nsp.dc_rule; USER DECISION). %s</p>'
+                     % (_PF.dc_rule(prm), "Lower of half-way IO-LS (ASCE 41-23 Table 2-1) and the backbone a point (Section 7.5.3.2.2), the conservative reading"
+                        if _PF.dc_rule(prm) == "lower_of_both" else "The backbone a point alone (Section 7.5.3.2.2, the nonlinear-procedure clause); half-way IO-LS where a backbone has no a point (braces)"))
         for lvl, acc in R["acc"].items():
             perf = _PF.level_for(_rc, lvl)                           # ASCE 41-23 Table 2-5 by Risk Category
             st = acc.get("status", "evaluated")
@@ -451,6 +461,7 @@ def write(outdir, pkg, prm, runs, results, gravity_table, hinge_stats, elapsed_s
     pk["nsp_settings_used"] = [list(x) for x in (prm.get("_nsp_settings_used") or [])]          # B25
     pk["multidirectional"] = prm.get("_multidirectional")                                      # B8 / 7.2.6
     pk["site_class_run"], pk["TL_s"], pk["TL_source"] = prm.get("_site_class"), prm.get("_TL_s"), prm.get("_TL_source")   # B26 / B12
+    pk["spectrum_route"] = prm.get("_spectrum_route")                                          # C1-10: route, source, ordinates
     for d, run in runs.items():
         R = results[d]
         pk["directions"][d] = dict(T1=run["pattern"]["T1"], mode=run["pattern"]["mode"], meff_frac=run["pattern"]["meff_frac"],
@@ -550,11 +561,34 @@ def _settings_item(prm, runs):
                next(iter(((r.get("halvings") or {}).get("max_consecutive") for r in runs.values())), 8)))
 
 
+# C1-21 (grounded: plan c1-SNL-001b q48, ASCE 41-23 Table 2-5 and its footnote): only the STRUCTURAL levels are evaluated
+BPON_SCOPE_NOTE = ("Scope: only the structural performance levels of the BPON (ASCE 41-23 Table 2-5) are evaluated here. "
+                   "The BPON also sets nonstructural performance levels at each hazard level (for BSE-2N they are deemed to be met "
+                   "through the ASCE 7 provisions for new nonstructural components); nonstructural components are outside this tool "
+                   "and must be addressed by the design of record.")
+
+
 def _site_item(prm, results):
     """B26: the site class and T_L actually used (never the parameter file's default_site_class)."""
     n = next((R["nsp"].get("BSE-1N") for R in results.values() if R.get("nsp")), None) or {}
     sc = n.get("site_class") or prm.get("_site_class") or (prm.get("nsp") or {}).get("default_site_class")
-    return ("Site class for C<sub>1</sub>: %s (%s, a = %s%s); T<sub>L</sub> = %s (%s); BSE-2N taken as 1.5 × design spectrum — confirm "
-            "with the project hazard." % (sc, "value passed to this run (--site-class)", _f(n.get("C1_site_factor_a"), 0),
-                                          ("; " + n["C1_site_factor_basis"]) if n.get("C1_site_factor_user_decision") else "",
-                                          (_f(n.get("TL_s"), 1) + " s") if n.get("TL_s") else "not applied", prm.get("_TL_source", "—")))
+    return ("Site class for C<sub>1</sub>: %s (%s, a = %s%s); T<sub>L</sub> = %s (%s). %s"
+            % (sc, "value passed to this run (--site-class)", _f(n.get("C1_site_factor_a"), 0),
+               ("; " + n["C1_site_factor_basis"]) if n.get("C1_site_factor_user_decision") else "",
+               (_f(n.get("TL_s"), 1) + " s") if n.get("TL_s") else "not applied", prm.get("_TL_source", "—"), nsp_route_text(prm)))
+
+
+def nsp_route_text(prm):
+    """C1-10: the NSP spectrum route (ASCE 41-23 2.3.2), its source / reason and the ordinates used."""
+    r = (prm or {}).get("_spectrum_route")
+    if not r:
+        return ("Spectrum route: two-period from S<sub>DS</sub>, S<sub>D1</sub> of the package (route not recorded); BSE-2N = 1.5 × "
+                "the design spectrum, BSE-1N = the design spectrum.")
+    t = r.get("text") or ""
+    if r.get("route") == "multi_period":
+        t += (" BSE-2N = the MCE<sub>R</sub> ordinates, BSE-1N = 2/3 of them (ASCE 41-23 2.3.1.1 / 2.3.1.2); the near-field factor "
+              "λ uses S<sub>X1</sub> at BSE-2N from ASCE 7-22 21.4. Ordinates (s: g): "
+              + ", ".join("%g: %.3f" % (p, a) for p, a in zip(r.get("periods") or [], r.get("sa_mcer") or [])) + ".")
+    else:
+        t += " BSE-2N = 1.5 × the two-period design spectrum, BSE-1N = the design spectrum (ASCE 41-23 2.3.1 / 2.3.2.2)."
+    return ("<b>%s</b>" % t) if r.get("forced_fallback") else t

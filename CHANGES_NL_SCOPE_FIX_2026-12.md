@@ -452,3 +452,144 @@ Follow-ups after the merges:
     (fibre).
 
 Tests: `tests/test_scopefix_integrate_followups.py`.
+
+## C1 items
+
+Branch `fix/nl-scope-c1` (base 18dbd26, the integration commit before F1-F11). Implementer: Steltic Nonlinear ·
+nlfix-c1. Item definitions: job nl-method-summary `c1/C1_proposed_repo_fixes.md` and `c1/C1_constants_check.md`.
+Grounding: plans c1-SNL-001a / c1-SNL-001b (and their retries), the c1-check grounding closure (plans c1-SNL-002x), and
+earlier plans named per item. Spec text is paraphrased only. C1-20 is done by the integrator in F9.
+
+- **C1-11 (ASCE 7-22 16.4.1.1 item 4; grounded: plan c1-SNL-001a q14).** Default ON. The per-record unacceptable-response
+  screen now counts a record whose gravity-beam shear-connection rotation (the record's peak storey drift of the
+  storey below the beam level, the B20 measure) exceeds `gravity_system.connection_rotation_capacity_rad`. With no
+  capacity supplied (the B20 USER DECISION, repository default null) item 4 is reported NOT EVALUATED and counts
+  nothing; `unacceptable_response.item4_gravity_connections.apply = false` switches the count off (disclosed). Effect:
+  none at the defaults; with a capacity supplied it can only add unacceptable records.
+- **C1-12 (16.4.1.1 item 6; grounded: plan c1-SNL-001a q14).** Default ON. For h_n > 240 ft a record whose residual
+  drift in any storey exceeds 0.015 h_sx is an unacceptable response (`unacceptable_response.residual_drift_item6`:
+  height_ft 240, limit 0.015). This is separate from the 16.4.1.3 suite-mean residual check (0.01 h_sx), which is
+  unchanged. Effect: buildings over 240 ft only; can only add unacceptable records. The verdict records both items
+  (`verdict.unacceptable_item4` / `unacceptable_item6`) and the NLRHA report prints them.
+- **C1-13 (ASCE 7-22 16.2.4 near-fault orientation; grounded: plans nlfix-nlrha-001 q11, c1-SNL-001a q08; 11.4.1
+  definition c1-SNL-002a q14).** Default ON. The tool does not rotate pairs to fault-normal / fault-parallel. Where the
+  package's site hazard (`nlrha hazard`, near-fault screen) says the site is near-fault, `gm_scaling.json` records
+  `near_fault` and the suite check "16.2.4 near-fault rotation NOT applied" makes the verdict INCOMPLETE
+  (`orientation.near_fault_rotation.on_near_fault` = "incomplete", default; "stop" stops the run before analysis).
+  Effect: verdict wording only, located near-fault sites only; none for the unlocated example buildings.
+- **C1-14 (ASCE 7-22 16.3.2 names L; grounded: plan c1-SNL-001a q09).** Default changed (the clause names L). The
+  NLRHA gravity no longer applies 0.5 x 0.40 of the ordinary roof live load Lr; occupiable roofs (cfg
+  `occupied_roof_levels`) are L at their `Lr_by_level` / Lr value (80 % factor above 100 psf). Option
+  `gravity.include_roof_live = true` reproduces earlier builds (disclosed in `split.basis.roof_live_in_L`). Effect:
+  slightly less roof gravity (about 0.2 x 20 psf = 4 psf on roof bays): marginally less P-Delta and column compression,
+  slightly more net tension in Eq. 16.4-2; the 16.3.2 no-live exception ratio falls slightly.
+- **C1-15 (D / QD = dead load; grounded: plans c1-SNL-001a q09, c1-SNL-001b q26).** Default changed, both NLRHA and
+  NSP. D (16.3.2) and QD (ASCE 41-23 7.2.3.1) are the recorded seismic weight less the HR seismic-weight-only
+  partition allowance (cfg `seismic_mass_only`, psf x the framed level area). Lumped equipment (`seismic_weight_kip`)
+  is kept as dead load (stated). Storage-live and >45 psf snow shares of the seismic weight are not removed and are
+  listed as open items ("seismic weight used as D" for those shares). Options: `gravity.dead_load_basis` (ch16) and
+  `gravity_for_pushover.dead_load_basis` (hinge params) = "seismic_weight" restore earlier builds. Seismic mass is
+  unchanged. Effect: only where cfg carries `seismic_mass_only` (typically 10 psf): less gravity in both analyses,
+  slightly less P-Delta and column compression, net tension (16.4-2) slightly more critical. Note for integration: F2
+  edits `gravity_expression`; its "QD = recorded seismic weight" wording should defer to the C1-15 basis appended in
+  `gravity_loads`. Existing job copies of `ch16_params.json` must add the new gravity keys.
+- Tests: `tests/test_scopefix_c1_gravity.py`; `tests/test_nlrha_fixes.py` and `tests/test_nl_r2_06_roof_levels.py`
+  keep their Lr-included sums through `include_roof_live = true` and also check the new default.
+- **C1-18 (ASCE 7-22 16.1.2 record; grounded: plan c1-SNL-001a q25).** Documentation. `ch16_params.json`
+  `linear_analysis.further_relief` and a new row of section 7 of the 16.1.4 criteria document record that for RC I-III
+  the 12.12.5 limits are relieved too, that deformation-sensitive nonstructural components are designed for two thirds
+  of the mean NLRHA drifts where these exceed 150 % of the 12.12.1 limits, and that A_x may be 1.0 where accidental
+  torsion is modelled. Effect: none on results.
+- **C1-25 (16.2.2 open item in the verdict).** Wording. The NLRHA verdict table carries a "Ground-motion selection
+  (16.2.2)" row: with a generic record set and no site disaggregation it reads OPEN ITEM (tectonic regime, magnitudes
+  and distances not checked); with `nlrha hazard` it states the disaggregation ranking. Reported, not judged. Effect:
+  none on results.
+- **C1-19 (ASCE 7-22 / ASCE 41-23 Eq. 7-34 alpha_P-Delta; grounded: plan c1-SNL-001b q42).** Default changed
+  (modelling correction, disclosed). alpha_P-Delta = minus the LARGEST storey stability coefficient at the elastic step
+  (theta_j = P_j Delta_j / (V_j h_j): NSP gravity at and above the storey, pattern storey shear, storey drift), not the
+  first storey's. `nsp.alpha_pdelta_storey = "first"` restores earlier builds; other values are rejected (B25). The NSP
+  table prints alpha_P-Delta, its storey and basis, alpha_2, lambda and alpha_e. Effect: alpha_P-Delta can only become
+  more negative, so mu_max can only fall and NSP permission (7.3.2.1 item 1) becomes harder; delta_t is unchanged.
+  Small for regular frames; larger for soft or flexible upper storeys (Ex20 most exposed).
+- **C1-21 (ASCE 41-23 Table 2-5 nonstructural levels; grounded: plan c1-SNL-001b q48).** Wording. The pushover report
+  (component acceptance section) and README state that only the structural BPON levels are evaluated; the BPON
+  nonstructural levels (deemed met at BSE-2N through the ASCE 7 provisions for new nonstructural components) are
+  outside the tool. Effect: none on results.
+- **C1-22 (Damage Control rule; grounded: plan c1-SNL-001b q49 Table 2-1, q51 Section 7.5.3.2.2).** USER DECISION,
+  option. `nsp.dc_rule` = "lower_of_both" (default, earlier builds: lower of half-way IO-LS and the a point) or
+  "a_point" (the a point alone, the nonlinear-procedure clause; half-way IO-LS where a backbone has no a point, e.g.
+  braces). Validated (B25), recorded in each acceptance block (`dc_rule`) and stated in the report for RC III. The
+  module docstring (C1-20) is the integrator's F9 and is not edited here. Effect: none at the default; "a_point" is
+  less conservative where a > (IO+LS)/2. RC III only (none of HR13 / Ex20 / Ex24).
+- **C1-24 (ASCE 41-23 7.5.3.2.3 lower gamma-chi; grounded: plans c1-SNL-001b q52, nlfix-nsp-001 q13/q14).** Default
+  ON (spec requirement). Reduced to the NSP EBF-brace check (`ebf_brace_fc_nsp`): the Eq. 7-41 check is repeated with
+  gamma chi = 1.0 and the larger D/C kept (`gamma_chi_governing` per performance level). The column half was already
+  in `pushover/column_fc.py` on this base (check repeated with gamma chi = 1.0, larger D/C kept); since the D/C is
+  affine in gamma chi, the two ends bound it. Effect: EBF braces only; D/C can only rise, where the seismic action
+  reduces the brace's gravity force.
+- **C1-14 / C1-15 follow-up (Admin ruling).** `gravity_expression` now states the C1-15 QD basis itself (QD = dead
+  load of the level ...), instead of "recorded seismic weight". The B36 loader stays strict; its error now lists the
+  missing rule keys by name and says to copy them from `nlrha/ch16_params.json` (B36 is new in this PR, so no job copy
+  predates the C1 keys).
+- **C1-10 (two spectrum routes; user decision 2026-12-11: "steltic needs to have both routes"; grounded: plans
+  c1-SNL-002a q09-q17 via the c1-check closure, nlfix-c1-001 q1-q3).** New module `nlrha/spectrum_route.py`.
+  - Multi-period route, DEFAULT whenever multi-period values are available (ASCE 7-22 11.4.5 / 11.4.5.1 / 11.4.6 /
+    16.2.1.1; ASCE 41-23 2.3.2 / 2.3.2.1): the 22 USGS MCE_R ordinates + T_L from a job file (`--spectrum-file`), a
+    site (`--lat/--lon` + `--site-class`, the existing USGS design-maps call) or the package's `site_hazard.json`.
+    Linear interpolation in T and Sa; above 10 s Sa(10) 10/T to T_L and Sa(10) 10 T_L/T^2 beyond, as printed (with
+    T_L <= 10 s a step down just past 10 s, flagged in the route notes). NLRHA Method 1 target = the MCE_R ordinates
+    (1.5 x 2/3). NSP: BSE-2N = the MCE_R ordinates, BSE-1N = 2/3 of them (ASCE 41 has no 2/3 factor; 2.3.1.1 /
+    2.3.1.2); the higher-mode check uses the same spectrum; S_XS / S_X1 by ASCE 7-22 21.4 (2.3.2.1 sends them there).
+  - Lambda of Eq. 7-34 on the multi-period route: S_X1 at BSE-2N by 21.4; window 1-2 s (v_s > 1,450 ft/s) or 1-5 s;
+    where v_s is not known (job file without vs30) the 1-5 s window is taken -- the larger S_X1, conservative reading,
+    accepted by Admin, USER DECISION listed. Lambda values per the PDF reading of Eq. 7-34 (QFM repairs-log entry 153;
+    corpus defect not repaired).
+  - Two-period route (fallback, 11.4.5 Exception 2 / ASCE 41-23 2.3.2.2): only where no multi-period values exist
+    (e.g. every unlocated exYY job); the reason is recorded and printed. A site that is given but cannot be fetched
+    STOPS the run (pushover, nlrha, snl); `--allow-two-period-fallback` proceeds on two-period with the failure
+    disclosed in bold. `nlrha --target code` / `pushover --two-period` / `snl --target code` force two-period as an
+    explicit, disclosed choice.
+  - Recorded: `gm_scaling.json` and `nlrha_package.json` (`ground_motions.spectrum_route`), `pushover_package.json`
+    (`spectrum_route`; per level `spectrum_route`, `SXS_SX1_basis`, `lambda_basis`), `snl_summary.json`
+    (`spectrum_route`) and printed in the NLRHA report (section 2 row, section 3 note with the ordinates), the NSP
+    report (site item with the ordinates; NSP-table rows), the 16.1.4 criteria document (section 4) and
+    `four_analyses.html` disclosures (with a warning when the NSP and NLRHA routes differ). `snl run --lat/--lon`
+    fetches once and writes `<job>/spectrum_multi_period.json`, passed to both analyses.
+  - DEFAULT CHANGES: `--target` default `code` -> `auto`: a located job that already has `nlrha/site_hazard.json`
+    now scales to the multi-period target, and its NSP uses it too. The existing `--target mcer` path now interpolates
+    linearly with the long-period rule instead of log-log and flat beyond the last ordinate: on a sample spectrum the
+    target moves by -0.5 % to +6 % between ordinates (higher on the descending branch -> scale factors up by a few
+    percent), and is lower beyond 10 s (0.73 / 0.56 / 0.36 of the old flat value at 10.5 / 12 / 15 s, T_L 8 s) --
+    relevant only where 1.2 x 2 T_max exceeds 10 s. The conditional-spectrum path (`--target cs`, Method 2) is unchanged.
+  - Effect for HR13 / Ex20 / Ex24 and every exYY job: none (no site, two-period under Exception 2, now stated). The
+    USGS call stays a data call; no run-time specification retrieval was added (B37). Tests mock the fetch.
+  - Tests: `tests/test_scopefix_c1_spectrum.py` (interpolation and long-period rule, 21.4, route priority,
+    Exception 2 disclosure, fetch failure stops / warns with the flag, NLRHA scale factors and NSP Sa / delta_t differ
+    by route, BSE-1N = 2/3 BSE-2N, snl fetches once).
+- **C1-16 (Table 12.12-1 row behind the 16.4.1.2 drift limit; grounded: plan c1-SNL-001a q17, c1-SNL-002a q03/q04
+  via the c1-check closure).** `acceptance.drift_table_row`: default unchanged -- the 'all other structures' row
+  (16.4.1.2 sends every system in scope there). New opt-in `ch16 transient_drift.table_12_12_1_row =
+  "four_story_partitions"` (USER DECISION) takes the row for structures of four stories or less whose interior walls,
+  partitions, ceilings and exterior walls are designed for the story drifts (0.025 / 0.020 / 0.015 h_sx, RC I-II / III
+  / IV), applied only where the model has <= 4 stories (otherwise the default row with a note); the row and its
+  condition are printed in the drift-figure caption and the criteria document. The 12.12.1.1 rho division is NOT
+  added: user decision 2026-12-11, "Don't add" -- it is a Chapter 12 design-drift rule that 16.4.1.2 does not cite;
+  the limit stays 2 x Table 12.12-1 with no option (`limits.rho_division_12_12_1_1 = false` recorded). Effect: none by
+  default. Test: `tests/test_scopefix_c1_drift.py`.
+- **C1-17 (tall-building floor; grounded: plan c1-SNL-002a q08, QFM original-PDF check; commentary C16.4.1.2).** No
+  value change. User decision 2026-12-11: "Keep 0.03 hsx (Recommended)". The floor stays 0.03 h_sx and no hn setting is
+  added. Paraphrased explanation in `acceptance.drift_limits`, `ch16 transient_drift.tall_floor_note`, the NLRHA
+  drift-figure caption and the criteria document: the standard prints the floor as 0.03 hn, the commentary describes it
+  as 0.03 h_sx, no errata is available locally; the h_sx reading is the conservative one and the two coincide below
+  hn of about 240 ft (Ex20 161 ft, Ex24 132 ft unaffected). Open item for the user: check the online ASCE 7-22 errata.
+- **C1-23 (column action classes; grounded: plan c1-SNL-002a q01, q02 -- AISC 341-22 Tables A-1.7.1 / A-1.7.2,
+  PDF-checked row by row; Appendix 1 table titles pdf 231-233).** `ch16 force_controlled.action_class.columns` default
+  `ordinary` -> `critical` (and the code fallback): column axial force is force-controlled and Critical at any
+  P_G/P_ye, column flexure Critical where P_G/P_ye > 0.6 (the only case the tool checks column flexure as
+  force-controlled). User decision 2026-12-11: "Use SCBF by analogy (Recommended)" -- OCBF, OMF and IMF take the Table
+  A-1.7.2 (SCBF) rows, labelled "applied by analogy (no AISC 341 App. 1 table for this system)"
+  (`acceptance.fc_class_basis`, recorded as `verdict.fc_action_classes.table_basis` and printed with the action
+  classes). Effect: none numerically (phi 0.90 for Critical and Ordinary; 16.4.1.1 item 3 counts both); labels change
+  from "ordinary" to "critical". A job copy that sets columns = ordinary keeps it (engineer's designation). The NSP
+  already treats column axial force as Critical (`nsp.column_axial_criticality`). Tests: `test_scopefix_c1_drift.py`
+  (C1-23 test); `test_scopefix_nlrha_core` / `test_scopefix_nlrha_report` updated for the new default label.

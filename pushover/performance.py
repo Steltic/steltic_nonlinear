@@ -68,9 +68,25 @@ def risk_category(pkg, override=None) -> str:
         return "IV" if ie >= 1.5 else ("III" if ie >= 1.25 else "I_II")
 
 
-def dc_limit(IO: float, LS: float, a=None) -> float:
+DC_RULES = ("lower_of_both", "a_point")
+
+
+def dc_rule(prm) -> str:
+    """C1-22 (grounded: plan c1-SNL-001b q49 Table 2-1, q51 Section 7.5.3.2.2): the Damage Control limit rule.
+    'lower_of_both' (default, earlier builds) = the lower of half-way IO-LS (Table 2-1) and the a point (7.5.3.2.2);
+    'a_point' = the a point alone, the nonlinear-procedure clause (half-way IO-LS where a backbone has no a point,
+    e.g. braces). USER DECISION: the choice between the two readings is the engineer's; RC III only."""
+    r = str(((prm or {}).get("nsp") or {}).get("dc_rule", "lower_of_both")).lower()
+    if r not in DC_RULES:
+        raise ValueError("nsp.dc_rule = %r: allowed %s" % (r, " | ".join(DC_RULES)))
+    return r
+
+
+def dc_limit(IO: float, LS: float, a=None, rule: str = "lower_of_both") -> float:
     half = 0.5 * (IO + LS)
-    return min(half, a) if a and a > 0 else half
+    if not (a and a > 0):
+        return half
+    return a if rule == "a_point" else min(half, a)
 
 
 def ltds_limit(LS: float, CP: float) -> float:
@@ -81,10 +97,13 @@ def _ratio(th, lim):
     return th / lim if lim and lim > 0 else float("nan")
 
 
-def augment(acc: dict, run: dict, hinges: dict) -> dict:
+def augment(acc: dict, run: dict, hinges: dict, prm=None) -> dict:
     """Add the DC and LtdS limits and D/C ratios to one hazard level's acceptance dict (from
-    postprocess.acceptance), hinge by hinge at the same analysis step, and the group/worst values."""
+    postprocess.acceptance), hinge by hinge at the same analysis step, and the group/worst values.
+    prm: the parameter file (nsp.dc_rule, C1-22); None = the default rule."""
     i = acc.get("step", 0)
+    rule = dc_rule(prm)
+    acc["dc_rule"] = rule
     try:
         pl = run["rec"]["hinge_pl"][i]
         tags = run["hinge_tags"]
@@ -105,7 +124,7 @@ def augment(acc: dict, run: dict, hinges: dict) -> dict:
         g = by_key.get((h["kind"], h["section"], round(h["z"]), h.get("axis")))
         if g is None:
             continue
-        dcl, lsl = dc_limit(IO, LS, a), ltds_limit(LS, CP)
+        dcl, lsl = dc_limit(IO, LS, a, rule), ltds_limit(LS, CP)
         g["DC"] = dcl if g["DC"] is None else min(g["DC"], dcl)
         g["LtdS"] = lsl if g["LtdS"] is None else min(g["LtdS"], lsl)
         g["DC_DC"] = max(g["DC_DC"], _ratio(th, dcl))

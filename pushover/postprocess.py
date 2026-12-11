@@ -143,6 +143,15 @@ def validate_nsp_params(prm):
     if not isinstance(ts, (list, tuple)) or any(x not in ("fine_step", "arclength") for x in ts):
         errs.append("numerics.tail_strategies = %r: allowed entries are 'fine_step' and 'arclength' (or an empty list)" % (ts,))
     used.append(("numerics.tail_strategies", list(ts) if isinstance(ts, (list, tuple)) else ts, "used unless --tail is given"))
+    from . import performance as _PF                                       # C1-22
+    try:
+        used.append(("nsp.dc_rule", _PF.dc_rule(prm), "Damage Control limit (RC III; USER DECISION)"))
+    except ValueError as ex:
+        errs.append(str(ex))
+    apd = str(n.get("alpha_pdelta_storey", "critical")).lower()            # C1-19
+    if apd not in ("critical", "first"):
+        errs.append("nsp.alpha_pdelta_storey = %r: allowed 'critical' (largest storey theta, default) or 'first' (storey 1, earlier builds)" % apd)
+    used.append(("nsp.alpha_pdelta_storey", apd, "storey used for alpha_P-Delta in Eq. 7-34"))
     from . import column_fc as CFC, torsion as TOR
     try:
         CFC.settings(prm); TOR.mode(prm)
@@ -166,7 +175,7 @@ def _cqc_rho(Ti, Tj, xi=HM_DAMPING):
     return 8 * xi * xi * (1 + r) * r ** 1.5 / den if den > 0 else 1.0
 
 
-def higher_mode_check(pattern, SXS, SX1, limit=HM_RATIO_LIMIT, mass_target=HM_MASS_TARGET, TL=None):
+def higher_mode_check(pattern, SXS, SX1, limit=HM_RATIO_LIMIT, mass_target=HM_MASS_TARGET, TL=None, sa_fn=None, spectrum_label=None):
     """ASCE 41-23 7.3.2.1 item 2 (NL-R2-12): "a modal response spectrum analysis shall be performed for the structure
     using sufficient modes to produce 90% mass participation. A second response spectrum analysis shall also be
     performed, considering only the first mode participation. Higher mode effects shall be considered significant if
@@ -181,7 +190,7 @@ def higher_mode_check(pattern, SXS, SX1, limit=HM_RATIO_LIMIT, mass_target=HM_MA
     the ratio does not depend on the hazard level because BSE-1N and BSE-2N have the same shape.
     -> dict(status "not_significant" | "significant" | "not_evaluated", ratios per story, max_ratio, ...)."""
     out = dict(clause="ASCE 41-23 7.3.2.1 item 2", limit=limit, mass_target=mass_target,
-               combination="CQC (5% damping)", spectrum=("S_XS %.3f g, S_X1 %.3f g, " % (SXS, SX1)) + (("T_L %.1f s" % TL) if TL else "T_L not applied"),
+               combination="CQC (5% damping)", spectrum=(spectrum_label or (("S_XS %.3f g, S_X1 %.3f g, " % (SXS, SX1)) + (("T_L %.1f s" % TL) if TL else "T_L not applied"))),
                ratios=[], max_ratio=None, story_max=None, n_modes_used=0, cum_mass_frac=None)
     modes = (pattern or {}).get("modes") or []
     first = (pattern or {}).get("mode")
@@ -202,7 +211,7 @@ def higher_mode_check(pattern, SXS, SX1, limit=HM_RATIO_LIMIT, mass_target=HM_MA
     ks = sorted(mk)
 
     def shears(m):
-        sa = spectrum_sa(m["T"], SXS, SX1, TL) * G_IN
+        sa = (sa_fn(m["T"]) if sa_fn is not None else spectrum_sa(m["T"], SXS, SX1, TL)) * G_IN     # C1-10: route spectrum
         F = {k: m["gamma"] * mk[k] * float(m["phi"].get(k, m["phi"].get(str(k), 0.0))) * sa for k in ks}
         return [sum(F[k] for k in ks[i:]) for i in range(len(ks))]
 
@@ -339,6 +348,35 @@ def _cm(basis, prm, n_stories, T1):
     return float(tab.get("Cm_other_3plus_stories", 1.0)), "Table 7-4 'Other' (system %r not recognised)" % sysname[:40]
 
 
+def storey_thetas(run, i, W=None):
+    """C1-19: storey stability coefficients theta_j = P_j Delta_j / (V_j h_j) at analysis step i of the push, with P_j the
+    NSP gravity at and above storey j (gravity_table_QG, else the level masses x g), V_j the storey shear of the lateral
+    pattern at that step (base shear x the pattern forces at and above storey j) and Delta_j the storey drift
+    displacement. [] where the record lacks the data."""
+    try:
+        su = [abs(float(x)) for x in run["rec"]["story_u"][i]]
+        hs = [float(h) for h in run["heights"]]
+        Vb = float(run["rec"]["V"][i])
+        pat = run.get("pattern") or {}
+        F = pat.get("F") or {}
+        keys = sorted(F, key=lambda k: float(k))
+        Fs = [abs(float(F[k])) for k in keys]
+        qg = list(run.get("gravity_table_QG") or [])
+        if len(qg) != len(su):
+            ms = pat.get("masses") or {}
+            qg = [float(ms[k]) * G_IN for k in sorted(ms, key=lambda k: float(k))]
+        if not (len(su) == len(hs) == len(Fs) == len(qg)) or Vb <= 0:
+            return []
+        out, prev = [], 0.0
+        sF = sum(Fs) or 1.0
+        for j in range(len(su)):
+            P = sum(qg[j:]); Vj = Vb * sum(Fs[j:]) / sF; d = abs(su[j] - prev); prev = su[j]
+            out.append(P * d / (Vj * hs[j]) if (Vj > 0 and hs[j] > 0) else 0.0)
+        return out
+    except (KeyError, IndexError, TypeError, ValueError):
+        return []
+
+
 # --------------------------------------------------------------------------- NSP target displacement
 def nsp_target(run, basis, prm, hazard_factor, site_class="D"):
     """ASCE 41-23 Eq. (7-29) target displacement for one hazard level (hazard_factor 1.0 = BSE-1N, 1.5 = BSE-2N).
@@ -346,6 +384,20 @@ def nsp_target(run, basis, prm, hazard_factor, site_class="D"):
     u, V = run["rec"]["u"], run["rec"]["V"]
     W = basis.W_kip or sum(m * G_IN for m in run["pattern"]["masses"].values())
     SXS, SX1 = basis.SDS * hazard_factor, basis.SD1 * hazard_factor
+    # C1-10: the spectrum route (prm["_spectrum_route"], pushover cli). Multi-period (ASCE 41-23 2.3.2.1, grounded: plan
+    # c1-SNL-002a q15-q17): Sa(T) = the USGS MCE_R ordinates (BSE-2N) x hazard_factor / 1.5 -- BSE-1N = 2/3 BSE-2N
+    # (2.3.1.1 / 2.3.1.2) -- linear interpolation, 11.4.5.1 long-period rule; S_XS / S_X1 from the multi-period spectrum
+    # by ASCE 7-22 21.4 (plan nlfix-c1-001 q1, q2). Two-period (2.3.2.2) or no route: S_DS / S_D1 x hazard_factor.
+    route = prm.get("_spectrum_route") or {}
+    mp = route.get("route") == "multi_period"
+    if mp:
+        from nlrha import spectrum_route as SR
+        frac = float(hazard_factor) / 1.5
+        sa_fn = lambda T, _r=route, _f=frac: _f * float(SR.mcer_sa(_r, T))
+        _sx = SR.sx_21_4(route["periods"], [frac * a for a in route["sa_mcer"]], route["TL_s"], route.get("vs30_m_s"))
+        SXS, SX1 = _sx["SXS"], _sx["SX1"]
+    else:
+        sa_fn, _sx = None, None
     T1 = run["pattern"]["T1"]
     Ki = initial_stiffness(u, V)
     phi, mk = run["pattern"]["phi"], run["pattern"]["masses"]
@@ -353,7 +405,7 @@ def nsp_target(run, basis, prm, hazard_factor, site_class="D"):
     nst = len(phi)
     Cm, Cm_basis = _cm(basis, prm, nst, T1)
     a_site, a_basis, a_user = c1_site_factor(prm, site_class)       # B12: BC / CD never silently 60
-    TL = prm.get("_TL_s")                                           # B12: long-period branch (cli reads cfg.py)
+    TL = (route.get("TL_s") if mp else None) or prm.get("_TL_s")      # B12: long-period branch (cli reads cfg.py); C1-10 route T_L
     floor1 = bool((prm.get("nsp") or {}).get("C1_C2_floor_1", False))
     u_end = float(max(u))
     dt_guess = 0.5 * u_end
@@ -361,7 +413,7 @@ def nsp_target(run, basis, prm, hazard_factor, site_class="D"):
     for it in range(40):
         ide = idealize(u, V, dt_guess)
         Te = T1 * math.sqrt(Ki / ide["Ke"]) if ide["Ke"] > 0 else T1          # Eq. (7-28)
-        Sa = spectrum_sa(Te, SXS, SX1, TL)
+        Sa = sa_fn(Te) if sa_fn is not None else spectrum_sa(Te, SXS, SX1, TL)
         mu_str = Sa * Cm / (ide["Vy"] / W)                                      # Eq. (7-32)
         C1 = 1.0 if Te > 1.0 else 1.0 + (mu_str - 1.0) / (a_site * max(Te, 0.2) ** 2)   # Eq. (7-30); T < 0.2 s -> value at 0.2 s
         C2 = 1.0 if Te > 0.7 else 1.0 + (1.0 / 800.0) * ((mu_str - 1.0) / Te) ** 2      # Eq. (7-31)
@@ -376,7 +428,9 @@ def nsp_target(run, basis, prm, hazard_factor, site_class="D"):
                    Sa=Sa, C0=C0, C1=C1, C2=C2, C1_unfloored=C1_raw, C2_unfloored=C2_raw, C1_C2_floor_1=floor1, Cm=Cm,
                    Cm_basis=Cm_basis, mu_strength=mu_str, site_class=str(site_class).upper(), C1_site_factor_a=a_site,
                    C1_site_factor_basis=a_basis, C1_site_factor_user_decision=a_user, TL_s=TL,
-                   target_disp_cm_in=dt, W_kip=W, iterations=it + 1)
+                   target_disp_cm_in=dt, W_kip=W, iterations=it + 1,
+                   spectrum_route=("multi_period" if mp else (route.get("route") or "two_period")), spectrum_source=route.get("source", "two_period"),
+                   SXS_SX1_basis=(_sx["basis"] if _sx else "S_DS / S_D1 of the package x %.3g (two-period, ASCE 41-23 2.3.2.2)" % hazard_factor))
         if abs(dt - dt_guess) < 1e-4 * max(dt, 1.0):
             break
         dt_guess = dt
@@ -398,15 +452,34 @@ def nsp_target(run, basis, prm, hazard_factor, site_class="D"):
     i_el = max(1, int(np.argmax(Varr >= 0.3 * max(V))))
     story1 = run["rec"]["story_u"][i_el][0]
     theta1 = QG * story1 / (V[i_el] * run["heights"][0]) if V[i_el] > 0 else 0.0
-    alpha_pd = -theta1                               # P-Delta slope ratio ~ -theta (first-storey stability coefficient)
+    # C1-19 (ASCE 41-23 Eq. 7-34 where-list, grounded: plan c1-SNL-001b q42 -- the negative slope ratio caused by P-Delta,
+    # no method prescribed): alpha_P-Delta = -(largest storey stability coefficient at the elastic step), default;
+    # nsp.alpha_pdelta_storey = "first" keeps the earlier first-storey value (disclosed)
+    thetas = storey_thetas(run, i_el, W)
+    pd_mode = str((prm.get("nsp") or {}).get("alpha_pdelta_storey", "critical")).lower()
+    if pd_mode == "first" or not thetas:
+        theta_pd, pd_story = theta1, 1
+    else:
+        pd_story = int(np.argmax(thetas)) + 1; theta_pd = max(thetas[pd_story - 1], theta1)
+    alpha_pd = -theta_pd                             # P-Delta slope ratio ~ -theta of the governing storey
+    pd_basis = ("-theta of storey %d (largest storey stability coefficient at the elastic step, %.4f; storey 1: %.4f)" % (pd_story, theta_pd, theta1)
+                if pd_mode != "first" else "-theta of storey 1 (nsp.alpha_pdelta_storey = first, earlier builds)")
     hl = (prm.get("nsp") or {}).get("hazard_levels") or {}
-    SX1_bse2n = basis.SD1 * float(hl.get("BSE-2N", 1.5))
-    lam = 0.8 if SX1_bse2n >= 0.6 else 0.2           # near-field factor on S_X1 for BSE-2N (Eq. 7-34)
+    if mp:                                           # C1-10: S_X1 at BSE-2N from the multi-period spectrum by ASCE 7-22 21.4
+        _f2 = float(hl.get("BSE-2N", 1.5)) / 1.5
+        _sx2 = SR.sx_21_4(route["periods"], [_f2 * a for a in route["sa_mcer"]], route["TL_s"], route.get("vs30_m_s"))
+        SX1_bse2n, lam_basis = _sx2["SX1"], _sx2["basis"]
+    else:
+        SX1_bse2n, lam_basis = basis.SD1 * float(hl.get("BSE-2N", 1.5)), "S_D1 x %.3g (two-period)" % float(hl.get("BSE-2N", 1.5))
+    # near-field factor on S_X1 for BSE-2N (Eq. 7-34; grounded: plan nlfix-c1-001 q3, PDF reading): 0.8 at S_X1 >= 0.6,
+    # 0.2 below (at exactly 0.6 the print overlaps: 0.8 taken, the conservative reading)
+    lam = 0.8 if SX1_bse2n >= 0.6 else 0.2
     alpha_e = alpha_pd + lam * (alpha2 - alpha_pd)
     h = 1.0 + 0.15 * math.log(max(out["Te"], 0.05))
     mu_max = (ide["ud"] / max(ide["uy"], 1e-9)) + (abs(alpha_e) ** (-h)) / 4.0 if alpha_e != 0 else float("inf")
     strength_ok = out["mu_strength"] < mu_max                      # 7.3.2.1 item 1
-    hm = higher_mode_check(run.get("pattern"), SXS, SX1, TL=TL)    # 7.3.2.1 item 2 (NL-R2-12)
+    hm = higher_mode_check(run.get("pattern"), SXS, SX1, TL=TL, sa_fn=sa_fn,
+                           spectrum_label=("multi-period route (%s), T_L %.1f s" % (route.get("source"), TL)) if mp else None)    # 7.3.2.1 item 2 (NL-R2-12)
     nst = nsp_status(strength_ok, hm)
     permitted = nst == "permitted"                                 # NSP alone permitted: BOTH tests passed
     sf = target_shortfall(run, out["target_disp_in"])              # NL-R2-24: failure vs numerical stop
@@ -417,8 +490,9 @@ def nsp_target(run, basis, prm, hazard_factor, site_class="D"):
     else:
         tstat = "NOT EVALUATED -- %s (ASCE 41-23 7.4.3.3.1)" % sf["text"]
     out.update(alpha2=alpha2, alpha2_basis=a2_basis, alpha_PDelta=alpha_pd, alpha_e=alpha_e, lambda_nf=lam,
-               SX1_BSE2N=SX1_bse2n, mu_max=mu_max, nsp_permitted=permitted, nsp_strength_ok=bool(strength_ok),
+               SX1_BSE2N=SX1_bse2n, lambda_basis=lam_basis, mu_max=mu_max, nsp_permitted=permitted, nsp_strength_ok=bool(strength_ok),
                higher_modes=hm, nsp_status=nst, nsp_status_text=NSP_STATUS_TEXT[nst], theta_story1_elastic=theta1,
+               theta_storeys_elastic=thetas, alpha_PDelta_storey=pd_story, alpha_PDelta_basis=pd_basis,
                nsp_ok=bool(permitted and out["reached_target"]), target_shortfall=sf, target_status=tstat)
     return out
 
@@ -730,15 +804,24 @@ def ebf_brace_fc_nsp(run, i, prm=None):
         from . import sections_db as SDB
         Tn = Fy * SDB.props(m["section"])["A"]
         QG, QUF = N[0][j], N[i][j]
-        dc = {}
+        dc, gov = {}, {}
         for perf, chi in (("CP", 1.0), ("LS", 1.3), ("IO", 1.3)):
             gc = min(EBF_GAMMA_CRITICAL * chi, 1.5)
-            Q = gc * (QUF - QG) + QG                              # + tension
-            dc[perf] = (-Q / Pn) if Q < 0 else (Q / Tn)
-        rows.append(dict(ele=t, section=m["section"], z_in=m["z"], N_kip=QUF, N_gravity_kip=QG, QCL_comp=Pn, QCL_tens=Tn, KLr=KLr, DC=dc))
+            # C1-24 (ASCE 41-23 7.5.3.2.3, grounded: plan c1-SNL-001b q52; nlfix-nsp-001 q13/q14): the check is repeated
+            # with gamma chi = 1.0 where that gives the larger D/C (the seismic action reducing the gravity action);
+            # the D/C is affine in gamma chi, so the two ends bound it
+            best = None
+            for g_ in sorted({gc, 1.0}):
+                Q = g_ * (QUF - QG) + QG                          # + tension
+                d_ = (-Q / Pn) if Q < 0 else (Q / Tn)
+                if best is None or d_ > best[0]:
+                    best = (d_, g_)
+            dc[perf], gov[perf] = best
+        rows.append(dict(ele=t, section=m["section"], z_in=m["z"], N_kip=QUF, N_gravity_kip=QG, QCL_comp=Pn, QCL_tens=Tn, KLr=KLr, DC=dc,
+                         gamma_chi_governing=gov))
     worst = {p: max(r["DC"][p] for r in rows) for p in ("CP", "LS", "IO")}
     return dict(rows=sorted(rows, key=lambda r: -r["DC"]["CP"])[:20], worst_DC=worst, n=len(rows),
-                basis="ASCE 41-23 Eq. (7-41), gamma 1.3 (Table 7-8 critical), chi 1.0 CP / 1.3 LS-IO, gamma chi <= 1.5; "
+                basis="ASCE 41-23 Eq. (7-41), gamma 1.3 (Table 7-8 critical), chi 1.0 CP / 1.3 LS-IO, gamma chi <= 1.5, repeated with gamma chi = 1.0 where more severe (7.5.3.2.3; C1-24); "
                       "Q_CL per AISC 342-22 B2.3b (AISC 360-22 E3 / D2, Fy nominal)")
 
 

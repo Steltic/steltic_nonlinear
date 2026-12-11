@@ -49,8 +49,11 @@ def test_split_level_floor_covered_by_a_higher_level_of_its_own_wing(tmp_path):
     assert t[1]["floor_ft2"] == pytest.approx(900.0) and t[1]["roof_ft2"] == 0.0        # was a roof (k2 covers wing B only)
     assert t[2]["roof_ft2"] == pytest.approx(900.0) and t[3]["roof_ft2"] == pytest.approx(900.0)
     assert t[1]["L0_kip"] == pytest.approx(65.0 * 900 / 1000) and t[1]["Lr_kip"] == 0.0
-    _, _, split = MD.ch16_gravity(pkg, _ch16())
+    ch = _ch16(); ch["gravity"]["include_roof_live"] = True        # C1-14: the earlier Lr-included sum, now an option
+    _, _, split = MD.ch16_gravity(pkg, ch)
     assert split["sum_Lexp"] == pytest.approx(0.2 * (65.0 * 900 + 20.0 * 1800) / 1000.0)
+    _, _, split_d = MD.ch16_gravity(pkg, _ch16())                  # C1-14 default: floors only
+    assert split_d["sum_Lexp"] == pytest.approx(0.2 * 65.0 * 900 / 1000.0)
     S, _ = GR.column_snow_axial(pkg)                                                   # no snow on the k1 floor
     col_k1 = next(e["tag"] for e in pkg.model.elements if e["n1"] == 0 and e["n2"] == 1000)
     assert S[col_k1] == pytest.approx(30.0 * 225.0 / 1000.0)                          # only the k3 roof quarter above

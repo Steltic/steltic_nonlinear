@@ -130,6 +130,12 @@ above the `a` point (Section 7.5.3.2.2); Limited Safety is the average of LS and
 (`risk_category`, `bpon_levels`, per-group `DC`/`LtdS` limits and D/C) and the four-analyses sheet use the same
 mapping (`pushover/performance.py`).
 
+Only the **structural** performance levels of Table 2-5 are evaluated (C1-21). The BPON's nonstructural levels (and,
+at BSE-2N, their deemed compliance through the ASCE 7 provisions for new nonstructural components) are outside the
+tool; the report says so. The Damage Control rule is a setting (C1-22, USER DECISION, RC III only):
+`nsp.dc_rule = "lower_of_both"` (default, the lower of half-way IO-LS and the `a` point) or `"a_point"` (the `a` point
+of Section 7.5.3.2.2 alone; half-way IO-LS where a backbone has no `a` point).
+
 ## Panel zones (opt-in)
 
 Default `panel_zones.mode` is **`rigid`** (centreline model, no behaviour change). Set `"mode": "scissors"` in
@@ -146,6 +152,29 @@ moment-frame joints only (unreleased beam + column ends):
   when scissors is on. This is **not** a full 8-bar Krawinkler rectangle (no geometric rigid offsets of beam/column depth).
 
 Same builder feeds NSP and NLRHA (`nlrha/model.py` imports `pushover.nonlinear_model`).
+
+## Spectrum routes (C1-10)
+
+The NSP spectrum (S<sub>a</sub>(T<sub>e</sub>), the higher-mode check, λ of Eq. 7-34) follows ASCE 41-23 2.3.2:
+
+- **Multi-period (default whenever available)** -- 2.3.2.1: the USGS multi-period ordinates at the hazard level, no
+  2/3 factor: BSE-2N = the MCE<sub>R</sub> ordinates, BSE-1N = 2/3 of them (2.3.1.1 / 2.3.1.2); linear interpolation
+  and the 11.4.5.1 long-period rule; S<sub>XS</sub> / S<sub>X1</sub> (reported, and S<sub>X1</sub> at BSE-2N for λ) from the
+  multi-period spectrum by ASCE 7-22 21.4. The S<sub>X1</sub> window is 1-2 s for v<sub>s</sub> > 1,450 ft/s and 1-5 s
+  otherwise; where the site v<sub>s</sub> is not known the 1-5 s window is taken (the larger S<sub>X1</sub>; conservative
+  reading, USER DECISION). Sources as for the NLRHA: `--spectrum-file`, `--lat/--lon` (+ `--site-class`), or
+  `<package>/nlrha/site_hazard.json` (`--site-hazard`).
+- **Two-period (fallback)** -- 2.3.2.2, S<sub>DS</sub>/S<sub>D1</sub> × the hazard factor, only where no multi-period values
+  are available (unlocated buildings); `--two-period` forces it (disclosed). A given site that cannot be fetched stops
+  the run unless `--allow-two-period-fallback`.
+
+The route, its source or reason and the ordinates are in `pushover_package.json` (`spectrum_route`) and in the report.
+
+## Scope fixes C1 (2026-12)
+
+- **QD is the dead load (C1-15).** The NSP gravity QD is the recorded seismic weight less the HR seismic-weight-only
+  partition allowance (cfg `seismic_mass_only`); `gravity_for_pushover.dead_load_basis = "seismic_weight"` restores the
+  earlier QD. The applied basis is appended to `gravity_for_pushover.expr_used`.
 
 ## Command line
 

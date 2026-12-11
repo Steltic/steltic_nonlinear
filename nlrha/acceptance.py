@@ -26,24 +26,55 @@ def risk_category(pkg, override=None):
     return "IV" if Ie >= 1.5 - 1e-9 else ("III" if Ie >= 1.25 - 1e-9 else "I_II")
 
 
+def drift_table_row(ch16, n_story, rc="I_II"):
+    """C1-16 (grounded: plan c1-SNL-001a q17, Table 12.12-1; c1-SNL-002a q03/q04 via the c1-check closure): the Table
+    12.12-1 row behind the 16.4.1.2 limit. Default the 'all other structures' row. transient_drift.table_12_12_1_row =
+    "four_story_partitions" (USER DECISION, opt-in) takes the row for structures of four stories or less above the base
+    whose interior walls, partitions, ceilings and exterior walls are designed for the story drifts -- used only where the
+    model has at most four stories, else the default row with a note. The 12.12.1.1 division by rho is NOT applied:
+    16.4.1.2 cites Table 12.12-1 only (user decision 2026-12-11, "Don't add"). Returns (value, row label, note)."""
+    d = ch16["transient_drift"]
+    other = d.get("table_12_12_1_all_other", {}).get(rc, d["table_12_12_1_all_other_RC_I_II"])
+    row = str(d.get("table_12_12_1_row", "all_other")).lower()
+    if row == "four_story_partitions":
+        four = (d.get("table_12_12_1_four_story_partitions") or {}).get(rc)
+        if four is None:
+            return other, "all other structures", "table_12_12_1_four_story_partitions has no value for Risk Category %s: default row used" % rc
+        if n_story is not None and n_story <= 4:
+            return four, "structures of four stories or less with partitions designed for the drifts (USER DECISION)", \
+                "table_12_12_1_row = four_story_partitions: valid only where interior walls, partitions, ceilings and exterior walls are designed for the story drifts -- engineer to confirm"
+        return other, "all other structures", "table_12_12_1_row = four_story_partitions requested but the model has %s stories (> 4): default row used" % n_story
+    if row != "all_other":
+        raise ValueError("transient_drift.table_12_12_1_row = %r: allowed all_other | four_story_partitions" % row)
+    return other, "all other structures", None
+
+
 def drift_limits(ch16, hn_in, H_story_in, rc="I_II", systems=None):
-    """16.4.1.2: mean limit = 2 x Table 12.12-1 ('all other structures' row for the Risk Category); for hn > 100 ft also the
-    tall-building cap hsx(4.71e-2 - 7.14e-5 hn) >= 0.03 hn (as a ratio: 0.0471 - 7.14e-5*hn_ft, floor 0.03). Ratio limits.
+    """16.4.1.2: mean limit = 2 x Table 12.12-1 (the 'all other structures' row for the Risk Category, or the C1-16 opt-in
+    row, drift_table_row); for hn > 100 ft also the tall-building cap h_sx(4.71e-2 - 7.14e-5 hn) (as a ratio:
+    0.0471 - 7.14e-5 hn_ft), not taken less than 0.03 h_sx. Ratio limits.
+    C1-17 (grounded: plan c1-SNL-002a q08, QFM original-PDF check; commentary C16.4.1.2): the standard prints the floor
+    as "0.03 hn"; the commentary describes it as 0.03 h_sx, and no errata is available locally. The floor is read as
+    0.03 h_sx -- the conservative reading (read literally, 0.03 hn would be far above any storey drift and void the
+    formula); the two readings coincide for hn below about 240 ft. User decision 2026-12-11: "Keep 0.03 hsx
+    (Recommended)"; the user may check the online ASCE 7-22 errata later.
     systems (NL-R2-17): {"X": system, "Y": system} of a mixed-system building -> the limits are also given per direction
     (`by_dir`), each from the Table 12.12-1 row of that direction's system. 16.4.1.2 sends masonry shear-wall systems to
     the 'other structures' row too, so every system in this tool's scope takes the 'all other structures' row."""
     d = ch16["transient_drift"]
-    tab = d.get("table_12_12_1_all_other", {}).get(rc, d["table_12_12_1_all_other_RC_I_II"])
+    tab, row, row_note = drift_table_row(ch16, len(H_story_in) if H_story_in is not None else None, rc)
     lim = d["factor_on_table_12_12_1"] * tab
     hn_ft = hn_in / 12.0
     tall = None
     if hn_ft > d["tall_height_ft"]:
         tall = max(d["tall_a"] - d["tall_b"] * hn_ft, d["tall_floor"])
         lim = min(lim, tall)
-    out = dict(mean_limit=lim, tall_limit=tall, table_12_12_1=tab, risk_category=rc,
+    out = dict(mean_limit=lim, tall_limit=tall, table_12_12_1=tab, risk_category=rc, table_row=row, table_row_note=row_note,
+               tall_floor_reading="0.03 h_sx (C1-17: printed '0.03 hn'; commentary 0.03 h_sx; conservative reading, user decision 2026-12-11)",
+               rho_division_12_12_1_1=False,
                unacceptable_peak=ch16["unacceptable_response"]["peak_drift_factor_of_mean_limit"] * lim)
     if systems:
-        out["by_dir"] = {d: dict(system=sy, table_row="all other structures", table_12_12_1=tab, mean_limit=lim,
+        out["by_dir"] = {d: dict(system=sy, table_row=row, table_12_12_1=tab, mean_limit=lim,
                                  unacceptable_peak=out["unacceptable_peak"]) for d, sy in systems.items()}
     return out
 
@@ -163,7 +194,11 @@ def fc_action_class(ch16, kind, section=None, z_in=None, override=None):
     16.4.2.1 with the 11.2 definitions (grounded: plan nlfix-nlrha-001 q1, q9r1). The designation is the engineer's
     (USER DECISION): ch16 force_controlled.action_class by_group {"SECTION@z": cls} > by_section {"SECTION": cls} >
     the kind default ("columns", "ebf_braces"); `override` = the same mapping from --fc-class (wins). Defaults: columns
-    ordinary (the previous behaviour, phi 0.9), EBF braces critical (AISC 341-22 Table A-1.7.3)."""
+    critical (C1-23: AISC 341-22 Tables A-1.7.1 / A-1.7.2 make column axial force force-controlled and Critical at any
+    P_G/P_ye, and column flexure Critical where P_G/P_ye > 0.6 -- the only case in which this tool checks column flexure
+    as force-controlled; grounded: plan c1-SNL-002a q01, q02, PDF-checked; see fc_class_basis for OCBF / OMF / IMF),
+    EBF braces critical (AISC 341-22 Table A-1.7.3). phi is 0.90 for both Critical and Ordinary, so the default change
+    alters labels only."""
     ac = dict(((ch16 or {}).get("force_controlled") or {}).get("action_class") or {})
     for k, v in (override or {}).items():
         if k in ("by_group", "by_section"):
@@ -177,10 +212,33 @@ def fc_action_class(ch16, kind, section=None, z_in=None, override=None):
         if z_in is not None:
             cls = grp.get("%s@%.0f" % (sk, z_in))
         cls = cls or {_sec_key(k): v for k, v in (ac.get("by_section") or {}).items()}.get(sk)
-    cls = str(cls or ac.get(kind) or ("critical" if kind == "ebf_braces" else "ordinary")).strip().lower()
+    cls = str(cls or ac.get(kind) or "critical").strip().lower()
     if cls not in FC_CLASSES:
         raise ValueError("force-controlled action class %r for %s %s is not one of %s" % (cls, kind, section or "", FC_CLASSES))
     return cls
+
+
+# C1-23 (grounded: plan c1-SNL-002a q01, q02; Appendix 1 table titles pdf 231-233): the AISC 341-22 Appendix 1 table
+# behind the column action classes. OCBF, OMF and IMF have no Appendix 1 table; the SCBF rows (Table A-1.7.2) are used
+# by analogy -- user decision 2026-12-11, "Use SCBF by analogy (Recommended)".
+_FC_TABLE = {"SMF": "AISC 341-22 Table A-1.7.1 (SMF)", "SCBF": "AISC 341-22 Table A-1.7.2 (SCBF)",
+             "EBF": "AISC 341-22 Table A-1.7.3 (EBF)"}
+_FC_ANALOGY = ("OCBF", "OMF", "IMF")
+
+
+def fc_class_basis(system):
+    """C1-23: the source of the column action classes for `system` (one system, or "X/Y" for a mixed building)."""
+    parts = []
+    for sy in [x.strip().upper() for x in str(system or "").replace(",", "/").split("/") if x.strip()] or ["?"]:
+        if sy in _FC_TABLE:
+            t = _FC_TABLE[sy]
+        elif sy in _FC_ANALOGY:
+            t = "AISC 341-22 Table A-1.7.2 (SCBF) rows applied by analogy (no AISC 341 App. 1 table for this system)"
+        else:
+            t = "the Appendix 1 table for this system was not checked here; columns Critical as the conservative default"
+        parts.append("%s: %s" % (sy, t))
+    return ("column axial force Critical at any P_G/P_ye, column flexure Critical where P_G/P_ye > 0.6 (otherwise "
+            "deformation-controlled) -- " + "; ".join(dict.fromkeys(parts)))
 
 
 def fc_phi(ch16, cls):
@@ -913,6 +971,8 @@ def _evaluate_core(results, pkg, ch16, PG16, grav_split, SMS, Ie=1.0, phi_col=No
     lim = drift_limits(ch16, hn, heights, rc, systems=({d: v.get("system") for d, v in by_dir.items()} if by_dir else None))
     n_story = len(heights)
     # ---- per-record unacceptable-response screen (16.4.1.1)
+    item4 = _item4_setup(pkg, ch16, heights)                         # C1-11: 16.4.1.1 item 4 (gravity connections)
+    item6 = _item6_setup(ch16, hn)                                   # C1-12: 16.4.1.1 item 6 (residual drift, > 240 ft)
     per = []
     for r in results:
         st = record_status(r)
@@ -943,6 +1003,10 @@ def _evaluate_core(results, pkg, ch16, PG16, grav_split, SMS, Ie=1.0, phi_col=No
         if beyond:
             flags.append("%d deformation-controlled elements beyond the valid modelling range (b)%s" % (len(beyond), " -- record incomplete" if lower else ""))
         flags += list((fc_flags or {}).get(r["record"]) or [])         # B1: 16.4.1.1 item 3 (counted on the second pass)
+        if has_peaks and st in ("completed", "incomplete", "collapse"):
+            flags += _item4_flags(item4, r, lower)                     # C1-11
+        if st == "completed":
+            flags += _item6_flags(item6, r)                            # C1-12
         if r.get("collapse_stop"):                                     # B17: optional drift-based collapse stop
             flags.append("collapse: %s" % r["collapse_stop"].get("text"))
         res = r.get("residual_drift")
@@ -1229,6 +1293,7 @@ def _evaluate_core(results, pkg, ch16, PG16, grav_split, SMS, Ie=1.0, phi_col=No
         fc_action_classes=dict(columns={k: sum(1 for v in cls_of.values() if v == k) for k in FC_CLASSES if any(v == k for v in cls_of.values())},
                                ebf_braces=(cls_ebf if brace_fc else None), B_mode=("expected" if B_used == "expected" else B_used),
                                noncritical_exception_1=exc1,
+                               table_basis=fc_class_basis(getattr(getattr(pkg, "basis", None), "system", None)),   # C1-23
                                source=("phi_col override %.2f" % phi_col) if phi_col is not None else "ch16 force_controlled.action_class" + (" + --fc-class" if fc_class else "")),
         worst_FC_DC_ebf_braces=(max((r["DC"] for r in brace_fc), default=None)),
         worst_FC_DC_default=(max((r.get("DC_default_group_max", r["DC"]) for r in col_table), default=None)),
@@ -1238,7 +1303,8 @@ def _evaluate_core(results, pkg, ch16, PG16, grav_split, SMS, Ie=1.0, phi_col=No
         worst_C3_9_info=(max((r.get("DC_C3_9_info_group_max") for r in col_table if r.get("DC_C3_9_info_group_max") is not None), default=None)),
         worst_C3_9_info_column=(lambda rr: ("%s @ z %.0f in" % (rr["section"], rr["z_in"])) if rr else None)(
             max((r for r in col_table if r.get("DC_C3_9_info_group_max") is not None), key=lambda r: r["DC_C3_9_info_group_max"], default=None)),
-        residual_applicable=tall240, residual_ok=(None if not tall240 else (bool(_AR.ratio_ok(np.max(mean_resid), ch16["residual_drift"]["limit"])) if mean_resid is not None else None)))
+        residual_applicable=tall240, residual_ok=(None if not tall240 else (bool(_AR.ratio_ok(np.max(mean_resid), ch16["residual_drift"]["limit"])) if mean_resid is not None else None)),
+        unacceptable_item4=_item_summary(item4, per, "16.4.1.1 item 4"), unacceptable_item6=_item_summary(item6, per, "16.4.1.1 item 6"))
     crit_fail = [k for k in ("mean_drift_ok", "deformation_ok", "force_controlled_ok") if verdict[k] is False] + (["residual_ok"] if (tall240 and verdict["residual_ok"] is False) else [])
     if not verdict["unacceptable_ok"]:
         status = "NOT ACCEPTABLE"                 # decided: more unacceptable records than 16.4.1.1 permits; the rest cannot change it
@@ -1263,6 +1329,82 @@ def _evaluate_core(results, pkg, ch16, PG16, grav_split, SMS, Ie=1.0, phi_col=No
                 fc_notes=sorted(fc_notes | set(brace_fc_notes)), drift_method=("aligned_points" if all(r.get("drift_method") == "aligned_points" for r in results if record_status(r) == "completed") else "legacy_corner_nodes"))
 
 
+# --------------------------------------------------------------------------- C1-11 / C1-12: 16.4.1.1 items 4 and 6 per record
+def _item4_setup(pkg, ch16, heights):
+    """C1-11 -- ASCE 7-22 16.4.1.1 item 4 (grounded: plan c1-SNL-001a q14): a record is an unacceptable response where an
+    element that is not explicitly modelled deforms beyond the limit at which it can no longer carry its gravity load.
+    In this tool those elements are the shear (simple) connections of the gravity beams (released at both ends, B20):
+    their rotation demand in a record is the record's peak storey drift of the storey below the beam level -- the same
+    measure as the B20 mean check -- against gravity_system.connection_rotation_capacity_rad. Where that capacity is
+    not supplied (USER DECISION, as in B20) item 4 is listed as NOT EVALUATED and counts nothing.
+    ch16 unacceptable_response.item4_gravity_connections.apply = false switches the per-record count off (disclosed)."""
+    cfg = ((ch16.get("unacceptable_response") or {}).get("item4_gravity_connections") or {})
+    apply = bool(cfg.get("apply", True))
+    cap = (ch16.get("gravity_system") or {}).get("connection_rotation_capacity_rad")
+    try:
+        beams = gravity_system_beams(pkg)
+    except Exception:                                               # noqa: BLE001 -- packages without a schedule/model
+        beams = {}
+    zs = [float(x) for x in np.cumsum(heights)] if heights else []
+    stories = sorted({min(range(len(zs)), key=lambda j: abs(zs[j] - z)) for z in beams.values()}) if (beams and zs) else []
+    if not apply:
+        status, why = "off", "unacceptable_response.item4_gravity_connections.apply = false: not counted (disclosed)"
+    elif not beams:
+        status, why = "not_applicable", "no gravity beam with shear connections at both ends in the model"
+    elif not cap:
+        status, why = "not_evaluated", ("%d gravity beam(s) with shear connections: no connection rotation capacity supplied "
+                                        "(gravity_system.connection_rotation_capacity_rad) -- USER DECISION" % len(beams))
+    else:
+        status, why = "evaluated", ("record peak storey drift at the %d gravity-beam storey(s) vs connection rotation capacity %.4f rad"
+                                    % (len(stories), float(cap)))
+    return dict(status=status, why=why, cap=(float(cap) if cap else None), stories=stories, n_beams=len(beams))
+
+
+def _item4_flags(it, r, lower=False):
+    if it["status"] != "evaluated":
+        return []
+    pk = np.asarray(r["peak_story_drift"], float).reshape(len(r["peak_story_drift"]), -1)
+    worst = max(((float(np.nanmax(pk[i])), i) for i in it["stories"] if i < len(pk)), default=None)
+    if worst is None or _AR.ratio_ok(worst[0], it["cap"]):          # B29 rounding, same as the drift checks
+        return []
+    return ["gravity-beam connection rotation %.4f rad (storey %d drift) > capacity %.4f rad (16.4.1.1 item 4)%s"
+            % (worst[0], worst[1] + 1, it["cap"], " -- lower bound, record incomplete" if lower else "")]
+
+
+def _item6_setup(ch16, hn_in):
+    """C1-12 -- ASCE 7-22 16.4.1.1 item 6 (grounded: plan c1-SNL-001a q14): for a structure taller than 240 ft, a record
+    whose residual drift in any storey exceeds 0.015 h_sx is an unacceptable response. Values from ch16
+    unacceptable_response.residual_drift_item6 (height_ft, limit); apply = false switches it off (disclosed)."""
+    cfg = ((ch16.get("unacceptable_response") or {}).get("residual_drift_item6") or {})
+    h_ft = float(cfg.get("height_ft", 240)); lim = float(cfg.get("limit", 0.015)); apply = bool(cfg.get("apply", True))
+    hn_ft = hn_in / 12.0
+    if not apply:
+        status, why = "off", "unacceptable_response.residual_drift_item6.apply = false: not counted (disclosed)"
+    elif hn_ft <= h_ft:
+        status, why = "not_applicable", "h_n %.0f ft <= %.0f ft" % (hn_ft, h_ft)
+    else:
+        status, why = "evaluated", "h_n %.0f ft > %.0f ft: record residual storey drift vs %.3f h_sx" % (hn_ft, h_ft, lim)
+    return dict(status=status, why=why, limit=lim, height_ft=h_ft)
+
+
+def _item6_flags(it, r):
+    if it["status"] != "evaluated":
+        return []
+    res = [_f(x) for x in (r.get("residual_drift") or [])]
+    res = [(x, i) for i, x in enumerate(res) if x is not None]
+    if not res:
+        return []
+    x, i = max(res)
+    return ["residual storey drift %.2f%% (storey %d) > %.1f%% h_sx (16.4.1.1 item 6)" % (100 * x, i + 1, 100 * it["limit"])] \
+        if _AR.ratio_ok(x, it["limit"]) is False else []
+
+
+def _item_summary(it, per, clause):
+    tag = "(%s)" % clause
+    n = sum(1 for p in per if any(tag in f for f in p["flags"]))
+    return dict(clause="ASCE 7-22 " + clause, status=it["status"], basis=it["why"], n_records=n)
+
+
 def suite_checks(gm, ch16):
     """B18: the ground-motion suite conditions of the verdict -- 16.2.3.2 (suite mean of the maximum-direction spectra not
     below 90 % of the target in the period range) and 16.2.4 (mean component spectrum applied in each direction within
@@ -1282,6 +1424,10 @@ def suite_checks(gm, ch16):
                         text=("16.2.4 orientation: mean component spectrum per direction deviates X %.1f%% / Y %.1f%% from the mean of all components (limit %.0f%%)%s"
                               % (100 * (gm.get("orientation_dev_x") or 0), 100 * (gm.get("orientation_dev_y") or 0), 100 * tol,
                                  "" if ok else (" -- NOT MET: re-orient or re-select the suite" if inv else " -- NOT MET (reported only: orientation.in_verdict = false)")))))
+    nf = gm.get("near_fault") or {}
+    if nf.get("near_fault") and not nf.get("rotation_applied"):     # C1-13: 16.2.4 near-fault rotation not applied
+        out.append(dict(check="near_fault_rotation", clause="16.2.4", ok=False, in_verdict=True,
+                        text=nf.get("text") or "16.2.4: near-fault site -- fault-normal / fault-parallel rotation NOT applied"))
     return out
 
 

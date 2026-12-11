@@ -334,6 +334,11 @@ def content(g, project=None, engineer=None, reviewer=None):
 
     s = Section("4. Target spectrum, ground motions, scaling (16.2)"); S.append(s)
     gm = g["gm"] or (g["nl"] or {}).get("ground_motions")
+    _rt = (gm or {}).get("spectrum_route")                         # C1-10: the route, its source / reason
+    s.p("Spectrum route (C1-10): " + (_rt.get("text") if _rt else
+        "not yet recorded -- the multi-period MCE_R spectrum (ASCE 7-22 11.4.5.1) is used whenever multi-period values are available "
+        "(job spectrum file, site latitude / longitude, or a site hazard file); otherwise the two-period spectrum under 11.4.5 Exception 2. "
+        "[State the site location and site class, or that the building is not located.]"))
     s.t([["Criterion", "Rule adopted", "Clause"],
          ["Target spectrum", (gm.get("target_label") if gm and gm.get("target_label") else ch16["target_spectrum"]["rule"]), ch16["target_spectrum"]["clause"]],
          ["Number of motions", "%d pairs of orthogonal horizontal components (minimum %d)" % ((len(gm["selected"]) if gm else 11), ch16["n_motions"]["min"]), ch16["n_motions"]["clause"]],
@@ -413,7 +418,9 @@ def content(g, project=None, engineer=None, reviewer=None):
     C39_BASIS = ("ASCE 7-22 16.4.2 takes only the classification of actions from ASCE 41; 16.4.2.1 checks the force-controlled column "
                  "axial force and 16.4.2.2 judges deformation-controlled flexure by its valid range of modelling, so AISC 342-22 "
                  "C3.4a.2b (C3-9 with m = 1 and M_CE, C3-10) is not part of the Chapter 16 verdict")
-    tab = ch16["transient_drift"]["table_12_12_1_all_other"].get(rc, 0.02)
+    from . import acceptance as _AC                                  # C1-16: the Table 12.12-1 row actually used
+    _nst = len(b.heights_in) if getattr(b, "heights_in", None) else None
+    tab, _row, _row_note = _AC.drift_table_row(ch16, _nst, rc)
     mean_lim = ch16["transient_drift"]["factor_on_table_12_12_1"] * tab
     tall = None
     if hn_ft and hn_ft > ch16["transient_drift"]["tall_height_ft"]:
@@ -421,7 +428,9 @@ def content(g, project=None, engineer=None, reviewer=None):
     s.t([["Criterion", "Rule adopted for Risk Category %s" % rcs, "Clause"],
          ["Suite statistic", ch16["results_basis"]["rule"], ch16["results_basis"]["clause"]],
          ["Unacceptable response", ch16["unacceptable_response"]["rule"] + " -- permitted here: %d" % ch16["unacceptable_response"]["max_unacceptable"].get(rc, 0), ch16["unacceptable_response"]["clause"]],
-         ["Mean transient story drift", "<= %.1f%% of h_sx (2 x the Table 12.12-1 value %.3f)%s; peak per record <= %.1f%%" % (100 * mean_lim, tab, (" and <= %.2f%% by the height formula" % (100 * tall)) if tall else "", 150 * mean_lim)
+         ["Mean transient story drift", "<= %.1f%% of h_sx (2 x the Table 12.12-1 value %.3f, row: %s%s)%s; peak per record <= %.1f%%" % (100 * mean_lim, tab, _row, (" -- " + _row_note) if _row_note else "",
+                                         (" and <= %.2f%% by the height formula, not taken below 0.03 h_sx (the printed floor reads 0.03 hn; the commentary gives 0.03 h_sx and no errata is available locally -- the conservative h_sx reading is used, user decision 2026-12-11; the online errata may be checked later)" % (100 * tall)) if tall else "", 150 * mean_lim)
+          + "; the 12.12.1.1 rho division is a Chapter 12 design-drift rule not cited by 16.4.1.2 and is not applied (user decision 2026-12-11)"
           + ((" -- per direction (mixed systems, 12.2.2): %s; each takes the 'all other structures' row of Table 12.12-1 (16.4.1.2), so the limit is the same in both directions"
               % ", ".join("%s %s" % (d, x.get("system")) for d, x in sorted((getattr(b, "by_dir", None) or {}).items()))) if getattr(b, "by_dir", None) else ""), ch16["transient_drift"]["clause"]],
          ["Residual drift", ("<= %.1f%% of h_sx (h_n > %d ft)" % (100 * ch16["residual_drift"]["limit"], ch16["residual_drift"]["height_ft"])) if (hn_ft and hn_ft > ch16["residual_drift"]["height_ft"]) else "not applicable (h_n <= %d ft)" % ch16["residual_drift"]["height_ft"], ch16["residual_drift"]["clause"]],
@@ -462,7 +471,13 @@ def content(g, project=None, engineer=None, reviewer=None):
          ["Story drift limit of the linear design", (("%.3f h_sx" % g["drift_limit"]) if g["drift_limit"] else "[Table 12.12-1]") if not (bdir and all(x.get("drift_limit") for x in bdir.values())) else
           " · ".join("%s %.3f h_sx" % (d, x["drift_limit"]) for d, x in sorted(bdir.items())), "cfg.py drift_limit" if not bdir else "per direction"],
          ["16.1.2 drift relief", ("IN FORCE: linear target %s from the Chapter 16 result of job %s (mean drift %s vs %s); the relaxed design is provisional until the Chapter 16 analysis is re-run on it" % (rel.get("linear_target"), rel.get("nlrha_job"), rel.get("nlrha_mean_drift"), rel.get("nlrha_limit"))) if rel else ("not applicable (Risk Category IV keeps the 12.12.1 limits)" if rc == "IV" else "not applied -- the 12.12.1 limits govern the linear design"), "cfg.py drift_relief_16_1_2"],
-         ["Capacity design", "; ".join("%s: %s" % (k, _readable(v, 160)) for k, v in cd.items() if k in ("SCWB", "panel_zone", "redundancy")) or "[per AISC 341]", "calc_package.json capacity_design"]])
+         ["Capacity design", "; ".join("%s: %s" % (k, _readable(v, 160)) for k, v in cd.items() if k in ("SCWB", "panel_zone", "redundancy")) or "[per AISC 341]", "calc_package.json capacity_design"],
+         # C1-18 (grounded: plan c1-SNL-001a q25): the rest of the 16.1.2 record
+         ["16.1.2 further relief and conditions",
+          ("not applicable (Risk Category IV)" if rc == "IV" else
+           "the 12.12.5 limits are relieved with the 12.12.1 limits; where the Chapter 16 mean storey drifts exceed 150% of the 12.12.1 limits, "
+           "deformation-sensitive nonstructural components shall be designed for two thirds of the mean drifts [engineer to confirm]")
+          + "; A_x may be taken as 1.0 where accidental torsion is modelled in the Chapter 16 analysis (16.3.4)", "16.1.2"]])
 
     s = Section("8. Independent design review (16.5)"); S.append(s)
     s.p(ch16["design_review"]["rule"] + ". The reviewer's scope, agreed before the analysis:")

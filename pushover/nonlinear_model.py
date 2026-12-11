@@ -410,12 +410,13 @@ def gravity_settings(prm):
     return g
 
 
-def gravity_expression(g, snow_note=""):
+def gravity_expression(g, snow_note="", qd_basis=None):
     m = float(g["multiplier"])
     head = "QG = %sQD + QL + QS%s" % ("%.3g*(" % m if m != 1.0 else "", ")" if m != 1.0 else "")
-    return ("%s (ASCE 41-23 Eq. 7-3%s); QD = recorded seismic weight of the level; QL = %.3g x unreduced floor live%s; "
+    qd = qd_basis or "dead load of the level (recorded seismic weight less the HR seismic-weight-only partition allowance, C1-15)"
+    return ("%s (ASCE 41-23 Eq. 7-3%s); QD = %s; QL = %.3g x unreduced floor live%s; "
             "QS = %s; distribution: %s"
-            % (head, "" if m == 1.0 else ", x%.3g multiplier (job setting; Eq. 7-3 has none)" % m, float(g["live_fraction"]),
+            % (head, "" if m == 1.0 else ", x%.3g multiplier (job setting; Eq. 7-3 has none)" % m, qd, float(g["live_fraction"]),
                " (roof live load included -- job setting)" if g["roof_live"] else " (roof live load excluded, 7.2.3.2)",
                snow_note or "%.3g x flat roof snow where it exceeds %g psf, else 0" % (float(g["snow_effective_fraction"]), float(g["snow_threshold_psf"])),
                "beam element loads (two-way bay tributary)" if g["distribution"] == "members" else "nodal at the bay column corners"))
@@ -442,10 +443,16 @@ def gravity_loads(pkg, prm, verbose=True):
     lv_all = levels(pkg)
     excl = MG.gravity_excluded_nodes(pkg)
     table, dist_levels, snow_notes = [], [], []
+    # C1-15 (grounded: plan c1-SNL-001b q26, ASCE 41-23 7.2.3.1): QD is the dead load -- the recorded seismic weight less
+    # the HR seismic-weight-only partition allowance; gravity_for_pushover.dead_load_basis = "seismic_weight" restores W
+    _d_basis = str(((prm or {}).get("gravity_for_pushover") or {}).get("dead_load_basis") or "dead").lower()
+    _d_parts, _d_items = [], []
     for lv in trib:
         k = lv["k"]
         slaves = [s for (_k, _z, _m, s) in lv_all if _m == lv["master"]][0]
         WD = level_mass(pkg, lv["master"], slaves)["m"] * G_IN
+        _adj = GR.dead_load_adjustment(info, lv, _d_basis)                 # C1-15: QD = dead load (7.2.3.1)
+        WD = max(WD - _adj["remove_kip"], 0.0); _d_parts += _adj["parts"]; _d_items += [x for x in _adj["open_items"] if x not in _d_items]
         S_psf = float((info.get("snow_by_level") or {}).get(k, info.get("snow") or 0.0) or 0.0)
         if S_psf > float(g["snow_threshold_psf"]) or (S_psf > 0 and str(g["snow_at_or_below_threshold"]).lower() == "include"):
             fS = float(g["snow_effective_fraction"])
@@ -484,7 +491,12 @@ def gravity_loads(pkg, prm, verbose=True):
     for row, dl in zip(table, dist_levels):
         row.update(members_kip=round(dl["members_kip"], 1), nodal_kip=round(dl["nodal_kip"], 1),
                    edge_nodal_kip=round(dl["edge_nodal_kip"], 1))
-    expr = gravity_expression(g, "; ".join(snow_notes))
+    _qd = (("dead load of the level (C1-15): recorded seismic weight less the HR seismic-weight-only partition allowance"
+            + (" (" + "; ".join(_d_parts) + ")" if _d_parts else " (none in cfg)")) if _d_basis == "dead"
+           else "recorded seismic weight of the level (dead_load_basis = seismic_weight, earlier builds)")
+    expr = gravity_expression(g, "; ".join(snow_notes), _qd)
+    if _d_items:
+        expr += "; open: " + "; ".join(_d_items)
     blk = prm.setdefault("gravity_for_pushover", {}) if isinstance(prm, dict) else {}
     if blk.get("expr") and "1.1" in str(blk.get("expr")) and float(g["multiplier"]) == 1.0:
         loads.meta["expr_mismatch"] = ("params gravity_for_pushover.expr %r is display text from an older template; the applied "

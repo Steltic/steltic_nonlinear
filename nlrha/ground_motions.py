@@ -132,7 +132,9 @@ def select_and_scale(recs, SDS, SD1, TL, T_lower, T_upper, n_select=11, periods=
     [T_lower, T_upper]. Selection: the n pairs whose RotD100 shape best fits the target (smallest log-ratio
     dispersion over the range) -- a spectral-shape criterion consistent with 16.2.2's 'spectral shape similar'.
 
-    Site-specific extras (nlrha/site_hazard.py): `target` = (periods, sa, label) replaces the code spectrum
+    Site-specific extras (nlrha/site_hazard.py): `target` = (periods, sa, label[, fn]) replaces the code spectrum
+    (C1-10: fn(T) evaluates the target -- the multi-period route's linear interpolation, nlrha/spectrum_route.py;
+    without fn the ordinates are interpolated log-log, the conditional-spectrum path)
     (multi-period MCE_R or a conditional spectrum); `deagg` adds a soft M / R consistency penalty to the ranking
     (16.2.2); `pulse_fraction` reserves that share of the suite for records flagged pulse=True in their index;
     `sf_bounds` = (lo, hi) drops records whose shape-fit factor falls outside it before the suite is formed; default
@@ -154,8 +156,9 @@ def select_and_scale(recs, SDS, SD1, TL, T_lower, T_upper, n_select=11, periods=
         tgt = target_mcer(periods, SDS, SD1, TL); target_label = "MCE_R = 1.5 x design spectrum (16.2.1.1 / 11.4.6)"
     else:
         from . import site_hazard as SH
-        tp, ts, target_label = target
-        tgt = SH.interp_spectrum(tp, ts, periods)
+        tp, ts, target_label = target[:3]
+        fn = target[3] if len(target) > 3 else None                # C1-10: the route's own interpolation (11.4.5.1)
+        tgt = np.asarray(fn(periods), float) if fn is not None else SH.interp_spectrum(tp, ts, periods)
     for r in recs:
         r["rotd100"] = rotd100(r["a1"], r["a2"], r["dt"], periods)
         r["sa1"] = sdof_peak(r["a1"], r["dt"], periods); r["sa2"] = sdof_peak(r["a2"], r["dt"], periods)

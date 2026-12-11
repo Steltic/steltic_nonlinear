@@ -21,12 +21,12 @@ Here the framed floor plate is rebuilt from the package's own geometry, the same
     dead load would put the floor density on a light roof girder as a point load (Ex16: the 56-ft gym girder yields
     under gravity alone, because the level's seismic weight averages the 75 psf classroom floors with the 24 psf gym
     roof); the girders' own gravity moments are not part of this nodal idealisation (as before).
-The level dead load D stays the recorded seismic weight of the level (mass x g: D + cladding + the cfg's extra mass),
-distributed in proportion to the tributary floor area.
+The level dead load D is the recorded seismic weight of the level (mass x g: D + cladding + the cfg's extra mass) less
+the HR seismic-weight-only inputs (C1-15, dead_load_adjustment), distributed in proportion to the tributary floor area.
 
-Roof live load Lr is NOT "L" in ASCE 7 terms; 16.3.2 speaks of L only. It is included here at the 40% factor
-(conservative for column compression, P-delta and the 25% exception screen) and listed separately in the table so the
-engineer can see its share. A level without detectable bays (skewed or non-orthogonal grids) falls back to the convex
+Roof live load Lr is NOT "L" in ASCE 7 terms; 16.3.2 speaks of L only (C1-14). nlrha/model.py leaves it out of the
+16.3.2 case by default (gravity.include_roof_live = false); occupiable roofs (cfg occupied_roof_levels) are L. The
+roof live load is still tabulated here so the engineer can see it. A level without detectable bays (skewed or non-orthogonal grids) falls back to the convex
 hull of its slaves, loaded on its column nodes only, and says so in the table (`method`).
 """
 from __future__ import annotations
@@ -79,11 +79,57 @@ def cfg_loads(pkg):
     except (TypeError, ValueError, AttributeError):
         out["occupied_roof_levels"] = []
     out["Lr_by_level"] = CV.num_map(CV.get(cfg, "Lr_by_level"))
+    # C1-15: the HR engine's seismic-weight-only inputs (engine3d.floor_w: added to W, never to gravity) and the 12.7.2
+    # live / snow shares that W can carry -- read so that D can be the dead load, not the seismic weight
+    out["seismic_mass_only"] = _level_values(CV.get(cfg, "seismic_mass_only"))
+    out["seismic_weight_kip"] = _level_values(CV.get(cfg, "seismic_weight_kip"))
+    out["storage_in_W"] = bool(CV.get(cfg, "storage") or CV.get(cfg, "storage_levels"))
     if cfg is None:
         out["sources"]["cfg"] = why
     if out["L_floor"] is None and getattr(pkg.basis, "L_floor_psf", None) is not None:
         out["L_floor"] = float(pkg.basis.L_floor_psf); out["sources"]["L_floor"] = pkg.basis.sources.get("L_floor_psf", "package basis")
     return out
+
+
+def _level_values(v):
+    """{int level: value} or {"all": value} from a cfg per-level input (a number applies to every level)."""
+    from pushover import cfg_values as CV
+    n = CV.number(v)
+    if n is not None:
+        return {"all": n}
+    return CV.num_map(v)
+
+
+def _lvl(m, k):
+    return float(m.get(k, m.get("all", 0.0)) or 0.0)
+
+
+def dead_load_adjustment(info, lv, basis="dead"):
+    """C1-15 -- the dead load D (ASCE 7-22 16.3.2; ASCE 41-23 7.2.3.1 QD) of level lv from its recorded seismic weight
+    (grounded: plans c1-SNL-001a q09, c1-SNL-001b q26: D / QD is the dead load). The recorded mass is the HR seismic
+    weight W (12.7.2): dead + cladding + member self-weight + the cfg's seismic-weight-only inputs (engine3d.floor_w:
+    cfg seismic_mass_only {k: psf} -- e.g. the 12.7.2 item-2 partition allowance, which the floor live load already
+    carries as L -- and seismic_weight_kip {k: kip}, lumped equipment), which the HR engine never applies as gravity.
+    basis "dead" (default) removes seismic_mass_only (psf x the level's framed area); lumped equipment is dead load
+    physically and is kept (stated); "seismic_weight" keeps W unchanged (earlier builds, disclosed). Storage live (12.7.2 item 1) and roof snow
+    (item 4) shares that W may also carry are NOT removed: they are listed as open items. Returns
+    dict(remove_kip, parts [text], open_items [text])."""
+    k = lv["k"]
+    parts, items, rem = [], [], 0.0
+    if str(basis).lower() == "dead":
+        psf = _lvl(info.get("seismic_mass_only") or {}, k)
+        if psf:
+            kip = psf * lv["area_ft2"] / 1000.0
+            rem += kip; parts.append("L%d: seismic-weight-only %.3g psf x %.0f ft2 = %.1f kip removed" % (k, psf, lv["area_ft2"], kip))
+    kip = _lvl(info.get("seismic_weight_kip") or {}, k)
+    if kip:                                                         # lumped equipment: physically dead load -> kept
+        parts.append("L%d: cfg seismic_weight_kip %.1f kip (lumped equipment) kept in D" % (k, kip))
+    if info.get("storage_in_W"):
+        items.append("cfg declares storage: the 12.7.2 item-1 storage live share in the recorded seismic weight is not removed from D (open item)")
+    sn = max([float(info.get("snow") or 0.0)] + [float(x) for x in (info.get("snow_by_level") or {}).values()])
+    if sn > 45.0:
+        items.append("roof snow %.0f psf: the 12.7.2 item-4 snow share in the recorded seismic weight is not removed from D (open item)" % sn)
+    return dict(remove_kip=rem, parts=parts, open_items=items)
 
 
 # --------------------------------------------------------------------------- geometry

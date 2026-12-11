@@ -91,11 +91,55 @@ V<sub>s30</sub>, mechanism, pulse flag) when it sits in the folder.
 - Near-fault screen (11.4.1 distances, sources with ≥ 5 % contribution) → the pulse-type share of the suite (16.2.2).
 - Offline: `--offline --design-json <saved fetch_design> --deagg-json <saved {T*: fetch_disagg}>`.
 
-Then `nlrha run --target mcer` (site-specific Method 1) or `--target cs [--cs-period T*]` (Method 2): selection ranks
+Then `nlrha run` (the multi-period Method 1 target is the default once the site hazard exists; `--target mcer` requires it) or `--target cs [--cs-period T*]` (Method 2): selection ranks
 by spectral-shape misfit plus a soft M / R consistency penalty against the disaggregation mean, reserves
 `--pulse-fraction` of the suite for `pulse` records, keeps only records inside `--sf-bounds lo-hi` if given, and applies
 the 16.2.3.2 / 16.2.4 rules unchanged against the chosen target. The report names the target, the sets and the
 disaggregation it was ranked against.
+
+## Spectrum routes (C1-10)
+
+The scaling target follows one of two routes, recorded in `gm_scaling.json` / `nlrha_package.json`
+(`ground_motions.spectrum_route`: route, source, reason, ordinates) and printed in the report and the 16.1.4 document:
+
+- **Multi-period (default whenever multi-period values are available)** -- ASCE 7-22 11.4.5.1 / 11.4.6 / 16.2.1.1: the
+  USGS multi-period MCE<sub>R</sub> ordinates at the 22 fixed periods (1.5 × the 2/3 design values = the MCE<sub>R</sub>
+  ordinates), interpolated **linearly** in T and S<sub>a</sub>; above 10 s S<sub>a</sub>(10)·10/T up to T<sub>L</sub> and
+  S<sub>a</sub>(10)·10·T<sub>L</sub>/T² beyond (as printed: with T<sub>L</sub> ≤ 10 s the second form applies at once, a
+  step down just past 10 s, flagged). Sources: `--spectrum-file <job file>` ({periods, sa_mcer, TL_s, site_class,
+  vs30_m_s, source}), `--lat/--lon` with `--site-class` (the existing USGS design-maps call, made now), or the
+  package's `nlrha/site_hazard.json` from `nlrha hazard`.
+- **Two-period (fallback)** -- 1.5 × the 11.4.5.2 spectrum from S<sub>DS</sub>, S<sub>D1</sub>, T<sub>L</sub>, only where no
+  multi-period values are available (11.4.5 Exception 2), e.g. an unlocated example building; the report states it.
+
+`--target auto` (default) picks the route; `--target code` forces two-period (disclosed as an explicit choice);
+`--target mcer` requires the multi-period route; `--target cs` is the conditional spectrum (Method 2, unchanged). A
+site that is given but cannot be fetched **stops** the run; `--allow-two-period-fallback` proceeds on two-period and
+the report says why. **Default change:** a located job that has `nlrha/site_hazard.json` now scales to the
+multi-period target without `--target mcer`; and `--target mcer` now interpolates linearly with the 11.4.5.1
+long-period rule (earlier builds: log-log, flat beyond 10 s). `snl run --lat/--lon` fetches once and gives the same
+ordinates to the NSP and the NLRHA.
+
+## Scope fixes C1 (2026-12)
+
+- **16.4.1.1 items 4 and 6 per record (C1-11, C1-12).** A record whose gravity-beam shear-connection rotation (its
+  peak storey drift below the beam level) exceeds `gravity_system.connection_rotation_capacity_rad` is an unacceptable
+  response; with no capacity supplied item 4 is reported NOT EVALUATED. For h<sub>n</sub> > 240 ft a record whose
+  residual storey drift exceeds 0.015 h<sub>sx</sub> is an unacceptable response (`unacceptable_response.residual_drift_item6`).
+- **Drift limit row and floor (C1-16, C1-17).** 16.4.1.2 uses the Table 12.12-1 'all other structures' row; the
+  four-storey row (partitions designed for the drifts) is an opt-in USER DECISION (`transient_drift.table_12_12_1_row
+  = four_story_partitions`, <= 4 stories only). No 12.12.1.1 ρ division. The tall-building floor is read as
+  0.03 h<sub>sx</sub> (printed 0.03 h<sub>n</sub>; commentary 0.03 h<sub>sx</sub>; check the online errata).
+- **Column action classes (C1-23).** Columns default to Critical (AISC 341-22 Tables A-1.7.1 / A-1.7.2); OCBF, OMF
+  and IMF take the SCBF rows by analogy, labelled so. φ is 0.90 either way.
+- **Near-fault sites (C1-13).** The tool does not rotate pairs to fault-normal / fault-parallel (16.2.4). Where the
+  site hazard's near-fault screen says yes, the verdict is INCOMPLETE (`orientation.near_fault_rotation`).
+- **16.3.2 gravity (C1-14, C1-15).** L is the floor live load; the roof live load L<sub>r</sub> is no longer included
+  (`gravity.include_roof_live = true` restores it, disclosed); occupiable roofs (cfg `occupied_roof_levels`) are L.
+  D is the dead load: the recorded seismic weight less the HR seismic-weight-only partition allowance (cfg
+  `seismic_mass_only`); `gravity.dead_load_basis = seismic_weight` restores the earlier D. Storage-live and heavy-snow
+  shares of the seismic weight are listed as open items. A job copy of `ch16_params.json` (`--ch16`) must carry the
+  new keys (the loader refuses an incomplete copy).
 
 ## Design criteria document (16.1.4)
 

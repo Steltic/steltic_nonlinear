@@ -61,26 +61,98 @@ def _library(args):
     return SH.library_from([os.path.abspath(d) for d in dirs])
 
 
-def _target(args, pkg):
-    """(target tuple or None, deagg or None, pulse_fraction, hazard dict or None) from --target / --site-hazard."""
-    kind = getattr(args, "target", None) or "code"
-    if kind == "code":
-        return None, None, float(getattr(args, "pulse_fraction", 0) or 0), None
-    from . import site_hazard as SH
+def _target(args, pkg, TL=None):
+    """C1-10: (target tuple or None, deagg or None, pulse_fraction, hazard dict or None, spectrum route) from --target /
+    --spectrum-file / --lat --lon / --site-hazard.
+
+    --target auto (default): the multi-period MCE_R route whenever multi-period values are available (a job spectrum
+    file, a site latitude / longitude fetched now from the USGS service, or the package's site_hazard.json), else the
+    two-period spectrum under ASCE 7-22 11.4.5 Exception 2 (the report states the route and the reason).
+    code: the two-period spectrum (an explicit choice where multi-period values exist: disclosed as such).
+    mcer: the multi-period route, required. cs: the conditional spectrum of the site hazard (Method 2, 16.2.1.2).
+    A site that is given but cannot be fetched stops the run unless --allow-two-period-fallback (disclosed)."""
+    from . import spectrum_route as SR, acceptance as AC
+    kind = getattr(args, "target", None) or "auto"
+    path = getattr(args, "site_hazard", None) or os.path.join(str(pkg.root), "nlrha", "site_hazard.json")
+    hz = json.load(open(path, encoding="utf-8")) if os.path.exists(path) else None
+    if getattr(args, "site_hazard", None) and hz is None:
+        sys.exit("--site-hazard %s: file not found" % path)
+    TL = TL if TL is not None else cfg_TL(pkg)
+    try:
+        rc = AC.risk_category(pkg, getattr(args, "risk_category", None))
+    except Exception:                                               # noqa: BLE001
+        rc = "II"
+    try:
+        route = SR.resolve(pkg.basis.SDS, pkg.basis.SD1, TL, spectrum_file=getattr(args, "spectrum_file", None),
+                           site_hazard=(path if hz is not None else None), lat=getattr(args, "lat", None), lon=getattr(args, "lon", None),
+                           site_class=str(getattr(args, "site_class", "D") or "D").upper(), risk_category={"I_II": "II"}.get(rc, rc),
+                           allow_two_period_fallback=bool(getattr(args, "allow_two_period_fallback", False)), TL_pkg_source="cfg.py seis TL")
+    except SR.SpectrumRouteError as ex:
+        sys.exit("NLRHA NOT RUN -- spectrum route: %s" % ex)
+    if kind == "code" and route["route"] == "multi_period":
+        route = SR.two_period_route(pkg.basis.SDS, pkg.basis.SD1, TL, forced=True,
+                                    reason="--target code chosen although multi-period values are available (%s): explicit user choice, "
+                                           "not ASCE 7-22 11.4.5 Exception 2" % route["source"])
+    if kind == "mcer" and route["route"] != "multi_period":
+        sys.exit("--target mcer needs multi-period values: supply --spectrum-file, --lat/--lon or run `python -m nlrha hazard <package> --lat .. --lon ..` first")
+    print("[target] " + SR.summary(route, short=True))
+    tgt, deagg, pf = None, None, float(getattr(args, "pulse_fraction", 0) or 0)
+    if kind in ("auto", "mcer") and route["route"] == "multi_period":
+        tgt = SR.target_tuple(route)
+    if kind == "cs":
+        from . import site_hazard as SH
+        if hz is None:
+            sys.exit("--target cs needs a site hazard file: run `python -m nlrha hazard <package> --lat .. --lon ..` first (looked for %s)" % path)
+        cs_i = 0
+        if getattr(args, "cs_period", None):
+            cs_i = min(range(len(hz["targets"]["cs"])), key=lambda i: abs(hz["targets"]["cs"][i]["T_star"] - float(args.cs_period)))
+        tgt = SH.target_from_hazard(hz, "cs", cs_i)
+    if hz is not None and kind != "code":
+        cs = hz["targets"].get("cs") or []
+        key = "%.3f" % cs[0 if kind != "cs" else cs_i]["T_star"] if cs else None
+        deagg = (hz.get("deagg") or {}).get(key) if key else None
+        pf = getattr(args, "pulse_fraction", None)
+        pf = float(pf) if pf is not None else float((hz.get("near_fault") or {}).get("pulse_fraction") or 0.0)
+    if tgt is not None or deagg is not None:
+        print("[target] %s; disaggregation %s; pulse share %.0f%%" % (tgt[2] if tgt else "two-period code spectrum",
+              ("M %.2f R %.0f km eps %.2f" % (deagg["mean"]["M"], deagg["mean"]["R_km"], deagg["mean"]["eps"])) if deagg else "none", 100 * pf))
+    route["target_kind"] = kind if kind != "auto" else ("mcer" if route["route"] == "multi_period" else "code")
+    return tgt, deagg, pf, hz, route
+
+
+def _route_record(route):
+    from . import spectrum_route as SR
+    return SR.record(route)
+
+
+def _hazard_file(args, pkg):
+    """The site hazard written by `nlrha hazard` (--site-hazard, else <package>/nlrha/site_hazard.json), or None."""
     path = getattr(args, "site_hazard", None) or os.path.join(str(pkg.root), "nlrha", "site_hazard.json")
     if not os.path.exists(path):
-        sys.exit("--target %s needs a site hazard file: run `python -m nlrha hazard <package> --lat .. --lon ..` first (looked for %s)" % (kind, path))
-    hz = json.load(open(path, encoding="utf-8"))
-    cs_i = 0
-    if kind == "cs" and getattr(args, "cs_period", None):
-        cs_i = min(range(len(hz["targets"]["cs"])), key=lambda i: abs(hz["targets"]["cs"][i]["T_star"] - float(args.cs_period)))
-    tgt = SH.target_from_hazard(hz, kind, cs_i)
-    key = "%.3f" % hz["targets"]["cs"][cs_i]["T_star"] if hz["targets"].get("cs") else None
-    deagg = (hz.get("deagg") or {}).get(key) if key else None
-    pf = getattr(args, "pulse_fraction", None)
-    pf = float(pf) if pf is not None else float((hz.get("near_fault") or {}).get("pulse_fraction") or 0.0)
-    print("[target] %s; disaggregation %s; pulse share %.0f%%" % (tgt[2], ("M %.2f R %.0f km eps %.2f" % (deagg["mean"]["M"], deagg["mean"]["R_km"], deagg["mean"]["eps"])) if deagg else "none", 100 * pf))
-    return tgt, deagg, pf, hz
+        return None
+    try:
+        return json.load(open(path, encoding="utf-8"))
+    except Exception as ex:                                         # noqa: BLE001 -- a broken file must not pass silently
+        sys.exit("site hazard file %s cannot be read: %s" % (path, ex))
+
+
+def near_fault_record(hz, ch16):
+    """C1-13 -- ASCE 7-22 16.2.4 (grounded: plan nlfix-nlrha-001 q11; c1-SNL-001a q08): at a near-fault site the pairs from
+    a nearby source are to be rotated to the fault-normal / fault-parallel directions. The tool does not apply that
+    rotation. When the site hazard's near-fault screen says YES the suite is recorded as near-fault with the rotation NOT
+    applied: ch16 orientation.near_fault_rotation.on_near_fault = "incomplete" (default) -> the verdict is INCOMPLETE
+    (suite check, acceptance.suite_checks); "stop" -> the run stops before analysis. None where there is no hazard file
+    or the screen says no."""
+    nf = (hz or {}).get("near_fault") or {}
+    if not nf.get("near_fault"):
+        return None
+    pol = str((((ch16 or {}).get("orientation") or {}).get("near_fault_rotation") or {}).get("on_near_fault", "incomplete")).lower()
+    src = ", ".join("%s (M %.1f, %.0f km)" % (x.get("name"), x.get("M") or 0, x.get("R_km") or 0) for x in (nf.get("sources") or [])[:4])
+    text = ("16.2.4: near-fault site (site hazard screen: %s) -- fault-normal / fault-parallel rotation of the pairs NOT applied by this tool"
+            % (src or "near-fault sources found"))
+    if pol == "stop":
+        sys.exit(text + " (orientation.near_fault_rotation.on_near_fault = stop)")
+    return dict(near_fault=True, rotation_applied=False, policy=pol, sources=(nf.get("sources") or [])[:4], text=text)
 
 
 def cmd_hazard(args):
@@ -182,9 +254,14 @@ def cmd_scale(args):
     loads, gtab, split = MD.ch16_gravity(pkg, ch16)
     PG, modal, lo, hi = _modal_and_range(pkg, prm, ch16, loads)
     sets, recs = _library(args)
-    tgt, deagg, pf, hz = _target(args, pkg)
+    tgt, deagg, pf, hz, route = _target(args, pkg, TL)
     gm, chosen = GM.select_and_scale(recs, pkg.basis.SDS, pkg.basis.SD1, TL, lo, hi, n_select=args.n, target=tgt, deagg=deagg, pulse_fraction=pf, sf_bounds=_sf_bounds(args), sets=sets,
                                      max_per_event=_max_per_event(args, ch16))
+    gm["near_fault"] = near_fault_record(hz if hz is not None else _hazard_file(args, pkg), ch16)   # C1-13
+    gm["spectrum_route"] = _route_record(route)                                                     # C1-10
+    if route["route"] == "two_period" and tgt is None:
+        gm["target_label"] = "MCE_R = 1.5 x two-period design spectrum (16.2.1.1 / 11.4.6 / 11.4.5.2; %s)" % (
+            "11.4.5 Exception 2" if not route.get("forced_fallback") else "two-period by explicit choice or forced fallback -- see the route")
     _attach_windows(gm, chosen, 5.0, args.trim_records, args.trim_ends)              # NL-R2-18
     out = args.out or os.path.join(str(pkg.root), "nlrha"); os.makedirs(out, exist_ok=True)
     json.dump(dict(modal=modal, gm={k: v for k, v in gm.items()}), open(os.path.join(out, "gm_scaling.json"), "w"), indent=1, default=str)
@@ -467,9 +544,14 @@ def cmd_run(args):
              {"run": " -- will be run", "skip": " -- SKIPPED (--no-live-case skip): verdict cannot be ACCEPTABLE" if split["no_live_case_needed"] else "", "auto": " -- will be run" if run_nl else ""}[nl_mode]))
     PG, modal, lo, hi = _modal_and_range(pkg, prm, ch16, loads)
     sets, recs = _library(args)
-    tgt, deagg, pf, hz = _target(args, pkg)
+    tgt, deagg, pf, hz, route = _target(args, pkg, TL)
     gm, chosen = GM.select_and_scale(recs, pkg.basis.SDS, pkg.basis.SD1, TL, lo, hi, n_select=args.n, target=tgt, deagg=deagg, pulse_fraction=pf, sf_bounds=_sf_bounds(args), sets=sets,
                                      max_per_event=_max_per_event(args, ch16))
+    gm["near_fault"] = near_fault_record(hz if hz is not None else _hazard_file(args, pkg), ch16)   # C1-13
+    gm["spectrum_route"] = _route_record(route)                                                     # C1-10
+    if route["route"] == "two_period" and tgt is None:
+        gm["target_label"] = "MCE_R = 1.5 x two-period design spectrum (16.2.1.1 / 11.4.6 / 11.4.5.2; %s)" % (
+            "11.4.5 Exception 2" if not route.get("forced_fallback") else "two-period by explicit choice or forced fallback -- see the route")
     _attach_windows(gm, chosen, args.free_vib, getattr(args, "trim_records", "off") or "off", getattr(args, "trim_ends", "both") or "both")   # NL-R2-18
     sel = range(1, len(chosen) + 1)
     only = getattr(args, "only_records", None)
@@ -642,7 +724,17 @@ def main(argv=None):
         if name in ("scale", "run"):
             p.add_argument("--max-records-per-event", type=int, default=None,
                            help="B19 option (default off; 16.2.2 sets no limit): at most N pairs from one earthquake (name + year); the ranking skips to the next record")
-            p.add_argument("--target", default="code", choices=["code", "mcer", "cs"], help="scaling target: code = 1.5 x the package's design spectrum; mcer = the USGS multi-period MCE_R; cs = conditional spectrum at T* (both need nlrha hazard first)")
+            p.add_argument("--target", default="auto", choices=["auto", "code", "mcer", "cs"],
+                           help="scaling target (C1-10): auto (default) = the multi-period MCE_R whenever multi-period values are available "
+                                "(--spectrum-file, --lat/--lon, or the package's site_hazard.json), else 1.5 x the two-period design spectrum under "
+                                "ASCE 7-22 11.4.5 Exception 2; code = the two-period spectrum (explicit choice, disclosed); mcer = the multi-period "
+                                "MCE_R (required); cs = conditional spectrum at T* (needs nlrha hazard)")
+            p.add_argument("--spectrum-file", help="C1-10: job file with the multi-period MCE_R ordinates {periods, sa_mcer, TL_s, site_class, vs30_m_s, source}, "
+                                                   "or a site_hazard.json")
+            p.add_argument("--lat", type=float, help="C1-10: site latitude -- fetch the multi-period values now (USGS ASCE 7-22 service; needs --lon and --site-class)")
+            p.add_argument("--lon", type=float, help="C1-10: site longitude")
+            p.add_argument("--allow-two-period-fallback", action="store_true",
+                           help="C1-10: where a site is given but its USGS values cannot be fetched, proceed on the two-period spectrum (disclosed) instead of stopping")
             p.add_argument("--site-hazard", help="site_hazard.json written by `nlrha hazard` (default <package>/nlrha/site_hazard.json)")
             p.add_argument("--cs-period", type=float, help="which conditioning period of the site hazard to use with --target cs (default: the first)")
             p.add_argument("--pulse-fraction", type=float, default=None, help="share of the suite reserved for pulse-type records (default: the near-fault screen of the site hazard, else 0)")

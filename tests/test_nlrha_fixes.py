@@ -105,7 +105,10 @@ def _setback_pkg(tmp_path, cfg_text):
 def test_gravity_framed_area_roofs_and_tributaries(tmp_path):
     from nlrha import model as MD
     pkg = _setback_pkg(tmp_path, "cfg = dict(L_floor=50.0, Lr=25.0)\n")
-    loads, tab, split = MD.ch16_gravity(pkg, _ch16())
+    ch = _ch16(); ch["gravity"]["include_roof_live"] = True        # C1-14: the earlier Lr-included case, now an option
+    loads, tab, split = MD.ch16_gravity(pkg, ch)
+    _, tab_d, split_d = MD.ch16_gravity(pkg, _ch16())               # C1-14 default: roof bays carry no live load
+    assert tab_d[0]["Lexp_kip"] == pytest.approx(9.0, abs=0.05) and tab_d[1]["Lexp_kip"] == 0.0
     t1, t2 = tab
     assert (t1["area_ft2"], t1["floor_ft2"], t1["roof_ft2"]) == (3600, 900, 2700)   # the set-back roof is a roof
     assert (t2["area_ft2"], t2["roof_ft2"]) == (900, 900)
@@ -116,7 +119,7 @@ def test_gravity_framed_area_roofs_and_tributaries(tmp_path):
     assert -sum(loads.values()) == pytest.approx(400 + 100 + 22.5 + 4.5, abs=0.01)
     # tributary: the L1 corner (0,0) has a quarter bay, the centre column (360,360) four quarters
     assert split["ratio"] == pytest.approx(27.0 / 500.0) and split["exception_applies"] and not split["no_live_case_needed"]
-    l_nl, _, s_nl = MD.ch16_gravity(pkg, _ch16(), with_live=False)
+    l_nl, _, s_nl = MD.ch16_gravity(pkg, ch, with_live=False)
     assert s_nl["sum_Lexp"] == 0.0 and -sum(l_nl.values()) == pytest.approx(500.0)
     assert l_nl[1011] / l_nl[1000] == pytest.approx(4.0, rel=1e-9)        # dead load by tributary area
 
