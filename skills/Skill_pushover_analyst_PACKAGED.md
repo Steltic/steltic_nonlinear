@@ -91,7 +91,9 @@ Rung 3 is a **modelling change**: `--post-cap-ratio 0.5` makes each hinge descen
 - Backbone: yield M<sub>pe</sub> = Z<sub>x</sub>·R<sub>y</sub>F<sub>y</sub> (axial-reduced for columns), hardening to M<sub>c</sub>/M<sub>y</sub>, capping at plastic rotation *a*, descent to residual *c*, loss of capacity at *b* — all from `hinge_params.json`.
 - Gravity during the push: Q<sub>G</sub> = Q<sub>D</sub> + Q<sub>L</sub> + Q<sub>S</sub> (ASCE 41-23 Eq. 7-3, nonlinear procedures) per level: Q<sub>D</sub> the recorded seismic mass (D + cladding), Q<sub>L</sub> 25% of the unreduced floor live load (roof live excluded except occupiable roofs), Q<sub>S</sub> 15% of roof snow above 45 psf. Job-configurable in `gravity_for_pushover`; the applied expression is printed. Each framed bay goes to its edge beams as element loads (two-way tributary), so beam hinges carry gravity moment; never to diaphragm masters or Z-fixed centre-of-mass nodes; the support reactions are checked against the applied gravity. One-way decks / infill beams are not reproduced -- say so.
 - Lateral pattern: first translational mode of the hinge model × mass; control node = roof diaphragm master; displacement control.
-- Not modelled: panel-zone flexibility, composite slab, connection fracture, brace buckling (elastic braces are carried over unchanged and FLAGGED), foundation flexibility. State these in every deliverable.
+- Braces: buckling braces are nonlinear -- `corotTruss` + `Hysteretic` axial backbone of AISC 342-22 Table C3.4 (`brace_axial`, see docs/README_pushover.md); buckling-restrained braces per Table C3.3 (`brb_axial`). No brace fracture and no cyclic degradation in the pushover.
+- Panel zones: rigid by default; `panel_zones.mode = scissors` is the option.
+- Not modelled: composite slab, connection fracture, foundation flexibility. State these in every deliverable.
 
 ---
 

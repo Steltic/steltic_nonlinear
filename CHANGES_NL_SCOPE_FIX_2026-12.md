@@ -395,3 +395,60 @@ makes one run; the 10 % rule only under `snl mesh-converge`).
 Tests: `tests/test_scopefix_nlrha_core.py`, `tests/test_scopefix_nlrha_ladder.py`, `tests/test_scopefix_nlrha_report.py`;
 `tests/test_nl_r2_16_exception2.py` sets `per_record_unacceptable.apply = false` for its suite-equation cases;
 `tests/test_nl_r2_g2.py` expects the 16.3.4 plan in the criteria document.
+
+## integration
+
+Merged in order: ground, ddm, model-a, model-b, nsp, nlrha (fix/nl-scope-integration). User decision: B37 declined, so
+the agent-transcription input for `snl collect` and the B35 Collect extension for the nsp group were removed (see the
+ground section); no live or run-time specification checking was added.
+
+Follow-ups after the merges:
+
+- **F1 (snl collect).** A template group copied unchanged into a collected file (nsp, gravity_for_pushover, numerics,
+  fema_p695, the nl-elements groups) is marked TEMPLATE. It no longer takes the collected file's top-level source, so
+  its repository values raise the UNVERIFIED banner when a run uses them.
+- **F2 (NSP gravity).** The report prints the expression actually applied (`gravity_for_pushover.expr_used`; already
+  so after the model-a merge). `distribution` (a switch) and `expr_used` (a run record) are not specification values
+  and are no longer listed as unverified values.
+- **F3 (NLRHA provenance).** Any build that makes IMK backbones (member springs, FBC ends, EBF link flexure) marks
+  `numerics` used, so a template `post_cap_ratio` is named in the banner. The NSP and the NLRHA share
+  `nonlinear_model.mark_imk_numerics`.
+- **F4 (member subdivisions).** One precedence for `plasticity` and `member_nseg`: argument > CLI / env
+  (SNL_PLASTICITY, SNL_MEMBER_NSEG) > parameter file `numerics` > default.
+  - Before: `member_nseg` read the parameter file before the env. So with `snl run` NLRHA (`--plasticity imk
+    --member-nseg 1`) and the template (or any job file carrying `numerics.member_nseg = 4`), the record workers,
+    which reload the parameter file, built nseg 4. The main process (modes, period range, census) used 1, and the
+    report's census came from the workers and showed 4. A job file without `numerics.member_nseg` gave 1.
+  - The mesh-convergence rungs were already fixed by B23 (rung settings written into a temporary parameter file).
+  - `build_nonlinear` no longer writes its resolved settings back to os.environ (setdefault). That turned one build's
+    default into an override for every later build in the process.
+  - Each build records `plasticity_source` and `member_nseg_source`. The NLRHA report states the element form and
+    the member subdivisions the records ran, with their sources.
+- **F5 (DDM legacy gravity).** The legacy two-way tributary path (used only without the HR static-model geometry)
+  now loads the rigid end stubs. Every element takes the width at its true mid-point along the member.
+  - Before, with 5 % end offsets, a beam lost the stub lengths' share (-8.0 % on the test frame).
+  - Models without stubs are unchanged.
+- **F6 (skill).** The pushover skill no longer says braces are elastic and FLAGGED. It now states the Table C3.4
+  buckling braces, the Table C3.3 BRBs and the rigid-by-default panel zones. The SNL skill's open items name the
+  default literature Lambda expressions instead of "Lambda = 0".
+- **F7 (material map in the NLRHA).** The column proxy strengths (used only to pick the concurrent force instants)
+  use the member's own Fye (B5). The 16.1.4 criteria document's material row lists the per-member materials where
+  the map or the HR package records them.
+- **F8 (L2 FBC path).** Minor-axis end releases of the package are honoured: a local-axis pin at the joint, as B10
+  does on the fibre path.
+- **F9.** Docstring only (`pushover/performance.py`): the nonstructural letters of Table 2-5 (RC I/II BSE-1N 3-B,
+  RC IV BSE-2N 3-D; retrieval plan nlfix-ground-001).
+- **F10.** `docs/ex22_four_analyses.html`: AISC 358-22 Eq. 5.7-4 (was 5.8-4). The example outputs were not
+  regenerated.
+- **F11.** Every field `snl collect` writes is a key the engine reads, either literally or as a row value in
+  `params_schema.row_value`'s suffix form. No mismatch was found; a test now holds it.
+- **B5 x B21 (DDM panel zones).** The optional scissors springs take the column's mapped nominal Fy, as the NSP panel
+  zones do.
+- **B20 x B29 (NLRHA gravity system).** Gravity-system columns and connection rotations are judged on the acceptance
+  basis (`--acceptance-decimals`; default unrounded, as before).
+- **Test isolation.** `tests/test_pushover.py::test_panel_zones_scissors_push_plausible` builds its K = 1e14 twin as
+  IMK, like the model it is compared with. An earlier test left SNL_PLASTICITY=fibre in the environment.
+  - Model-a's gravity changes moved Ex22's T1 from 0.97479 s to 0.98347 s (IMK) and from 0.97383 s to 0.97296 s
+    (fibre).
+
+Tests: `tests/test_scopefix_integrate_followups.py`.

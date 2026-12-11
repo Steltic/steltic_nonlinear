@@ -4,9 +4,12 @@ ASCE 41-23 Table 2-5 (Basic Performance Objective Equivalent to New Building Sta
 corpus (ASCE_41_23.md, Table 2-5):
 
     Risk Category   BSE-1N                                   BSE-2N
-    I and II        Life Safety (3-C)                        Collapse Prevention (5-D)
+    I and II        Life Safety (3-B)                        Collapse Prevention (5-D)
     III             Damage Control (2-B)                     Limited Safety (4-D)
-    IV              Immediate Occupancy (1-A)                Life Safety (3-C)
+    IV              Immediate Occupancy (1-A)                Life Safety (3-D)
+
+(The letter is the nonstructural level; this module uses only the structural level. F9, integration 2026-12: the
+letters checked against Table 2-5 in retrieval plan nlfix-ground-001 -- RC I/II BSE-1N is 3-B, RC IV BSE-2N is 3-D.)
 
 Damage Control and Limited Safety are intermediate levels (ASCE 41-23 Table 2-1, S-2 and S-4):
   "Acceptance criteria [...] based on the Damage Control Structural Performance Level shall be taken as
