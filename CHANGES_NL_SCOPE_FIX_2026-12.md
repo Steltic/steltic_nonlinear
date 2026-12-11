@@ -414,3 +414,9 @@ earlier plans named per item. Spec text is paraphrased only. C1-20 is done by th
   height_ft 240, limit 0.015). This is separate from the 16.4.1.3 suite-mean residual check (0.01 h_sx), which is
   unchanged. Effect: buildings over 240 ft only; can only add unacceptable records. The verdict records both items
   (`verdict.unacceptable_item4` / `unacceptable_item6`) and the NLRHA report prints them.
+- **C1-13 (ASCE 7-22 16.2.4 near-fault orientation; grounded: plans nlfix-nlrha-001 q11, c1-SNL-001a q08; 11.4.1
+  definition c1-SNL-002a q14).** Default ON. The tool does not rotate pairs to fault-normal / fault-parallel. Where the
+  package's site hazard (`nlrha hazard`, near-fault screen) says the site is near-fault, `gm_scaling.json` records
+  `near_fault` and the suite check "16.2.4 near-fault rotation NOT applied" makes the verdict INCOMPLETE
+  (`orientation.near_fault_rotation.on_near_fault` = "incomplete", default; "stop" stops the run before analysis).
+  Effect: verdict wording only, located near-fault sites only; none for the unlocated example buildings.

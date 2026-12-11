@@ -83,6 +83,36 @@ def _target(args, pkg):
     return tgt, deagg, pf, hz
 
 
+def _hazard_file(args, pkg):
+    """The site hazard written by `nlrha hazard` (--site-hazard, else <package>/nlrha/site_hazard.json), or None."""
+    path = getattr(args, "site_hazard", None) or os.path.join(str(pkg.root), "nlrha", "site_hazard.json")
+    if not os.path.exists(path):
+        return None
+    try:
+        return json.load(open(path, encoding="utf-8"))
+    except Exception as ex:                                         # noqa: BLE001 -- a broken file must not pass silently
+        sys.exit("site hazard file %s cannot be read: %s" % (path, ex))
+
+
+def near_fault_record(hz, ch16):
+    """C1-13 -- ASCE 7-22 16.2.4 (grounded: plan nlfix-nlrha-001 q11; c1-SNL-001a q08): at a near-fault site the pairs from
+    a nearby source are to be rotated to the fault-normal / fault-parallel directions. The tool does not apply that
+    rotation. When the site hazard's near-fault screen says YES the suite is recorded as near-fault with the rotation NOT
+    applied: ch16 orientation.near_fault_rotation.on_near_fault = "incomplete" (default) -> the verdict is INCOMPLETE
+    (suite check, acceptance.suite_checks); "stop" -> the run stops before analysis. None where there is no hazard file
+    or the screen says no."""
+    nf = (hz or {}).get("near_fault") or {}
+    if not nf.get("near_fault"):
+        return None
+    pol = str((((ch16 or {}).get("orientation") or {}).get("near_fault_rotation") or {}).get("on_near_fault", "incomplete")).lower()
+    src = ", ".join("%s (M %.1f, %.0f km)" % (x.get("name"), x.get("M") or 0, x.get("R_km") or 0) for x in (nf.get("sources") or [])[:4])
+    text = ("16.2.4: near-fault site (site hazard screen: %s) -- fault-normal / fault-parallel rotation of the pairs NOT applied by this tool"
+            % (src or "near-fault sources found"))
+    if pol == "stop":
+        sys.exit(text + " (orientation.near_fault_rotation.on_near_fault = stop)")
+    return dict(near_fault=True, rotation_applied=False, policy=pol, sources=(nf.get("sources") or [])[:4], text=text)
+
+
 def cmd_hazard(args):
     """Site-specific hazard: USGS design maps + disaggregation -> nlrha/site_hazard.json (+ site_hazard.html)."""
     from . import site_hazard as SH, model as MD
@@ -185,6 +215,7 @@ def cmd_scale(args):
     tgt, deagg, pf, hz = _target(args, pkg)
     gm, chosen = GM.select_and_scale(recs, pkg.basis.SDS, pkg.basis.SD1, TL, lo, hi, n_select=args.n, target=tgt, deagg=deagg, pulse_fraction=pf, sf_bounds=_sf_bounds(args), sets=sets,
                                      max_per_event=_max_per_event(args, ch16))
+    gm["near_fault"] = near_fault_record(hz if hz is not None else _hazard_file(args, pkg), ch16)   # C1-13
     _attach_windows(gm, chosen, 5.0, args.trim_records, args.trim_ends)              # NL-R2-18
     out = args.out or os.path.join(str(pkg.root), "nlrha"); os.makedirs(out, exist_ok=True)
     json.dump(dict(modal=modal, gm={k: v for k, v in gm.items()}), open(os.path.join(out, "gm_scaling.json"), "w"), indent=1, default=str)
@@ -470,6 +501,7 @@ def cmd_run(args):
     tgt, deagg, pf, hz = _target(args, pkg)
     gm, chosen = GM.select_and_scale(recs, pkg.basis.SDS, pkg.basis.SD1, TL, lo, hi, n_select=args.n, target=tgt, deagg=deagg, pulse_fraction=pf, sf_bounds=_sf_bounds(args), sets=sets,
                                      max_per_event=_max_per_event(args, ch16))
+    gm["near_fault"] = near_fault_record(hz if hz is not None else _hazard_file(args, pkg), ch16)   # C1-13
     _attach_windows(gm, chosen, args.free_vib, getattr(args, "trim_records", "off") or "off", getattr(args, "trim_ends", "both") or "both")   # NL-R2-18
     sel = range(1, len(chosen) + 1)
     only = getattr(args, "only_records", None)

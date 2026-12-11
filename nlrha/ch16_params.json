@@ -22,6 +22,8 @@
   "spectral_matching": {"clause": "16.2.3.3", "pdf_page": 249, "rule": "if matched: suite average >= 110% of target over the range (not used by this tool)"},
   "orientation": {"clause": "16.2.4", "pdf_page": 249,
     "rule": "non-near-fault: pairs applied at orthogonal orientations so the mean component spectrum applied in each direction is within +-10% of the mean of all components over the period range", "tol": 0.10,
+    "near_fault_rotation": {"implemented": false, "on_near_fault": "incomplete",
+      "note": "C1-13 (grounded: plan nlfix-nlrha-001 q11; c1-SNL-001a q08): the tool does not rotate pairs to fault-normal / fault-parallel. Where the site hazard's near-fault screen says yes: incomplete (default) = verdict INCOMPLETE with the reason stated; stop = the run stops before analysis"},
     "in_verdict": true,
     "in_verdict_note": "B18 (grounded: plan nlfix-nlrha-001 q11): the orientation condition is a requirement of 16.2.4, so a suite that misses it cannot be ACCEPTABLE -- it is reported as INCOMPLETE (re-select or re-orient the suite); set in_verdict=false only to reproduce results of earlier builds (disclosed)"},
   "selection": {"clause": "16.2.2 (no per-event limit; grounded: plan nlfix-nlrha-001 q12)", "max_records_per_event": null,

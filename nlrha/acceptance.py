@@ -1365,6 +1365,10 @@ def suite_checks(gm, ch16):
                         text=("16.2.4 orientation: mean component spectrum per direction deviates X %.1f%% / Y %.1f%% from the mean of all components (limit %.0f%%)%s"
                               % (100 * (gm.get("orientation_dev_x") or 0), 100 * (gm.get("orientation_dev_y") or 0), 100 * tol,
                                  "" if ok else (" -- NOT MET: re-orient or re-select the suite" if inv else " -- NOT MET (reported only: orientation.in_verdict = false)")))))
+    nf = gm.get("near_fault") or {}
+    if nf.get("near_fault") and not nf.get("rotation_applied"):     # C1-13: 16.2.4 near-fault rotation not applied
+        out.append(dict(check="near_fault_rotation", clause="16.2.4", ok=False, in_verdict=True,
+                        text=nf.get("text") or "16.2.4: near-fault site -- fault-normal / fault-parallel rotation NOT applied"))
     return out
 
 
