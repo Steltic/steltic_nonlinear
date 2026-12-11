@@ -236,15 +236,24 @@ def build(out_dir, nm, cfg, gate, runs, sensitivity, options, member_table, note
 
     # 2 transfer gate
     parts.append('<h2>2 · Transfer gate — the GMNIA rebuild is the Steltic building</h2>')
-    parts.append('<p>Elastic-to-elastic comparison before any imperfection, residual stress or plasticity is switched on (tolerance ±%.0f %%). '
-                 'Steltic model: %d members; GMNIA model: %d elements.</p>' % (100 * gate["tol"], gate["elements_steltic"], gate["elements_gmnia"]))
-    parts.append('<div class="tw"><table><tr><th>quantity</th><th>Steltic</th><th>GMNIA (elastic)</th><th>ratio</th><th></th></tr>')
+    feats = gate.get("features") or []
+    parts.append('<p>Elastic-to-elastic comparison before any imperfection, residual stress or plasticity is switched on (tolerance ±%.0f %%%s). '
+                 'Steltic model: %d members; GMNIA model: %d elements. %s</p>' % (
+                     100 * gate["tol"], ("; support reactions = applied load within ±%.1f %%" % (100 * gate["eq_tol"])) if gate.get("eq_tol") else "",
+                     gate["elements_steltic"], gate["elements_gmnia"],
+                     ("The GMNIA model compared is the <b>analysed model</b> — the elastic build of the sweep model with %s; the plain transfer rebuild without them is compared as well (B14)." % _h("; ".join(feats))) if feats else
+                     ("The GMNIA model compared is the analysed model (the sweep model has no feature beyond the plain rebuild)." if gate.get("model") else "")))
+    if not gate.get("model"):
+        parts.append('<p class="FAIL">This gate was run by an older steltic_ddm on the plain transfer rebuild, not on the analysed model (no rigid stubs, column bracing or X ties; no equilibrium check).</p>')
+    parts.append('<div class="tw"><table><tr><th>quantity</th><th>Steltic / applied</th><th>GMNIA (elastic)</th><th>ratio</th><th>tol</th><th></th></tr>')
     for r in gate["rows"]:
-        parts.append('<tr><td>%s</td><td>%.4f</td><td>%.4f</td><td>%.3f</td><td class="%s">%s</td></tr>' % (
-            _h(r["quantity"]), r["steltic"], r["gmnia"], r["ratio"], "PASS" if r["ok"] else "FAIL", "ok" if r["ok"] else "FAIL"))
+        parts.append('<tr><td>%s</td><td>%.4f</td><td>%.4f</td><td>%.4f</td><td>±%.1f %%</td><td class="%s">%s</td></tr>' % (
+            _h(r["quantity"]), r["steltic"], r["gmnia"], r["ratio"], 100 * r.get("tol", gate["tol"]), "PASS" if r["ok"] else "FAIL", "ok" if r["ok"] else "FAIL"))
     parts.append('</table></div>')
     if gate.get("hint"):
         parts.append('<p class="FAIL">%s</p>' % _h(gate["hint"]))
+    if options.get("forced_gate"):
+        parts.append('<p class="FAIL">The run continued past the failed gate with --force: the results are those of a model that does not reproduce the design model within the tolerance above.</p>')
 
     # 3 model statement
     o = options
@@ -257,7 +266,17 @@ def build(out_dir, nm, cfg, gate, runs, sensitivity, options, member_table, note
     parts.append('<li><b>Residual stresses:</b> %s (W: Galambos–Ketter linear pattern, σ<sub>rc</sub> = 0.3 F<sub>y</sub> at flange tips, self-equilibrating; HSS: provisional membrane pattern).</li>' % _h(o.get("residual")))
     parts.append('<li><b>Imperfections:</b> whole-building out-of-plumb ψ = 1/%d in the direction of the lateral load (gravity cases: %s); member out-of-straightness L/%d half-sine, weak axis for columns, out-of-plane for braces.</li>'
                  % (round(1 / o.get("psi", 1 / 500)), o.get("gravity_dirs", "+X and +Y"), round(1 / o.get("bow", 1 / 1000))))
-    parts.append('<li><b>Joints:</b> as designed — Steltic beam releases become true pins (duplicate node + zeroLength, released rotation carries no stiffness); brace ends pinned in bending, torsion retained; braces do not share a node at the X-crossing (K = 1 on the full diagonal, conservative).</li>')
+    parts.append('<li><b>Joints:</b> as designed — Steltic beam releases become true pins (duplicate node + zeroLength, released rotation carries no stiffness); brace ends pinned in bending, torsion retained; X diagonals share the crossing translations only where the HR design connects them there (builder.log), otherwise they are independent (K = 1 on the full diagonal). Rigid end stubs: %s.</li>'
+                 % ("clamp(%.2f L, 3 in, 12 in) at both ends of every non-secondary, non-link beam, pinned gravity beams included (the pin stays at the grid node outside the stub)" % float(o["rigid_end_offset"]) if o.get("rigid_end_offset") else "none"))
+    pz = o.get("panel_zones")
+    parts.append('<li><b>Panel zones:</b> %s</li>' % (
+        ("scissors springs (option --panel-zones scissors, material %s) at the moment-connected joints, K = G t<sub>p</sub> d<sub>c</sub> d<sub>b</sub> with the HR doubler plates (literature idealisation, see builder.log) — not the default." % _h(pz.get("material")))
+        if pz else "rigid at the centreline (default; panel-zone shear deformation not represented — option --panel-zones scissors)."))
+    caps = o.get("lambda_caps")
+    parts.append('<li><b>Definition of λ<sub>u</sub>:</b> %s</li>' % (
+        ("deformation cap (option, B22): λ<sub>u</sub> is the load factor where %s is first reached, if before the peak; the peak of the curve is reported beside it." % " or ".join(
+            x for x in (("a storey drift ratio of %.3g" % caps["drift"]) if caps.get("drift") else "", ("a fibre strain estimate of %.3g" % caps["strain"]) if caps.get("strain") else "") if x))
+        if caps else "the peak of the λ–Δ curve (no deformation cap; default)."))
     parts.append('<li><b>Diaphragms / bases:</b> rigid diaphragms and base fixities exactly as recorded in model_opensees.py.</li>')
     notes = [x[4] for x in o.get("section_log", []) if len(x) > 4 and x[1] == "special"]
     if notes:                                                  # NL-R2-33: bracing / special-member notes of builder.log
@@ -274,8 +293,12 @@ def build(out_dir, nm, cfg, gate, runs, sensitivity, options, member_table, note
         if sn.get("drifts"):
             disp, dr = sn["drifts"]
             drift = "%.2f in (max storey %.2f %%)" % (disp[-1], 100 * max(abs(x) for x in dr))
-        parts.append('<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td><b>%.3f</b></td><td>%s</td><td>%s</td><td>%s</td><td class="%s">%s</td><td>%s</td><td>%s</td><td>%d / %.0f</td></tr>' % (
-            _h(r["combo"][0]), r["summary"]["kind"], r["imp"], ("%.2f" % res["first_yield"]) if res["first_yield"] else "—", res["lambda_u"],
+        cap = res.get("lambda_cap")
+        capt = ""
+        if cap:
+            capt = ('<br><small>%s; peak %.3f</small>' % (("cap (%s) reached at λ %.3f" % (_h(cap.get("by")), cap.get("lam_at_cap"))) if cap.get("reached") else "cap not reached", res.get("lambda_u_peak") or res["lambda_u"]))
+        parts.append('<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td><b>%.3f</b>%s</td><td>%s</td><td>%s</td><td>%s</td><td class="%s">%s</td><td>%s</td><td>%s</td><td>%d / %.0f</td></tr>' % (
+            _h(r["combo"][0]), r["summary"]["kind"], r["imp"], ("%.2f" % res["first_yield"]) if res["first_yield"] else "—", res["lambda_u"], capt,
             ph["cls"], ("%.2f" % ph["phi_s"]) if ph["phi_s"] is not None else "—",
             ("%.3f" % r["check"][0]) if r["check"][0] is not None else "—", r["check"][1], r["check"][1],
             _h(r["cls"]["mechanism"]), drift, res["steps"], res["seconds"]))
@@ -370,10 +393,17 @@ def ddm_block(nm, gate, runs, sensitivity, options, member_table, not_evaluated=
                   "nsub": list(options.get("nsub", (2, 2, 4))), "material": "Steel01 Fy=%.0f E=29000 b=%.3f" % (options.get("Fy", 50), options.get("hardening", 0.002)),
                   "residual_stress": options.get("residual"), "out_of_plumb": "1/%d" % round(1 / options.get("psi", 1 / 500)),
                   "out_of_straightness": "L/%d" % round(1 / options.get("bow", 1 / 1000)), "diaphragm": "rigid (as designed)", "joints": "as designed",
-                  "transfer_gate": {"pass": gate["ok"], "rows": [{k: (round(v, 4) if isinstance(v, float) else v) for k, v in r.items()} for r in gate["rows"]]}},
+                  "transfer_gate": {"pass": gate["ok"], "model": gate.get("model", "transfer rebuild (pre-B14)"), "features": gate.get("features", []),
+                                    "rows": [{k: (round(v, 4) if isinstance(v, float) else v) for k, v in r.items()} for r in gate["rows"]]},
+                  "rigid_end_offset": options.get("rigid_end_offset"), "panel_zones": options.get("panel_zones"),
+                  "lambda_u_definition": ({"deformation_cap": options.get("lambda_caps")} if options.get("lambda_caps") else "peak")},
+        "combination_set": {"torsion": options.get("torsion"), "note": options.get("torsion_note"),
+                            "not_swept": options.get("excluded_cases") or []},
         "combinations": [
             {"label": r["combo"][0], "kind": r["summary"]["kind"], "imperfection": r["imp"], "scheme": "proportional",
-             "lambda_u": round(r["res"]["lambda_u"], 3), "lambda_first_yield": (round(r["res"]["first_yield"], 3) if r["res"]["first_yield"] else None),
+             "lambda_u": round(r["res"]["lambda_u"], 3),
+             "lambda_u_peak": (round(r["res"]["lambda_u_peak"], 3) if r["res"].get("lambda_u_peak") is not None else None),
+             "lambda_cap": r["res"].get("lambda_cap"), "lambda_first_yield": (round(r["res"]["first_yield"], 3) if r["res"]["first_yield"] else None),
              "phi_s": r["phi"]["phi_s"], "phi_class": r["phi"]["cls"], "phi_source": r["phi"]["source"],
              "check": ("phi_s*lambda_u = %.3f %s" % r["check"]) if r["check"][0] is not None else r["check"][1],
              "mechanism": r["cls"]["mechanism"], "hinges_by_role": r["cls"]["hinges_by_role"], "buckled_braces": len(r["cls"]["buckled_braces"]),

@@ -3,7 +3,9 @@ model_gmnia.py -- rebuild a Steltic elastic model as a GMNIA model in openseespy
 
   * every column / beam / brace -> `forceBeamColumn` (or `dispBeamColumn` with --fast), 3-D
     `Corotational` transform, `Lobatto` integration (5 points), FIBRE section from sections_fiber
-  * members subdivided (default 4 elements/column, 4/beam, 6/brace) so member bows are representable
+  * members subdivided so member bows are representable: `python -m steltic_ddm run` passes --nsub 2 2 4 (columns,
+    beams, braces) -- the setting every CLI run uses; the class default nsub=(4, 4, 6) applies only when GMNIAModel is
+    constructed directly without nsub (tests, scripts). X diagonals tied at the crossing use at least 8.
   * geometric imperfections: whole-building out-of-plumb psi (H/500) in +/-X or +/-Y, member
     out-of-straightness L/1000 (half-sine) in the weak-axis direction of columns and out-of-plane
     for braces (imperfections.py decides directions/magnitudes)
@@ -21,8 +23,22 @@ model_gmnia.py -- rebuild a Steltic elastic model as a GMNIA model in openseespy
     inelastic build only (the transfer gate compares the HR elastic model). See _col_brace_plan / _brace_column.
   * rigid diaphragms and master nodes exactly as Steltic recorded them
   * bases: as recorded (fixed / pinned)
-  * optional rigid_end_offset on primary beams: stiff elasticBeamColumn stubs
-    (~0.05L, ×1000 EI) for continuous FR beam–column continuity (Liu lesson)
+  * optional rigid_end_offset (the HR CLI default 0.05): stiff elasticBeamColumn stubs (x1000 EI and EA) at both ends of
+    EVERY non-secondary, non-link beam -- moment-connected and pinned gravity beams alike (a beam pin stays at the grid
+    node, outside the stub) -- of length clamp(frac x L, 3 in, 12 in) (0.1 L when two stubs would exceed L / 2), for
+    continuous FR beam-column continuity (Liu lesson)
+  * optional scissors panel zones (B21, panel_zones = {"mode": "scissors", "material": "elastic" | "hysteretic"}, default
+    OFF = rigid joints at the centreline): at every joint with a continuous column end and a beam end that is not
+    major-released, a beam-side node joined to the column joint node by a zeroLength rigid on every DOF except the
+    rotation about the beam's bending axis, which takes the panel-zone spring of pushover.hinge_models.panel_zone_spec
+    (K = G tp dc db, Krawinkler / Gupta scissors idealisation -- literature, not a specification value; hysteretic:
+    Gupta-Krawinkler trilinear with the model's NOMINAL Fy). tp = column tw + the HR doubler of that joint
+    (calc_package capacity_design.panel_zone.by_joint, as the NSP builder reads it); no HR record -> bare web
+    (thinner = more flexible, disclosed). EBF links stay on the column node. Panel-zone yielding is not part of the
+    mechanism census. See _panel_zone_plan / _add_panel_zones.
+  * as_sweep=True with elastic=True (B14, the transfer gate's ANALYSED model): the elastic build carries every feature of
+    the inelastic sweep model -- rigid stubs, column bracing, X ties, the HR gravity load path geometry, link shear
+    springs at their elastic stiffness Ks and the panel zones -- so the gate checks the model the sweeps analyse
   * buckling-restrained braces (label "BRB-Asc..", NL-02): corotTruss that does NOT buckle -- yield force
     Pysc = Fysc*Asc (AISC 341-22 F4.5b nominal, core area from the label / package, never the HR truss area KF*Asc),
     stiffness = the HR truss (E*KF*Asc/L) or AISC 342-22 Eq. C3-3 when core lengths are supplied; Steel01 with the
@@ -32,7 +48,8 @@ model_gmnia.py -- rebuild a Steltic elastic model as a GMNIA model in openseespy
     link's fibre chain -- Vn = 0.6 Fy Alw (AISC 341-22 F3.5b.2, nominal), Ks = G d tw / e (AISC 342-22 Commentary
     C-E2-2), Steel01 with the model hardening -- so link SHEAR yielding limits the GMNIA capacity. In the elastic
     (transfer-gate) build the spring is rigid, reproducing Steltic's shear-rigid elastic model; the inelastic
-    build is therefore slightly softer (disclosed in builder.log). Link axial interaction (Pr/Pc > 0.15) not applied.
+    build is therefore slightly softer (disclosed in builder.log); the as_sweep elastic build (transfer gate, B14) uses
+  Ks. Link axial interaction (Pr/Pc > 0.15) not applied.
 
 Steltic orientation decoding (engine3d):
   transf 1: vecxz (1,0,0) -> column strong axis resists Y (weak-axis bow in X)
@@ -57,6 +74,8 @@ BRACE_NODE0 = 85_000_000  # NL-R2-27: deck node of a beam lateral-torsional brac
 BRACE_ELE0 = 86_000_000   # NL-R2-27: zeroLength deck brace (BRACE_ELE0 + running count)
 COLBR_NODE0 = 87_000_000  # NL-R2-33: column brace strongback node (COLBR_NODE0 + running count)
 COLBR_ELE0 = 88_000_000   # NL-R2-33: column brace strongback element / zeroLength (COLBR_ELE0 + running count)
+PZ_NODE0 = 89_000_000     # B21: scissors panel zone beam-side node (PZ_NODE0 + running count)
+PZ_ELE0 = 89_000_000      # B21: scissors panel zone zeroLength (PZ_ELE0 + running count)
 COL_BRACE_MAX_N = 8       # NL-R2-33: at most 8 braced segments per column (closer HR bracing -> spacing L/8, conservative)
 SB_TRANSF = 6             # NL-R2-33: Linear transformation of the column brace strongbacks
 TIED_BRACE_NSUB = 8      # review D2: minimum sub-elements of an X diagonal tied at its crossing
@@ -68,8 +87,11 @@ K_ROT = 1.0e10       # kip-in/rad
 class GMNIAModel:
     def __init__(self, nm, cfg, nsub=(4, 4, 6), residual="lehigh", Fy=None, hardening=0.002,
                  elastic=False, fast=False, out_of_plumb=(None, 0.0), bow=1 / 1000.0, bow_sign=+1,
-                 brace_bow=1 / 1000.0, nip=5, brace_pins=True, rigid_end_offset=False):
+                 brace_bow=1 / 1000.0, nip=5, brace_pins=True, rigid_end_offset=False, panel_zones=None, as_sweep=False):
         self.nm, self.cfg = nm, cfg
+        self.as_sweep = bool(as_sweep)                 # B14: elastic build WITH every sweep-model feature (transfer gate)
+        self.panel_zones = self._pz_options(panel_zones)   # B21: None = rigid joints (default)
+        self.pz = {}                                   # B21: joint node -> dict(node, ele, dofs, specs, doubler)
         self.nsub_col, self.nsub_beam, self.nsub_brace = nsub
         self.residual = residual
         self.Fy = Fy if Fy is not None else float(cfg.get("Fy", 50.0))
@@ -156,8 +178,8 @@ class GMNIAModel:
 
     def build(self, with_mass=False):
         nm = self.nm
-        if not self.elastic:
-            self._gravity_geometry()             # NL-R2-03 (before ops.wipe: builds the HR static model)
+        if not self.elastic or self.as_sweep:
+            self._gravity_geometry()             # NL-R2-03 (before ops.wipe: builds the HR static model); B14: gate too
         self.elems, self.sub_nodes, self.secs, self.sec_props, self.pins = [], {}, {}, {}, []
         ops.wipe(); ops.model("basic", "-ndm", 3, "-ndf", 6)
         for t in nm.nodes:
@@ -188,6 +210,7 @@ class GMNIAModel:
             self.special_log.append("gravity: HR static-model distribution unavailable (%s) -- legacy two-way 45-degree "
                                     "tributary used (ignores one-way decks / infill)" % self._grav_fail)
         self._x_tie_plan()                                         # NL-R2-28 (DDM), before the chains are built
+        self._add_panel_zones()                                    # B21 (option), before the beams attach to them
         for m in nm.members:
             self._add_member(m)
         self._brace_framing_points()                               # gold-run rerun 2 (Ex28): beams split at framing points
@@ -320,7 +343,7 @@ class GMNIAModel:
         the work-point geometry BEFORE the chains are built, so the tied diagonals get their half-length imperfection
         (review D2) and at least TIED_BRACE_NSUB sub-elements."""
         self.x_ties = {}
-        if self.elastic:
+        if self.elastic and not self.as_sweep:                    # B14: the gate's analysed model has the ties
             return
         secs = self._hr_x_crossing_sections()
         self._x_secs = secs
@@ -609,8 +632,9 @@ class GMNIAModel:
         and axial compression Lb is the length between points braced against BOTH lateral displacement in the minor-axis
         direction and twist -- the GMNIA braces exactly the points the design relied on, so it does not buckle a column
         over a length the design (and the building: girts, flange braces) braces (Ex21: W10X45 32 ft, KL/r 191 unbraced
-        vs Lcy = 16 ft in the HR design). Inelastic build only (the elastic transfer gate compares the HR model)."""
-        if not self.column_bracing or self.elastic or m.kind != "col" or self._is_secondary(m):
+        vs Lcy = 16 ft in the HR design). Inelastic build and the transfer gate's analysed model (as_sweep, B14); the plain
+        elastic transfer rebuild has none."""
+        if not self.column_bracing or (self.elastic and not self.as_sweep) or m.kind != "col" or self._is_secondary(m):
             return None
         cp = self.nm.calc_package or {}
         if not cp.get("members"):
@@ -812,6 +836,129 @@ class GMNIAModel:
         except (TypeError, ValueError):
             return 0.0
 
+    # ------------------------------------------------------------------ B21 scissors panel zones (option, default OFF)
+    @staticmethod
+    def _pz_options(pz):
+        """None / 'rigid' / {'mode': 'rigid'} -> None (rigid joints, the default); 'scissors' or {'mode': 'scissors',
+        'material': 'elastic' | 'hysteretic'} -> the normalised dict."""
+        if not pz:
+            return None
+        if isinstance(pz, str):
+            pz = {"mode": pz}
+        mode = str(pz.get("mode", "rigid")).lower()
+        if mode == "rigid":
+            return None
+        if mode != "scissors":
+            raise ValueError("panel_zones mode %r: use 'rigid' or 'scissors'" % mode)
+        mat = str(pz.get("material", "elastic")).lower()
+        if mat not in ("elastic", "hysteretic"):
+            raise ValueError("panel_zones material %r: use 'elastic' or 'hysteretic'" % mat)
+        return {"mode": "scissors", "material": mat}
+
+    def _panel_zone_plan(self):
+        """B21: {joint node: {dof: dict(col_section, beam_sections)}} -- joints with a continuous column end and a beam end
+        that is not major-released (the NSP's pushover.nonlinear_model.fr_joint_plan rule on the DDM members). An X beam
+        bends about global Y (DOF 5), a Y beam about global X (DOF 4); plan-diagonal / sloped beams, secondaries and EBF
+        links are left on the joint node. The panel is the column with the largest d x tw at the joint."""
+        from pushover import sections_db as SDB
+        cols, beams = {}, {}
+        for m in self.nm.members:
+            for end, n in ((1, m.n1), (2, m.n2)):
+                released = m.relz in (end, 3)
+                if m.kind == "col" and not released:
+                    cols.setdefault(n, []).append(m.section)
+                elif (m.kind == "beam" and not released and m.dirn in ("X", "Y") and not self._is_secondary(m)
+                      and m.tag not in self.links):
+                    beams.setdefault(n, []).append((5 if m.dirn == "X" else 4, m.section))
+        plan = {}
+        for n, bl in beams.items():
+            if n not in cols:
+                continue
+            try:
+                col = max(cols[n], key=lambda s: float(SDB.props(s)["d"]) * float(SDB.props(s)["tw"]))
+            except Exception as ex:                                # noqa: BLE001 -- disclosed, joint stays rigid
+                self.special_log.append("panel zone at node %s not modelled: column section properties unavailable (%s)" % (n, ex))
+                continue
+            by = {}
+            for dof, sec in bl:
+                by.setdefault(dof, dict(col_section=col, beam_sections=[]))["beam_sections"].append(sec)
+            plan[n] = by
+        return plan
+
+    def _joint_level(self, n):
+        """Diaphragm level index (1..NF by master elevation) of joint node n, for the HR doubler records."""
+        if getattr(self, "_lvl_z", None) is None:
+            zs = sorted({round(self.nm.nodes[t][2], 3) for t in self.masters if t in self.nm.nodes})
+            self._lvl_z = {z: k + 1 for k, z in enumerate(zs)}
+        z = round(self.nm.nodes[n][2], 3)
+        return self._lvl_z.get(z, decode_tag(n)[2])
+
+    def _add_panel_zones(self):
+        """B21: build the scissors panel zones of _panel_zone_plan (see the module docstring). Every joint gets one beam-side
+        node and one 6-DOF zeroLength (rigid translations / torsion / unused flexure, the panel-zone spring on the active
+        rotation(s)) -- no equalDOF, which conflicts with the rigid diaphragm under the Transformation handler (NSP note)."""
+        self.pz, self._npz = {}, 0
+        if not self.panel_zones:
+            return
+        from types import SimpleNamespace
+        from pushover import hinge_models as HM, package_reader as PR
+        records = PR.pz_doublers(SimpleNamespace(calc=self.nm.calc_package or {}))
+        mat_kind = self.panel_zones["material"]
+        n_hr = n_bare = 0
+        for nj, by in sorted(self._panel_zone_plan().items()):
+            self._npz += 1
+            bn, zl = PZ_NODE0 + self._npz, PZ_ELE0 + self._npz
+            ops.node(bn, *self._coord(nj))
+            mats = {1: 1, 2: 1, 3: 1, 4: 2, 5: 2, 6: 2}
+            specs, dbl = [], []
+            for dof, info in sorted(by.items()):
+                t, why = PR.doubler_for_joint(records, self._joint_level(nj), info["col_section"], info["beam_sections"]) if records else (None, "no HR panel_zone.by_joint records")
+                if t is None:
+                    t, why = 0.0, why + " -> bare column web"
+                    n_bare += 1
+                else:
+                    n_hr += 1
+                prm = {"panel_zones": {"material": mat_kind, "doubler_t_in": t}, "material": {"Fy_ksi": self.Fy}}
+                spec = HM.panel_zone_spec(nj, dof, info["col_section"], info["beam_sections"], prm)
+                mt = self._next_spring_mat()
+                if self.elastic:                                   # elastic builds (gate): the spring's initial stiffness
+                    ops.uniaxialMaterial("Elastic", mt, spec.K_theta)
+                else:
+                    HM.make_panel_zone_material(mt, spec)
+                mats[dof] = mt
+                specs.append(spec); dbl.append((dof, t, why))
+            ops.element("zeroLength", zl, nj, bn, "-mat", *[mats[k] for k in (1, 2, 3, 4, 5, 6)], "-dir", 1, 2, 3, 4, 5, 6)
+            self.pz[nj] = dict(node=bn, ele=zl, dofs=sorted(by), specs=[s.as_dict() for s in specs], doubler=dbl)
+        if self.pz:
+            ks = [s["K_theta"] for v in self.pz.values() for s in v["specs"]]
+            self.special_log.append(
+                "panel zones (B21 option, default OFF): %d scissors springs at %d joints (continuous column + moment-connected "
+                "beam), material %s%s; K = G tp dc db (Krawinkler / Gupta scissors idealisation, literature -- not a "
+                "specification value), %.3g to %.3g kip-in/rad; tp = column tw + the HR doubler of the joint (calc_package "
+                "capacity_design.panel_zone.by_joint: %d springs), bare web where HR has no record (%d springs, more "
+                "flexible); rigid end stubs, when on, still start at the joint node; EBF links stay on the joint; "
+                "panel-zone yielding is not part of the mechanism census"
+                % (sum(len(v["dofs"]) for v in self.pz.values()), len(self.pz), mat_kind,
+                   " (initial stiffness in this elastic build)" if (self.elastic and mat_kind != "elastic") else "",
+                   min(ks), max(ks), n_hr, n_bare))
+
+    def sweep_features(self):
+        """B14: the features of the BUILT model that the plain elastic transfer rebuild does not have -> list of strings
+        (empty: the analysed model is the transfer rebuild)."""
+        out = []
+        n_stub = sum(1 for e in self.elems if e.get("rigid_stub")) // 2
+        if n_stub:
+            out.append("rigid end stubs on %d beams" % n_stub)
+        if self.col_braced:
+            out.append("column bracing on %d columns" % len(self.col_braced))
+        if self.x_ties:
+            out.append("%d X-brace crossings tied" % (len(self.x_ties) // 2))
+        if self.links and self.as_sweep:
+            out.append("%d EBF link shear springs at Ks" % len(self.links))
+        if self.pz:
+            out.append("%d scissors panel zones" % len(self.pz))
+        return out
+
     # ------------------------------------------------------------------ NL-02 / NL-03 special members
     def _hm_params(self):
         """Parameters for pushover.hinge_models in DDM terms: nominal Fy (Ry = 1); BRB / link groups from the template
@@ -832,7 +979,7 @@ class GMNIAModel:
             self.special_log.append("EBF link census failed (%s) -- links modelled as plain fibre beams" % ex)
         if self.links:
             self.special_log.append("EBF links: %d shear springs (Vn = 0.6 Fy Alw, Ks = G d tw / e)%s" % (
-                len(self.links), " -- RIGID in this elastic build (Steltic model is shear-rigid)" if self.elastic else ""))
+                len(self.links), " -- RIGID in this elastic build (Steltic model is shear-rigid)" if (self.elastic and not self.as_sweep) else ""))
         self._brb_pkg = HM.brb_package_data(self.nm.calc_package or {}, self.cfg)     # NL-R2-10: + cfg['brb'] / BRB_adjusted_strengths
 
     def _next_spring_mat(self):
@@ -874,7 +1021,9 @@ class GMNIAModel:
         Ks = 11200.0 * lp["As"] / e
         Vn = lp["Vp"]                                             # 0.6 Fy Alw with the nominal Fy (AISC 341-22 F3.5b.2)
         mt = self._next_spring_mat()
-        if self.elastic:
+        if self.elastic and self.as_sweep:
+            ops.uniaxialMaterial("Elastic", mt, Ks)                  # B14: the analysed model's elastic link stiffness
+        elif self.elastic:
             ops.uniaxialMaterial("Elastic", mt, K_TRANS)
         else:
             ops.uniaxialMaterial("Steel01", mt, Vn, Ks, self.hardening)
@@ -919,12 +1068,20 @@ class GMNIAModel:
         if m.kind == "brace" and self.brace_pins:
             rel1, rel2 = {5, 6}, {5, 6}                 # local: release bending, keep torsion (dir 4)
             axis = tuple((p2[q] - p1[q]) / L for q in range(3))
+        # B21: a beam end that is not major-released at a panel-zone joint frames into the beam-side node of the panel
+        # zone (the column stays on the joint node); released ends and links stay on the joint node
+        g1, g2 = m.n1, m.n2
+        if self.pz and m.kind == "beam" and m.tag not in self.links:
+            if 5 not in rel1 and m.n1 in self.pz:
+                g1 = end1 = self.pz[m.n1]["node"]
+            if 5 not in rel2 and m.n2 in self.pz:
+                g2 = end2 = self.pz[m.n2]["node"]
         if rel1:
             end1 = PIN_NODE0 + m.tag * 10 + 1
-            ops.node(end1, *p1); self._pin(m.n1, end1, rel1, axis)
+            ops.node(end1, *p1); self._pin(g1, end1, rel1, axis)
         if rel2:
             end2 = PIN_NODE0 + m.tag * 10 + 2
-            ops.node(end2, *p2); self._pin(m.n2, end2, rel2, axis)
+            ops.node(end2, *p2); self._pin(g2, end2, rel2, axis)
         if self._is_secondary(m):
             from .sections_fiber import cfs_section_props, G_KSI, E_KSI
             pr = cfs_section_props(m.section) or {}
@@ -944,7 +1101,8 @@ class GMNIAModel:
         is_link = m.tag in self.links and m.kind == "beam"
         if is_link:                                               # NL-03: shear spring in series, no rigid end offsets
             end1 = self._add_link_spring(m, end1, p1)
-        # Optional rigid end offsets on primary beams (continuous FR joint continuity).
+        # Optional rigid end offsets (A20): on EVERY non-secondary, non-link beam -- moment-connected and pinned gravity beams
+        # alike; a pin stays at the grid node, outside the stub -- length clamp(frac x L, 3 in, 12 in).
         off_frac = self._offset_frac() if (m.kind == "beam" and not self._is_secondary(m) and not is_link) else 0.0
         if off_frac > 0:
             from .sections_fiber import elastic_props, E_KSI, G_KSI

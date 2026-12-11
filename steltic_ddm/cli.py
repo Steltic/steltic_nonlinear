@@ -29,7 +29,10 @@ def _done_line(r):
     if r.get("failed"):
         return "   FAILED %-38s imp %-3s -- %s (%.0f s) -> NOT EVALUATED" % (r["label"][:38], r["imp"], r["error"][:90], r["seconds"])
     t = r["res"].get("termination") or {}
-    return "   done %-40s imp %-3s lambda_u %.3f  (%d steps, %.0f s) %s [end: %s]" % (r["label"][:40], r["imp"], r["res"]["lambda_u"], r["res"]["steps"], r["res"]["seconds"], r["cls"]["mechanism"][:60], t.get("kind", "?"))
+    cap = r["res"].get("lambda_cap")
+    capt = (" (cap %s reached; peak %.3f)" % (cap.get("by"), r["res"].get("lambda_u_peak")) if cap and cap.get("reached") else
+            " (cap not reached)" if cap else "")
+    return "   done %-40s imp %-3s lambda_u %.3f%s  (%d steps, %.0f s) %s [end: %s]" % (r["label"][:40], r["imp"], r["res"]["lambda_u"], capt, r["res"]["steps"], r["res"]["seconds"], r["cls"]["mechanism"][:60], t.get("kind", "?"))
 
 
 def not_evaluated(kept, results):
@@ -46,6 +49,54 @@ def not_evaluated(kept, results):
                         reasons=sorted({r["error"] for r in bad}) or ["no sweep result"],
                         completed={r["imp"]: round(r["res"]["lambda_u"], 3) for r in rs if not r.get("failed")}))
     return out
+
+
+CFS_PKG_NAMES = (os.path.join("design", "calc_package_cfs.json"), "calc_package_cfs.json")
+
+
+def cfs_package_refusal(job, cfg=None):
+    """B27: a CFS stud-wall / wall-path package is outside the DDM (no wall model; phi_s for CFS stud-wall buildings is
+    uncalibrated -- docs/DDM_AGENT_SCOPE.md 5.5, skills/Skill_ddm_PACKAGED.md). -> the reason, or None.
+    A CFS package (calc_package_cfs.json) is accepted only when it is a portal frame (package kind 'cfs_portal' /
+    structure_kind 'portal...', or the executed cfg says portal -- portal_adapter.is_portal); a wall-path package
+    (wall_lines / studs / holddowns slots, structure_kind 'wall' or any other non-portal kind) is refused. Called before
+    the ingest (from the package JSON alone) and again after it with the executed cfg."""
+    from . import portal_adapter as PA
+    path = next((os.path.join(job, n) for n in CFS_PKG_NAMES if os.path.exists(os.path.join(job, n))), None)
+    kind_cfg = str((cfg or {}).get("structure_kind") or "").lower()
+    if path is None:
+        if cfg is not None and kind_cfg and not PA.is_portal(cfg) and kind_cfg in ("wall", "platform", "mezzanine", "canopy", "component"):
+            return ("CFS %s package (cfg structure_kind '%s'): the DDM covers hot-rolled frames and CFS portal frames only; "
+                    "a CFS stud-wall / wall-path building has no GMNIA model and no calibrated phi_s" % (kind_cfg, kind_cfg))
+        return None
+    try:
+        pkg = json.load(open(path, encoding="utf-8"))
+    except Exception as ex:                                            # noqa: BLE001
+        return "CFS package %s unreadable (%s) -- a CFS package is analysed only when it is a portal frame" % (path, ex)
+    sk = str(pkg.get("structure_kind") or "").lower()
+    if pkg.get("kind") == "cfs_portal" or sk.startswith("portal") or (cfg is not None and PA.is_portal(cfg)):
+        return None
+    wall = [k for k in ("wall_lines", "studs", "holddowns") if k in pkg]
+    return ("CFS %s package (%s%s): the DDM covers hot-rolled frames and CFS portal frames only; a CFS stud-wall / "
+            "wall-path building has no GMNIA model and no calibrated phi_s (Phase 2) -- not analysed"
+            % ("wall-path" if (wall or sk == "wall") else "non-portal", os.path.relpath(path, job),
+               (", " + "/".join(wall) + " slots") if wall else (", structure_kind '%s'" % sk if sk else "")))
+
+
+def _lower_bound(res):
+    """NL-R2-27 lower bound, except when a deformation cap (B22) was reached: lambda_u is then defined by the cap."""
+    if ((res or {}).get("lambda_cap") or {}).get("reached"):
+        return False
+    return phi_s.is_lower_bound(res)
+
+
+def apply_cap(res):
+    """B22: with a deformation cap, lambda_u (judged) = the capped value; the peak is kept as lambda_u_peak."""
+    cap = res.get("lambda_cap")
+    if cap:
+        res["lambda_u_peak"] = res["lambda_u"]
+        res["lambda_u"] = cap["lambda_u_capped"]
+    return res
 
 
 def _sweep_one(args):
@@ -81,11 +132,13 @@ def _sweep_one(args):
     g = GMNIAModel(nm, cfg, nsub=tuple(opts["nsub"]), residual=opts["residual"], Fy=opts.get("Fy"),
                    hardening=opts["hardening"], fast=opts["fast"], nip=opts["nip"],
                    out_of_plumb=(imp["dir"], imp["psi"]), bow=opts["bow"], bow_sign=imp["bow_sign"], brace_bow=opts["bow"],
-                   rigid_end_offset=opts.get("rigid_end_offset", False))
+                   rigid_end_offset=opts.get("rigid_end_offset", False), panel_zones=opts.get("panel_zones"))
     buf = io.StringIO()
     with contextlib.redirect_stderr(buf):
-        res = solver.sweep(g, combo, pres, dlam=opts["dlam"], max_steps=opts["max_steps"], verbose=True, time_limit=opts["time_limit"])
-    cls = solver.classify(res, g)
+        res = solver.sweep(g, combo, pres, dlam=opts["dlam"], max_steps=opts["max_steps"], verbose=True, time_limit=opts["time_limit"],
+                           caps=opts.get("lambda_caps"))
+    cls = solver.classify(res, g)                                  # on the peak state
+    apply_cap(res)                                                 # B22 (option): lambda_u defined by the cap
     # per-role/section member state at the peak
     yr = res["snapshot"].get("yield_ratio", {})
     per_member = {}
@@ -122,9 +175,15 @@ def run(args):
     engine_dir = args.steltic_engine or os.environ.get("STELTIC_ENGINE_DIR")
     out_dir = args.out or job
     os.makedirs(out_dir, exist_ok=True)
+    why = cfs_package_refusal(job)                                # B27: before the ingest (a wall package has no frame model)
+    if why:
+        sys.exit("DDM NOT EVALUATED -- " + why)
     print(">> ingest", job)
     nm = ingest.load_package(job, engine_dir)
     cfg = nm.cfg
+    why = cfs_package_refusal(job, cfg)                           # B27: and with the executed cfg
+    if why:
+        sys.exit("DDM NOT EVALUATED -- " + why)
     from pushover import existing as EX                           # NL-R2-04 (warning only): new-building criteria
     EX.print_warning(EX.existing_structure(cfg=cfg), "the DDM (design by GMNIA)", EX.DDM_CRITERIA)
     from types import SimpleNamespace
@@ -142,9 +201,15 @@ def run(args):
     portal = PA.is_portal(cfg)
     cases = loads.steltic_combos(cfg, nm=nm)
     kept = loads.prune(cases, policy=args.combos, torsion=args.torsion, include_om0=args.om0)
+    excluded = loads.excluded_cases(cases, include_om0=(args.om0 or args.combos == "all"))     # B13
     if args.only:
         kept = [c for c in kept if any(s in c[0] for s in args.only)]
     print(">> %d combinations from Steltic, %d selected%s" % (len(cases), len(kept), " [portal CFS-P]" if portal else ""))
+    tnote = None if portal else loads.torsion_note(args.torsion)
+    if tnote and any("rhoE" in c[0] for c in kept):
+        print("   " + tnote)
+    for x in excluded:
+        print("   not swept: %s -- %s" % (x["label"][:70], x["reason"][:160]))
     wind_G = None if portal else loads.wind_gust_factors(cfg)     # the member design's roof-suction G, once per run
     if wind_G:
         print(">> roof suction of the (roof uplift) cases with the member design's MWFRS gust factor: %s (ASCE 7-22 26.11)"
@@ -168,12 +233,19 @@ def run(args):
         rigid_off = (False if portal else 0.05)
 
     # transfer gate
+    pz = None if portal else ({"mode": args.panel_zones, "material": args.pz_material} if args.panel_zones == "scissors" else None)
     if portal:
         gate = PA.transfer_gate_portal(nm, cfg, tol=args.gate_tol, nsub=tuple(args.nsub))
     else:
-        latx = [c for c in cases if "EX+t+" in c[0] and c[1] > 1.0][0][4]
+        cx = [c for c in cases if "EX+t+" in c[0] and c[1] > 1.0][0]
+        latx = cx[4]
         laty = [c for c in cases if "EY+t+" in c[0] and c[1] > 1.0][0][4]
-        gate = transfer_gate.run(nm, cfg, latx, laty, tol=args.gate_tol, max_dense_gb=args.dense_eigen_gb)
+        # B14: the ANALYSED model (stubs, column bracing, X ties, panel zones as swept) + equilibrium within 0.5 %
+        gate = transfer_gate.run(nm, cfg, latx, laty, tol=args.gate_tol, max_dense_gb=args.dense_eigen_gb, nsub=tuple(args.nsub),
+                                 rigid_end_offset=rigid_off, panel_zones=pz, gravity=(cx[1], cx[2], cx[3]),
+                                 pres=loads.present_sets(nm))
+    if gate.get("features"):
+        print("   gate model = the analysed model with: %s" % "; ".join(gate["features"]))
     for r in gate["rows"]:
         print("   gate %-36s steltic %.4f gmnia %.4f ratio %.3f %s" % (r["quantity"], r["steltic"], r["gmnia"], r["ratio"], "ok" if r["ok"] else "FAIL"))
     if gate.get("singular"):                          # NL-R2-23: a singular model is never analysed, --force or not
@@ -181,9 +253,10 @@ def run(args):
     if not gate["ok"] and not args.force:
         print("!! transfer gate FAILED --", gate["hint"]); sys.exit(2)
 
+    caps = {k: v for k, v in (("drift", args.lambda_cap_drift), ("strain", args.lambda_cap_strain)) if v}
     opts = dict(nsub=list(args.nsub), residual=args.residual, Fy=args.fy, hardening=args.hardening, fast=args.fast, nip=args.nip,
                 bow=args.bow, psi=args.psi, dlam=args.dlam, max_steps=args.max_steps, time_limit=args.time_limit,
-                rigid_end_offset=rigid_off, wind_G=wind_G)
+                rigid_end_offset=rigid_off, wind_G=wind_G, panel_zones=pz, lambda_caps=(caps or None))
     # task list: (combo, imperfection case)
     tasks = []
     for c in kept:
@@ -225,7 +298,7 @@ def run(args):
         mat = "CFS-P" if portal else "HR"
         ph = phi_s.choose(summ["kind"], phi_s.system_R(cfg, summ.get("lateral_dir")), r["cls"]["cls"], governed_by_braces=gov_braces, hss_braces=hss, material=mat, risk_category=rc)   # NL-R2-17
         runs.append(dict(combo=c, summary=summ, res=r["res"], cls=r["cls"], phi=ph,
-                         check=phi_s.check(ph["phi_s"], r["res"]["lambda_u"], r["cls"]["cls"], lower_bound=phi_s.is_lower_bound(r["res"])),   # NL-R2-27
+                         check=phi_s.check(ph["phi_s"], r["res"]["lambda_u"], r["cls"]["cls"], lower_bound=_lower_bound(r["res"])),   # NL-R2-27 / B22
                          imp=r["imp"], state=r["state"]))
     # member table from the governing strength combination per group
     member_table = []
@@ -281,7 +354,8 @@ def run(args):
     # exports
     ok_results = [r for r in results if not r.get("failed")]
     opts_rep = dict(opts, nsub=tuple(opts["nsub"]), section_log=(ok_results[0]["section_log"] if ok_results else []), Fy=(args.fy or cfg.get("Fy", 50.0)),
-                    gravity_dirs={"one": "+X only", "two": "+X and +Y", "all": "±X and ±Y"}[args.gravity_dirs], risk_category=rc, n_cases=len(cases))
+                    gravity_dirs={"one": "+X only", "two": "+X and +Y", "all": "±X and ±Y"}[args.gravity_dirs], risk_category=rc, n_cases=len(cases),
+                    torsion=args.torsion, torsion_note=tnote, excluded_cases=excluded, forced_gate=bool(args.force and not gate["ok"]))
     rep, block = _finish(job, out_dir, nm, cfg, gate, runs, sens, opts_rep, member_table, t0, not_evaluated=nev)
     for n in nev:
         print("!! NOT EVALUATED %-40s failed sweep(s) %s -- %s" % (n["label"][:40], ",".join(n["failed"]) or "-", "; ".join(n["reasons"])[:160]))
@@ -291,7 +365,7 @@ def run(args):
     # model export (nominal, +X lean)
     try:
         g = GMNIAModel(nm, cfg, nsub=tuple(args.nsub), residual=args.residual, out_of_plumb=("X", args.psi), bow=args.bow, brace_bow=args.bow, fast=args.fast,
-                       rigid_end_offset=rigid_off)
+                       rigid_end_offset=rigid_off, panel_zones=pz)
         g.export_py(os.path.join(out_dir, "model_gmnia.py"), header="%s (out-of-plumb +X H/%d, L/%d bows, %s residual)" % (nm.name, round(1 / args.psi), round(1 / args.bow), args.residual))
     except Exception as ex:
         print("   model export skipped:", ex)
@@ -305,13 +379,19 @@ def _rc(cfg, override=None):
     return override or cfg.get("risk_category") or {1.5: "IV", 1.25: "III"}.get(float(cfg.get("seis", {}).get("Ie", 1.0) or 1.0), "II")
 
 
-def _notes(runs, n_cases):
+def _notes(runs, n_cases, opts=None):
     used = {r["phi"]["cls"] for r in runs if r["phi"]["cls"] in phi_s.TABLE}
+    o = opts or {}
+    comb = []
+    if o.get("torsion_note"):
+        comb.append(o["torsion_note"])
+    if o.get("excluded_cases"):
+        comb.append("%d capacity-limited case(s) not swept (%s): %s" % (len(o["excluded_cases"]), "; ".join(x["label"] for x in o["excluded_cases"][:4]) + (" ..." if len(o["excluded_cases"]) > 4 else ""), o["excluded_cases"][0]["reason"]))
     return [
         "Design check φ<sub>s</sub>·λ<sub>u</sub> ≥ 1.0 and modelling protocol: Zhang H., Shayan S., Rasmussen K.J.R., Ellingwood B.R., <i>System-based design of planar steel frames I &amp; II</i>, JCSR 123 (2016) 135–143, 154–161; Shayan, Rasmussen &amp; Zhang, JCSR 98 (2014) 167–177 (imperfections) and JCSR 101 (2014) 407–414 (residual stresses).",
         "φ<sub>s</sub> classes used: " + "; ".join("<b>%s</b> = %s at β<sub>T</sub> = %s [%s] — %s" % (k, ("%.2f" % v["phi"]) if v["phi"] is not None else "n/a", v["beta"], v["status"].upper(), v["desc"]) for k, v in phi_s.TABLE.items() if k in used) + ". Sources: " + "; ".join(phi_s.SOURCES[s] for s in sorted({src for k in used for src in phi_s.TABLE[k]["sources"]})) + ".",
         "US-code vehicle for design by inelastic analysis: AISC 360-22 Appendix 1 §1.3 (ductility limits §1.3.2; analysis requirements §1.3.3 — imperfections, residual stress / partial yielding, material). Retrieve the verbatim text through the Query file manager before citing clause numbers in a deliverable; this report does not quote the specification.",
-        "Load combinations: ASCE 7-22 §2.3 set regenerated by Steltic <code>design_pipeline.combos(cfg)</code> — identical to the member design's cases (%d cases, %d analysed)." % (n_cases, len(runs)),
+        "Load combinations: ASCE 7-22 §2.3 set regenerated by Steltic <code>design_pipeline.combos(cfg)</code> — identical to the member design's cases (%d cases, %d analysed); every gravity combination (2.3.1 combinations 1a-3a, all roof branches Lr / S / R) is swept (B13)%s." % (n_cases, len(runs), (". " + ". ".join(comb)) if comb else ""),
         "Steltic package conventions decoded: node tag k·10⁵ + i·100 + j; column strong axis from geomTransf 1/2; beam major release = <code>-releasey</code>; masses on diaphragm masters. Older Steltic exports of <code>model_opensees.py</code> hold the probe build followed by the real build (geomTransf recorded only once); current ones hold the final build only — either way the parser reads the last build.",
     ]
 
@@ -320,7 +400,7 @@ def _finish(job, out_dir, nm, cfg, gate, runs, sens, opts_rep, member_table, t0,
     """ddm_report.html + ddm_analysis block + ddm_results.json from the assembled runs (shared by `run` and `report`).
     not_evaluated: NL-R2-11 combinations whose sweep failed (label, kind, failed, reasons, completed)."""
     nev = list(not_evaluated or [])
-    rep = report_ddm.build(out_dir, nm, cfg, gate, runs, sens, opts_rep, member_table, _notes(runs, opts_rep.get("n_cases", len(runs))), not_evaluated=nev)
+    rep = report_ddm.build(out_dir, nm, cfg, gate, runs, sens, opts_rep, member_table, _notes(runs, opts_rep.get("n_cases", len(runs)), opts_rep), not_evaluated=nev)
     block = report_ddm.ddm_block(nm, gate, runs, sens, opts_rep, member_table, not_evaluated=nev)
     opts_json = {k: v for k, v in opts_rep.items() if k != "section_log"}
     opts_json["section_log"] = [list(x) for x in opts_rep.get("section_log", [])]
@@ -331,7 +411,8 @@ def _finish(job, out_dir, nm, cfg, gate, runs, sens, opts_rep, member_table, t0,
                                                                    snapshot=r["res"]["snapshot"], control=r["res"].get("control"), lateral=r["res"].get("lateral"),
                                                                    d_at_max=r["res"].get("d_at_max"), frames=r["res"].get("frames", []),
                                                                    termination=r["res"].get("termination"), bridges=r["res"].get("bridges"),
-                                                                   roof_uplift=r["res"].get("roof_uplift")) for r in runs],
+                                                                   roof_uplift=r["res"].get("roof_uplift"), lambda_u_peak=r["res"].get("lambda_u_peak"),
+                                                                   lambda_cap=r["res"].get("lambda_cap")) for r in runs],
                    not_evaluated=nev, verdict=block["verdict"],
                    sensitivity=sens, member_table=member_table, elapsed_s=(elapsed if elapsed is not None else round(time.time() - t0))),
               open(os.path.join(out_dir, "ddm_results.json"), "w"), indent=1, default=str)
@@ -344,7 +425,7 @@ def _runs_from_results(d):
         res = dict(lambda_u=r["lambda_u"], first_yield=r.get("first_yield"), hist=r["hist"], steps=r["steps"], fails=r.get("fails"), lam_at_1p25d=r.get("lam_at_1p25d"),
                    seconds=r["seconds"], snapshot=r.get("snapshot"), control=r.get("control"), lateral=r.get("lateral"), d_at_max=r.get("d_at_max"),
                    log=r.get("log", []), frames=r.get("frames", []), termination=r.get("termination"), bridges=r.get("bridges"),
-                   roof_uplift=r.get("roof_uplift"))
+                   roof_uplift=r.get("roof_uplift"), lambda_u_peak=r.get("lambda_u_peak"), lambda_cap=r.get("lambda_cap"))
         runs.append(dict(combo=(r["label"],), summary=dict(kind=r["kind"]), res=res, cls=r["cls"], phi=r["phi"], check=r["check"], imp=r["imp"], state=r["state"]))
     return runs
 
@@ -356,13 +437,16 @@ def report(args):
     job = os.path.abspath(args.job_dir)
     engine_dir = args.steltic_engine or os.environ.get("STELTIC_ENGINE_DIR")
     out_dir = args.out or job
+    why = cfs_package_refusal(job)                                # B27
+    if why:
+        sys.exit("DDM NOT EVALUATED -- " + why)
     nm = ingest.load_package(job, engine_dir)
     cfg = nm.cfg
     from pushover import existing as EX                           # NL-R2-04 (warning only): new-building criteria
     EX.print_warning(EX.existing_structure(cfg=cfg), "the DDM (design by GMNIA)", EX.DDM_CRITERIA)
     from types import SimpleNamespace
     from pushover import hinge_models as HM
-    why = HM.unsupported_system(SimpleNamespace(**{k: (cfg or {}).get(k) for k in ("system", "system_X", "system_Y")}), engine="ddm")
+    why = HM.unsupported_system(SimpleNamespace(**{k: (cfg or {}).get(k) for k in ("system", "system_X", "system_Y")}), engine="ddm") or cfs_package_refusal(job, cfg)
     if why:                                                       # NL-R2-L2: refuse up front, never crash in the model build
         sys.exit("DDM NOT EVALUATED -- " + why)
     d = json.load(open(os.path.join(out_dir, "ddm_results.json")))
@@ -375,7 +459,7 @@ def report(args):
         gov_braces = bool(r["cls"]["buckled_braces"]) or (r["cls"]["mechanism"].startswith("brace"))
         mat = "CFS-P" if PA.is_portal(cfg) else "HR"
         r["phi"] = phi_s.choose(r["summary"]["kind"], phi_s.system_R(cfg, r["summary"].get("lateral_dir")), r["cls"]["cls"], governed_by_braces=gov_braces, hss_braces=hss, material=mat, risk_category=rc)   # NL-R2-17
-        r["check"] = phi_s.check(r["phi"]["phi_s"], r["res"]["lambda_u"], r["cls"]["cls"], lower_bound=phi_s.is_lower_bound(r["res"]))
+        r["check"] = phi_s.check(r["phi"]["phi_s"], r["res"]["lambda_u"], r["cls"]["cls"], lower_bound=_lower_bound(r["res"]))
         print("   %-40s lambda_u %.3f  %-7s phi_s %s  -> %s" % (r["combo"][0][:40], r["res"]["lambda_u"], r["phi"]["cls"], r["phi"]["phi_s"], r["check"][1]))
     opts_rep = dict(d.get("options", {}))
     opts_rep["nsub"] = tuple(opts_rep.get("nsub", (2, 2, 4)))
@@ -420,8 +504,11 @@ def main(argv=None):
     r.add_argument("--steltic-engine", default=None, help="path to steltic/steel_engine (or set STELTIC_ENGINE_DIR)")
     r.add_argument("--combos", default="default", choices=["default", "all"])
     r.add_argument("--only", nargs="*", default=None, help="substrings of combination labels to run")
-    r.add_argument("--torsion", default="plus", choices=["plus", "minus", "both"])
-    r.add_argument("--om0", action="store_true", help="include the Omega0 [col] cases")
+    r.add_argument("--torsion", default=loads.TORSION_DEFAULT, choices=["plus", "minus", "both"],
+                   help="accidental-torsion signs of the rho*E cases (default both: ASCE 7-22 12.8.4.2.2 item 2, each way); "
+                        "plus / minus run one sign only and the report says the set is reduced")
+    r.add_argument("--om0", action="store_true", help="include the Omega0 [col] cases (the capacity-limited Ecl / OCBF V-beam "
+                                                      "cases are never swept and are listed with the reason)")
     r.add_argument("--gravity-dirs", default="two", choices=["one", "two", "all"])
     r.add_argument("--nsub", nargs=3, type=int, default=[2, 2, 4], metavar=("COL", "BEAM", "BRACE"))
     r.add_argument("--nip", type=int, default=5)
@@ -446,6 +533,18 @@ def main(argv=None):
                    help="HR DDM: rigid beam end offset fraction of L (default 0.05 for HR; off for CFS portal)")
     r.add_argument("--no-rigid-end-offset", action="store_true", help="disable rigid end offsets (Liu continuity stubs)")
     r.add_argument("--no-block", action="store_true", help="do not write ddm_analysis into calc_package.json")
+    r.add_argument("--panel-zones", default="rigid", choices=["rigid", "scissors"],
+                   help="B21 option: scissors panel-zone springs at moment-connected joints from the HR doubler data "
+                        "(default rigid = joints rigid at the centreline, as before)")
+    r.add_argument("--pz-material", default="elastic", choices=["elastic", "hysteretic"],
+                   help="panel-zone spring with --panel-zones scissors: elastic (K = G tp dc db) or the Gupta-Krawinkler "
+                        "trilinear with the nominal Fy")
+    r.add_argument("--lambda-cap-drift", type=float, default=None, metavar="RATIO",
+                   help="B22 option: lambda_u = the load factor where the largest storey drift ratio first reaches RATIO "
+                        "(e.g. 0.04), if before the peak; the peak is reported beside it (default off)")
+    r.add_argument("--lambda-cap-strain", type=float, default=None, metavar="STRAIN",
+                   help="B22 option: lambda_u = the load factor where the largest fibre strain estimate first reaches STRAIN "
+                        "(e.g. 0.05), if before the peak; the peak is reported beside it (default off)")
     v = sub.add_parser("viewer", help="rebuild ddm_viewer_3d.html from ddm_results.json")
     v.add_argument("job_dir"); v.add_argument("--out", default=None); v.add_argument("--steltic-engine", default=None)
     p = sub.add_parser("report", help="rebuild ddm_report.html, the ddm_analysis block and the viewer from ddm_results.json with the current phi_s policy (no re-analysis)")

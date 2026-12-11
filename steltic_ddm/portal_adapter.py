@@ -28,12 +28,29 @@ def is_portal(cfg) -> bool:
     return sk.startswith("portal") or ("span_ft" in cfg and "heights" not in cfg)
 
 
+class EngineNotFound(RuntimeError):
+    """B28: the Steltic CFS engine (cfs_frame) is not importable."""
+
+
 def ensure_engine():
-    eng = os.environ.get("STELTIC_ENGINE_DIR") or "/home/box/src/steltic_cfs/steel_engine"
-    # Prefer CFS engine (has cfs_frame); fall back to whichever is already importable.
-    for cand in (eng, "/home/box/src/steltic_cfs/steel_engine", "/home/box/src/steltic/steel_engine"):
-        if cand and os.path.isdir(cand) and cand not in sys.path:
-            sys.path.insert(0, cand)
+    """B28: make the Steltic CFS engine (steltic_cfs/steel_engine, module cfs_frame) importable for a portal package, or
+    fail with a clear message. STELTIC_ENGINE_DIR is put on sys.path when set (an engine passed with --steltic-engine is
+    already there through ingest.load_cfg). There is NO fallback to a built-in path (the old hard-coded Linux checkout
+    paths are gone). -> the engine folder in use (or None when cfs_frame was already importable)."""
+    eng = os.environ.get("STELTIC_ENGINE_DIR")
+    if eng:
+        if not os.path.isdir(eng):
+            raise EngineNotFound("STELTIC_ENGINE_DIR=%s is not a folder -- point it at steltic_cfs/steel_engine "
+                                 "(the CFS engine with cfs_frame.py) for a CFS portal package" % eng)
+        if eng not in sys.path:
+            sys.path.insert(0, eng)
+    try:
+        import cfs_frame  # noqa: F401
+    except ImportError as ex:
+        raise EngineNotFound("CFS portal package: the Steltic CFS engine (cfs_frame) is not importable (%s). Set "
+                             "STELTIC_ENGINE_DIR or pass --steltic-engine to steltic_cfs/steel_engine; the HR engine "
+                             "(steltic/steel_engine) has no cfs_frame%s" % (ex, (" -- STELTIC_ENGINE_DIR is %s" % eng) if eng else
+                                                                            " -- STELTIC_ENGINE_DIR is not set")) from None
     return eng
 
 
@@ -239,6 +256,8 @@ def transfer_gate_portal(nm, cfg, tol=0.05, nsub=(2, 2, 2)):
     # roof reference node: apex-ish highest z
     top = max(nm.nodes.items(), key=lambda kv: kv[1][2])[0]
 
+    eq = {}
+
     def eave_disp():
         ops.wipeAnalysis() if hasattr(ops, "wipeAnalysis") else None
         try:
@@ -254,18 +273,22 @@ def transfer_gate_portal(nm, cfg, tol=0.05, nsub=(2, 2, 2)):
         ops.integrator("LoadControl", 1.0); ops.analysis("Static")
         ok = ops.analyze(1)
         d = ops.nodeDisp(top, 1)
+        eq["R"] = reaction_sums(support_nodes(nm)) if ok == 0 else None      # B14 equilibrium (last call: GMNIA)
+        eq["F"] = sum(share for _ in eaves)
         try:
             ops.remove("loadPattern", 1)
         except Exception:
             pass
         return ok, d
 
+    from .transfer_gate import support_nodes, reaction_sums, _eq_row, EQ_TOL
     _replay(replay)
     T_ref = _periods(min(3, max(1, len(nm.nodes) // 10)))
     _replay(replay); _, dx_ref = eave_disp()
 
+    # B14: the analysed model (the portal sweeps have no rigid stubs; column bracing / X ties as the sweep builds them)
     g = GMNIAModel(nm, cfg, nsub=nsub, elastic=True, residual="none",
-                   out_of_plumb=(None, 0.0), bow=0.0, brace_bow=0.0)
+                   out_of_plumb=(None, 0.0), bow=0.0, brace_bow=0.0, as_sweep=True)
     g.build(with_mass=True)
     T_new = _periods(min(3, max(1, len(nm.nodes) // 10)))
     g.build(); _, dx_new = eave_disp()
@@ -281,12 +304,22 @@ def transfer_gate_portal(nm, cfg, tol=0.05, nsub=(2, 2, 2)):
         cmp("T%d (s)" % (i + 1), a, b, max(tol * 20, 4.0))  # allow up to ~5x
     cmp("roof UX under unit eave Fx (in)", dx_ref, dx_new, tol)
     lat_ok = rows[-1]["ok"]
-    # Periods are diagnostic (soft local modes); governing check is eave-lateral UX.
-    ok = lat_ok
+    if eq.get("R") is not None and eq.get("F"):
+        rows.append(_eq_row("equilibrium unit eave Fx: sum Rx = -sum Fx (kip)", eq["F"], eq["R"][0], EQ_TOL))
+    else:
+        rows.append(dict(quantity="equilibrium unit eave Fx: not available", steltic=float("nan"), gmnia=float("nan"),
+                         ratio=float("nan"), ok=False, tol=EQ_TOL, kind="equilibrium"))
+    eq_ok = rows[-1]["ok"]
+    # Periods are diagnostic (soft local modes); governing checks: eave-lateral UX and equilibrium (B14).
+    ok = lat_ok and eq_ok
     hint = None
-    if not ok:
+    if not lat_ok:
         hint = ("portal transfer gate mismatch — lateral ratio %.3f (tol %.0f%%); "
-                "check CFS fibre A/Ix/axis mapping" % (rows[-1]["ratio"], 100 * tol))
+                "check CFS fibre A/Ix/axis mapping" % (rows[-2]["ratio"], 100 * tol))
+    elif not eq_ok:
+        hint = ("portal gate equilibrium FAILED: the support reactions do not balance the unit eave load within %.1f %%"
+                % (100 * EQ_TOL))
     return dict(ok=ok, tol=tol, rows=rows, hint=hint,
                 elements_steltic=len(nm.members), elements_gmnia=len(g.elems),
-                mode="portal", note="periods use wide band (secondary local modes); governing check is eave lateral UX")
+                mode="portal", note="periods use wide band (secondary local modes); governing checks are eave lateral UX and equilibrium",
+                model="analysed (as swept)", eq_tol=EQ_TOL, features=g.sweep_features())
