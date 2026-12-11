@@ -120,8 +120,13 @@ These are matched by path component, not by substring. A file merely named `stan
 - Text is scanned for specification-labelled retrieval hits, publisher copyright lines and licence notices.
 - An optional `<job>/offload_denylist.txt` adds job-specific regular expressions.
 
-**Pickles** (NLRHA record checkpoints) are **scanned as bytes, never unpickled**. A pickle containing quote or
-excerpt strings is blocked.
+**Pickles** (NLRHA record checkpoints) are **never unpickled**. Their opcode stream is read with `pickletools`, and each
+string inside (text strings, and byte strings decoded as latin-1) is scanned on its own with the same markers and
+denylist as text files. A pickle is blocked when any string carries a copyright or licence line, a
+specification-labelled hit, a denylist pattern, or "verbatim" / "excerpt", and also when its opcode stream cannot be
+parsed. The raw bytes are no longer scanned as one text: on Ex8 a framing byte 0xA9 (= "©" in latin-1) next to the
+tool's own hinge note "... (AISC" was taken for a copyright line and stopped the aggregation upload. Text files are
+scanned as before.
 
 **Other binaries** that cannot be scanned are blocked.
 
