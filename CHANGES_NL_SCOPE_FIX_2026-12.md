@@ -612,3 +612,12 @@ Decisions the user made through Admin on 2026-12-11. Each one is its own commit.
   - The 16.4.1.1 per-record classification is not rounded.
   - Effect: checks between 1.000 and 1.005 (and φsλu from 0.995 to 1.000) now pass. Nothing else changes, and run
     time is unchanged.
+- **(b) B1 NLRHA per-record force-controlled counting. User's choice: "ON, alongside mean check (Recommended)".**
+  - The default stays ON (`force_controlled.per_record_unacceptable.apply = true`, 16.4.1.1 item 3): a single
+    record's force-controlled exceedance is an unacceptable response. RC I/II allows 1 of 11.
+  - The 16.4.2.1 suite-mean check still governs element acceptance.
+  - The report's verdict table now shows the two as separate rows: "Force-controlled actions — per record (16.4.1.1
+    item 3 ...)", which lists the records, and "Force-controlled columns — suite mean (16.4.2.1; governs element
+    acceptance)". Before this change the per-record figure was a footnote under the unacceptable-response count.
+  - The ch16_params note records the decision.
+  - Effect: none beyond the merged B1 behaviour (default unchanged). Run time unchanged.

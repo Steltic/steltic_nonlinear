@@ -45,6 +45,16 @@ python -m steltic_ddm run JOB       # HR: rigid offsets on; CFS portal: Tier-2 g
 python -m snl run JOB --params JOB/hinge_params_collected.json [--acceptance-decimals none]
 ```
 
+## User default decisions (2026-12-11)
+
+The user made these decisions through Admin. Each one is its own commit (CHANGES_NL_SCOPE_FIX_2026-12.md, "User
+default decisions 2026-12-11").
+
+| Item | User's choice | Default now | Off / alternative |
+|---|---|---|---|
+| B29 acceptance rounding | "Default 2 decimals (Recommended)" | judged at 2 dp, half-up (D/C < 1.005 passes) for the NSP, NLRHA and DDM checks | `--acceptance-decimals none` / `--acceptance-unrounded` |
+| B1 per-record force-controlled counting (NLRHA) | "ON, alongside mean check (Recommended)" | ON (16.4.1.1 item 3, a record exceeding φBR<sub>n</sub> is an unacceptable response); the 16.4.2.1 suite mean still governs element acceptance; both rows in the report | `force_controlled.per_record_unacceptable.apply = false` |
+
 ## Explicitly not product defaults
 
 - ConcentratedPlasticity FBC auto-ladder (L1/L2/L3 PERFORM-like climb)

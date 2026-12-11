@@ -122,6 +122,13 @@ ordinates to the NSP and the NLRHA.
 
 ## Scope fixes C1 (2026-12)
 
+- **Force-controlled actions, two checks (B1; user default decision 2026-12-11, "ON, alongside mean check").** Per
+  record (16.4.1.1 item 3): a record whose own peak demand on a Critical / Ordinary force-controlled action exceeds
+  φBR<sub>n</sub> is an unacceptable response and counts against the allowance (RC I/II: 1 of 11). Suite mean
+  (16.4.2.1): Eqs. 16.4-1 / 16.4-2 with the mean demand govern element acceptance. The verdict table has one row for
+  each, labelled "per record" and "suite mean". `per_record_unacceptable.apply = false` reports the per-record
+  exceedances without counting them.
+
 - **16.4.1.1 items 4 and 6 per record (C1-11, C1-12).** A record whose gravity-beam shear-connection rotation (its
   peak storey drift below the beam level) exceeds `gravity_system.connection_rotation_capacity_rad` is an unacceptable
   response; with no capacity supplied item 4 is reported NOT EVALUATED. For h<sub>n</sub> > 240 ft a record whose

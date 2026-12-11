@@ -257,3 +257,14 @@ def test_gravity_system_column_judged_on_the_acceptance_basis(monkeypatch):
     assert g["columns"][0]["DC"] == pytest.approx(1.004, abs=1e-6) and g["columns"][0]["ok"] is False   # unrounded (explicit)
     monkeypatch.setenv(AR.ENV, "x"); monkeypatch.delenv(AR.ENV)
     assert run()["columns"][0]["ok"] is True                           # default (2026-12-11): judged at 2 decimals, 1.00
+
+
+# ---------------------------------------------------------------- user default decision (b), 2026-12-11
+def test_b1_per_record_on_by_default_and_both_fc_checks_labelled():
+    import inspect
+    from nlrha import ch16 as C16, report as RP
+    ch = C16.load(None)
+    pr = ch["force_controlled"]["per_record_unacceptable"]
+    assert pr["apply"] is True and "2026-12-11" in pr["note"]
+    src = inspect.getsource(RP.write)
+    assert "<b>per record</b> (16.4.1.1 item 3 (B1)" in src and "<b>suite mean</b> (16.4.2.1; governs element acceptance)" in src

@@ -383,9 +383,13 @@ def write(outdir, pkg, ch16, prm, gm, results, acc, grav_table, grav_split, moda
              % (v["n_records"], v.get("n_suite", v["n_records"]), v.get("n_completed", v["n_records"]), v.get("n_nonconvergence", 0), v.get("n_incomplete", 0), v.get("n_not_run", 0),
                 _tag(not (v.get("n_incomplete") or v.get("n_not_run") or v.get("n_suite", 11) < ch16["n_motions"]["min"]), "complete", "incomplete")))
     fpr = v.get("fc_per_record") or {}
-    H.append("<tr><td>Unacceptable responses (16.4.1.1)</td><td>%d of %d records · allowed %d %s%s</td><td>16.4.1.1 · 250</td></tr>" % (v["n_unacceptable"], v["n_records"], v["unacceptable_allowed"], _tag(v["unacceptable_ok"]),
-             ("<br><small>item 3 (B1): %d record(s) exceed a Critical / Ordinary force-controlled capacity with their own peak demand — %s</small>"
-              % (fpr.get("n_records_exceeding", 0), "counted as unacceptable" if fpr.get("apply") else "<b>reported, not counted</b> (per_record_unacceptable.apply = false)")) if fpr else ""))
+    H.append("<tr><td>Unacceptable responses (16.4.1.1)</td><td>%d of %d records · allowed %d %s</td><td>16.4.1.1 · 250</td></tr>" % (v["n_unacceptable"], v["n_records"], v["unacceptable_allowed"], _tag(v["unacceptable_ok"])))
+    if fpr:     # B1 (user default decision 2026-12-11, "ON, alongside mean check"): the PER-RECORD screen, labelled apart from the 16.4.2.1 mean check
+        recs = sorted((fpr.get("records") or {}).keys())
+        H.append("<tr><td>Force-controlled actions — <b>per record</b> (16.4.1.1 item 3 (B1): a record whose own peak demand on a Critical / Ordinary "
+                 "force-controlled action exceeds φBR<sub>n</sub> is an unacceptable response; counts toward the line above)</td><td>%d record(s) exceeding%s — %s</td><td>16.4.1.1 · 250</td></tr>"
+                 % (fpr.get("n_records_exceeding", 0), (": " + ", ".join(recs[:8]) + (" …" if len(recs) > 8 else "")) if recs else "",
+                    "counted as unacceptable responses (default)" if fpr.get("apply") else "<b>reported, not counted</b> (per_record_unacceptable.apply = false)"))
     for key, what in (("unacceptable_item4", "item 4 (C1-11): gravity-beam shear connections beyond their rotation capacity, per record"),
                       ("unacceptable_item6", "item 6 (C1-12): residual storey drift above 0.015 h<sub>sx</sub> (h<sub>n</sub> &gt; 240 ft), per record")):
         it = v.get(key)
@@ -410,7 +414,7 @@ def write(outdir, pkg, ch16, prm, gm, results, acc, grav_table, grav_split, moda
         H.append("<tr><td>Acceptance rounding (practice setting, not a 16.4 rule)</td><td>%s</td><td>--</td></tr>" % v["acceptance_rounding"]["basis"])
     x2 = v.get("FC_exception_2") or {}
     c39 = c3_9_setting(v)
-    H.append("<tr><td>Force-controlled columns: " + ("axial force (flexure deformation-controlled: judged by 16.4.2.2); H1-1 with the transformed moments where flexure is force-controlled"
+    H.append("<tr><td>Force-controlled columns — <b>suite mean</b> (16.4.2.1; governs element acceptance): " + ("axial force (flexure deformation-controlled: judged by 16.4.2.2); H1-1 with the transformed moments where flexure is force-controlled"
                                                      if c39 == "informative" else "axial + concurrent flexure (H1-1; deformation-controlled flexure by AISC 342 C3-9/C3-10, column_flexure_interaction = verdict)")
              + ", Eqs. (1.2+0.12S<sub>MS</sub>)D+0.5L+1.3I<sub>e</sub>(Q<sub>u</sub>−Q<sub>ns</sub>) and (0.9−0.12S<sub>MS</sub>)D+1.3I<sub>e</sub>(Q<sub>u</sub>−Q<sub>ns</sub>) ≤ φBR<sub>n</sub>%s</td><td>worst D/C %s %s%s</td><td>16.4.2.1%s · 251</td></tr>"
              % ((";<br><b>Exception 2</b> for %d column group(s) whose axial force is limited by a yield mechanism: (1.2+0.12S<sub>MS</sub>)D+0.5L+0.2S+E<sub>mc</sub> and (0.9−0.12S<sub>MS</sub>)D+E<sub>mc</sub> ≤ φBR<sub>n</sub> (Eqs. 16.4-3 / 16.4-4)%s" % (x2["n_columns"], "" if c39 == "informative" else ", the compression combined with the analysed concurrent moments by AISC 342 C3-9 (m = 1, M<sub>CE</sub>)")) if x2.get("used") else "",
