@@ -1,4 +1,4 @@
-"""Workflow rules of `snl run` that decide how a step is reported (RF-5, RF-9).
+"""Workflow rules of `snl run` that decide how a step is reported or ordered (RF-5, RF-9, RF-12).
 
 RF-5 -- NSP superseded by an NLRHA failure. Where the NLRHA governs the nonlinear verdict because the NSP is not
 permitted on its own (ASCE 41-23 7.3.2.1: mu_strength >= mu_max, or higher-mode effects significant -- a storey-shear
@@ -6,6 +6,12 @@ ratio above 1.30), and the NLRHA verdict is NOT ACCEPTABLE, an NSP that did not 
 "not completed, superseded by the NLRHA failure". It is not re-run for this design: the design is already rejected
 by the governing method, and the NSP runs again on the next design. The rule never works the other way: an NSP
 failure (or an NSP that did not complete) never skips or replaces the NLRHA, which always runs when it is asked for.
+
+RF-12 -- NLRHA first. Before any analysis, `snl run` runs the higher-mode part of the NSP applicability test
+(`pushover run --precheck`, pushover/nsp_precheck.py). Where higher modes are significant (ratio above 1.30 in
+either direction) the NSP is not permitted alone, so the NLRHA runs first; when its verdict is NOT ACCEPTABLE the NSP
+is not run for this design ("not run, superseded by the NLRHA failure"). When the NLRHA passes, or the pre-check
+says not significant or cannot be evaluated, the NSP runs as before (RF-5 still applies to it).
 
 "Did not complete" = the pushover step returned an error, wrote no pushover_package.json, left a direction pending,
 or stopped before the target displacement at the time limit / as stuck (stopped_before_target, time_limit). A
@@ -17,6 +23,7 @@ import json
 import os
 
 SUPERSEDED_TEXT = "not completed, superseded by the NLRHA failure"
+SKIPPED_TEXT = "not run, superseded by the NLRHA failure"         # RF-12
 HM_LIMIT = 1.30
 NOT_ALONE = ("permitted_with_LDP", "not_permitted")
 
@@ -104,3 +111,31 @@ def nsp_superseded(job, po=None, nl=None, step=None):
     return dict(superseded=True, text=SUPERSEDED_TEXT, rule="RF-5",
                 why="NSP %s; %s; NLRHA verdict NOT ACCEPTABLE. The NSP is not re-run for this design and runs again on the next design."
                     % (why_done, why_gov))
+
+
+def rf12_order(steps, pre):
+    """RF-12: the step order -- the NLRHA before the pushover when the pre-check says higher modes are significant."""
+    if not (pre and pre.get("nlrha_first")) or "pushover" not in steps or "nlrha" not in steps:
+        return list(steps)
+    rest = [s for s in steps if s not in ("pushover", "nlrha")]
+    return ["nlrha", "pushover"] + rest
+
+
+def rf12_skip(job, pre, nl_step, nl=None):
+    """RF-12: dict(skip=True, text, why) when the NSP is not run for this design (NLRHA first and NOT ACCEPTABLE in
+    this run), else dict(skip=False, why). nl: the NLRHA package (default: the job's nlrha_of_record)."""
+    if not (pre and pre.get("nlrha_first")):
+        return dict(skip=False, why="pre-check: higher modes %s" % ((pre or {}).get("status") or "not checked"))
+    if not nl_step or nl_step.get("returncode") != 0:
+        return dict(skip=False, why="NLRHA step did not finish cleanly (rc %s): the NSP runs" % (nl_step or {}).get("returncode"))
+    if nl is None:
+        from . import compare as _C
+        nl, _ = _C.nlrha_of_record(job)
+    failed, st = nlrha_failed(nl)
+    if not failed:
+        return dict(skip=False, why="NLRHA verdict %s: the NSP runs (with the LDP check it needs)" % (st or "not available"))
+    r = pre.get("max_ratio")
+    return dict(skip=True, text=SKIPPED_TEXT, rule="RF-12",
+                why="higher modes significant (max storey-shear ratio %s > %.2f, ASCE 41-23 7.3.2.1): the NSP is not permitted alone "
+                    "and the governing NLRHA is NOT ACCEPTABLE. The NSP is not run for this design and runs on the next design."
+                    % (("%.2f" % r) if isinstance(r, (int, float)) else "?", HM_LIMIT))

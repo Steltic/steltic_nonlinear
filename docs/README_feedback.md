@@ -86,8 +86,9 @@ and the modifier cleared; *full* mode adds the Chapter 16 suite.
   report. The user still decides promotion.
 - **No user stops (RF-9).** A loop never waits for a user answer. A question is logged as a workflow failure with a
   recommended fix, and the loop continues on the documented default (PRODUCT_DEFAULTS.md, "Workflow rules").
-- **NSP superseded (RF-5).** Where the NLRHA governs and fails, a loop does not rerun an incomplete NSP: it is reported
-  as superseded, and the candidate is verified by the NLRHA first.
+- **NSP superseded (RF-5, RF-12).** Where the NLRHA governs and fails, a loop does not rerun an incomplete NSP: it is
+  reported as superseded. Where the pre-check shows significant higher modes, `snl run` verifies the candidate with the
+  NLRHA first, and runs the NSP only if the NLRHA passes.
 
 ## What every loop does
 

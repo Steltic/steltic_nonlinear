@@ -100,6 +100,16 @@ def _run(args):
     os.makedirs(out, exist_ok=True)
     loads, gtable = NM.gravity_loads(pkg, prm)
     PG = NM.column_gravity_axials(pkg, loads)
+    if getattr(args, "precheck", False):                          # RF-12: higher-mode applicability test only, no push
+        from . import nsp_precheck as NP
+        axes = sorted({NM.parse_direction(d)[0] for d in _dirs})
+        res = NP.check(pkg, prm, loads, PG, axes=axes)
+        p = NP.write(out, res)
+        for ax, a in res["axes"].items():
+            print(">> [RF-12 pre-check] %s: %s%s" % (ax, a.get("status"), (" (max storey-shear ratio %.2f, limit %.2f)" % (a["max_ratio"], res["limit"]))
+                                                      if isinstance(a.get("max_ratio"), (int, float)) else (" -- " + str(a.get("reason", "")))))
+        print(">> [RF-12 pre-check] higher modes %s -> %s; wrote %s" % (res["status"], "NLRHA first" if res["nlrha_first"] else "default step order", p))
+        return
     from . import params_schema as _PS                            # B35: the procedure groups the push uses
     for _g in ("nsp", "fema_p695", "gravity_for_pushover"):
         _PS.mark_used(prm, _g)
@@ -383,6 +393,8 @@ def main(argv=None):
     r.add_argument("--post-cap-ratio", type=float, help="RUNG 3 (modelling change, user consent): fraction of `a` over which hinges descend to residual (default 0.15; try 0.5)")
     r.add_argument("--plasticity", default="fibre", choices=["fibre", "fiber", "imk"], help="fibre=distributed forceBeamColumn (default); imk=concentrated ModIMK")
     r.add_argument("--member-nseg", type=int, default=4, help="member subdivisions (default 4 for fibre)")
+    r.add_argument("--precheck", action="store_true", help="RF-12: only the ASCE 41-23 7.3.2.1 higher-mode test on the pushover model "
+                   "(gravity + eigen, no push) -> <out>/nsp_precheck.json; `snl run` uses it to order the NSP and the NLRHA")
     i = sub.add_parser("inspect"); i.add_argument("package")
     args = ap.parse_args(argv)
     if args.cmd == "inspect":

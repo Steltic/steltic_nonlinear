@@ -641,14 +641,15 @@ def cmd_run(args):
     for pl in tplan["placements"]:
         sfx = _placement_suffix(pl); ptag = "" if pl == "centre" else " [mass %s]" % pl
         jobs_p = [j[:11] + (dict(j[11], mass_placement=None if pl == "centre" else pl),) for j in jobs]
-        keys_p = [k if pl == "centre" else dict(k, mass_placement=pl) for k in keys]
+        keys_p = [dict(k if pl == "centre" else dict(k, mass_placement=pl), inputs=_job_inputs_hash(j)) for k, j in zip(keys, jobs_p)]   # RF-11
         res_p, early_p = _run_suite(jobs_p, labels, early_nc, allowed, args.parallel, tag=ptag, rec_dir=rec_dir, idx=list(sel), keys=keys_p, resume=resume, suffix=sfx)
         res_nl = early_pnl = None
         if run_nl:
             print("[gravity 16.3.2] analysis WITHOUT live load (1.0 D) on the same %d record(s)%s" % (len(jobs), ptag), flush=True)
             jobs_nl = [j[:3] + (PG_nl, loads_nl) + j[5:] for j in jobs_p]
             res_nl, early_pnl = _run_suite(jobs_nl, labels, early_nc, allowed, args.parallel, tag=" [no-live]" + ptag, rec_dir=rec_dir, idx=list(sel),
-                                           keys=[dict(k, gravity="no_live") for k in keys_p], resume=resume, suffix="_nolive" + sfx)
+                                           keys=[dict(k, gravity="no_live", inputs=_job_inputs_hash(j)) for k, j in zip(keys_p, jobs_nl)],
+                                           resume=resume, suffix="_nolive" + sfx)
         runs[pl] = dict(results=res_p, early=early_p, results_no_live=res_nl, early_no_live=early_pnl)
     # RF-4 (b): every record is saved; before the aggregation, check the free memory (route auto) or hand the aggregation
     # over (route offload) -- `snl run` then runs it on an offload VM with NLRHA_RESUME_ONLY=1 (exit code AGG_ROUTE_RC)
@@ -722,7 +723,62 @@ def _record_key(args, rec):
     return dict(record=rec["id"], sf=round(float(rec["sf"]), 6), x_comp=rec.get("x_comp"), dt=args.dt, integrator=args.integrator, xi=args.xi,
                 free_vib=args.free_vib, window=(round(float(w.get("t_start", 0.0)), 4), round(float(w.get("t_end_rel", 0.0)), 4)) if w else None,
                 plasticity=getattr(args, "plasticity", None), member_nseg=getattr(args, "member_nseg", None), params=prm_hash, package=pkg_hash,
-                code=CF.fingerprint(), opensees=CF.opensees_version(), **extra)
+                code=CF.fingerprint(), code_scope=CF.SCOPE, opensees=CF.opensees_version(), **extra)
+
+
+# RF-11: the Chapter 16 sections the record analysis reads (nlrha.run / nlrha.model; tests/test_rf11_rf12.py checks
+# that the analysis modules read no other top-level section). The acceptance sections are not in a record's key.
+ANALYSIS_CH16 = ("gravity", "damping", "torsion", "collapse_drift_stop")
+# the record fields run.run_record reads (the accelerations, scale factor, components, window and labels)
+REC_FIELDS = ("id", "sf", "x_comp", "dt", "a1", "a2", "window", "earthquake", "station", "year")
+
+
+def _canon(o):
+    """JSON-able canonical form (numpy arrays / scalars, tuples, int dict keys) for hashing."""
+    try:
+        import numpy as np
+        if isinstance(o, np.ndarray):
+            return [_canon(x) for x in o.tolist()]
+        if isinstance(o, (np.floating, np.integer)):
+            return o.item()
+    except Exception:                                              # noqa: BLE001
+        pass
+    if isinstance(o, dict):
+        return {str(k): _canon(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [_canon(x) for x in o]
+    if isinstance(o, float):
+        return float("%.9g" % o)                                   # robust to last-bit differences between platforms
+    return o
+
+
+def _job_inputs_hash(job):
+    """RF-11: md5 of what the orchestration hands to one record analysis (run.run_record_worker's job tuple):
+    the parameter file actually read (the repository placeholder when none is given), the Chapter 16 analysis
+    sections (ANALYSIS_CH16; the torsion `plan` summary left out -- the placement itself is in the budget), the
+    gravity axials and loads, the record (REC_FIELDS: accelerations, scale factor, components, window), xi, dt, free
+    vibration, the sampled brace, the integrator and the budget dict (step budget, wall budget, mass placement).
+    With this in the key, the orchestration code (`cli`) need not be in the code fingerprint."""
+    import hashlib
+    package_path, params_path, ch16, PG, loads, rec, xi, dt, free_vib, sample_brace = job[:10]
+    integrator = job[10] if len(job) > 10 else "hht"
+    budget = (job[11] if len(job) > 11 else None) or {}
+    from pushover import hinge_models as HM
+    pfile = params_path or os.path.join(os.path.dirname(os.path.abspath(HM.__file__)), "hinge_params.json")
+    try:
+        with open(pfile, "rb") as f:
+            phash = hashlib.md5(f.read().replace(b"\r\n", b"\n")).hexdigest()
+    except OSError:
+        phash = None
+    c16 = {k: (ch16 or {}).get(k) for k in ANALYSIS_CH16}
+    if isinstance(c16.get("torsion"), dict):
+        c16["torsion"] = {k: v for k, v in c16["torsion"].items() if k != "plan"}
+    rec_used = {k: rec.get(k) for k in REC_FIELDS}                  # no folder paths: the same key here and on an offload VM
+    if hasattr(loads, "members"):                                  # pushover.member_gravity.GravityLoads: the element loads too
+        loads = dict(nodal=dict(loads), members=getattr(loads, "members", None), geom=getattr(loads, "geom", None))
+    blob = dict(params=phash, ch16=c16, PG=PG, loads=loads, rec=rec_used, xi=xi, dt=dt, free_vib=free_vib, sample_brace=sample_brace,
+                integrator=integrator, budget=budget)
+    return hashlib.md5(json.dumps(_canon(blob), sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
 
 
 def _brace_lc_hash(root):
