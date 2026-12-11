@@ -100,7 +100,13 @@ in the job copy. The schema (`"schema": "ASCE41-23/AISC342-22"`, see the file's 
   axis elastic (the earlier model). Not on the L2 ConcentratedPlasticity path; fibre models yield about both axes.
 - **Braces.** `brace_axial` `"mode": "table_C3_4"` = Table C3.4 buckling braces: `compression` / `tension` with
   `n_expr` in `lam_ratio` (λ/λ<sub>hd</sub>) and `slend` ((L<sub>c</sub>/r)/√(E/F<sub>ye</sub>)), `f`, `IO`, `LS`, `CP`
-  (printed), `tension_only` (note [d]). The old stocky/slender ASCE 41-17 form is still read but always reported
+  (printed), `tension_only` (note [d]). Measures (final 2026-12-11, Table C3.4 and C3.4a.1.b): d = nΔ is a TOTAL axial
+  deformation (the backbone and the valid range b); IO / LS / CP are PLASTIC axial deformations, judged as total − Δy
+  with Δy = Δ<sub>C</sub> / Δ<sub>T</sub> of Eqs. C3-2 / C3-1 (P<sub>CE</sub> = F<sub>cre</sub>A<sub>g</sub>,
+  T<sub>CE</sub> = F<sub>ye</sub>A<sub>g</sub>, L<sub>c</sub>). The reported limits are Δy + the table value because the
+  monitors record the total deformation. The NSP also fails a level where a brace passes d at δ<sub>t</sub>
+  (`nsp.brace_range_check`, default true). `"acceptance_measure": "total"` restores the earlier comparison of the total
+  deformation with the plastic limits. The old stocky/slender ASCE 41-17 form is still read but always reported
   UNVERIFIED. Buckling-restrained braces: `brb_axial` (Table C3.3; acceptance as TOTAL axial deformation Δy + plastic).
 - **Per-section material (`material_map`, scope fix B5).** F<sub>y</sub> and R<sub>y</sub> are resolved per member, in
   this order: `material_map.by_tag` (element tag), `material_map.by_section` (label), the grade the HR package records

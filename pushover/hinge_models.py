@@ -526,6 +526,12 @@ class BraceSpec:
     IO_t: float; LS_t: float; CP_t: float       # tension acceptance, in
     slenderness_class: str = ""
     flags: tuple = ()
+    # Final 2026-12-11 (item B): the deformation measure of the IO / LS / CP limits above. The brace monitors record the
+    # TOTAL axial deformation, so "plastic" limits are stored shifted by the yield axial deformation Delta_y of AISC
+    # 342-22 Eqs. C3-1 / C3-2 (Delta_p = total - Delta_y), the modelling range b_c / b_t (Table C3.4 d) stays total.
+    acceptance_measure: str = "total"
+    dy_c_acc: float = 0.0        # Delta_C = P_CE Lc / (E Ag), Eq. C3-2 (in)
+    dy_t_acc: float = 0.0        # Delta_T = T_CE Lc / (E Ag), Eq. C3-1 (in)
     # duck-typing for the hinge-based post-processing (theta_y / a_pl / b_pl used by acceptance + b-limit)
     @property
     def theta_y(self): return self.dc
@@ -603,14 +609,39 @@ def brace_spec(section: str, L_in: float, prm: dict, Lc_in: float = None, tag=No
         LS_t = st_["LS_frac_of_n"] * n_t * dT / div
         CP_t = st_["CP_frac_of_n"] * n_t * dT / div
         PS.mark_used(prm, "brace_axial")
-        if IO > LS: IO = LS
+        if IO > LS: IO = LS                                    # Table C3.4 note [g] (on the plastic values)
         if IO_t > LS_t: IO_t = LS_t
+        # Final 2026-12-11 (item B; grounded: plan nlfinal-002 q1 PDF-verified Table C3.4, pdf 70-71, printed 38-39;
+        # q2/q5 C3.4a.1.b, pdf 66-67, printed 34-35; Fig. C3.1 read from the page image, pdf 62): Table C3.4 gives the
+        # modelling parameter d as a TOTAL axial deformation and the expected deformation capacities IO / LS / CP as
+        # PLASTIC axial deformations; C3.4a.1.b (paraphrase) bounds the analysed plastic axial deformation Delta_p by
+        # those values, with the yield deformation Delta_y = Delta_C (Eq. C3-2, P_CE Lc / E Ag) in compression and
+        # Delta_T (Eq. C3-1, T_CE Lc / E Ag) in tension. The monitors record the total deformation, so the limits are
+        # stored as Delta_y + plastic limit (Delta_p = total - Delta_y; the BRB path, Table C3.3, does the same). P_CE =
+        # AISC 360 Chapter E with Fye (C3.3a.1; Fcre Ag, without Pcr_expected_factor) and T_CE = Fye Ag (tensile
+        # yielding; net-section rupture with Fue is not evaluated) -> a smaller Delta_y than the backbone's, i.e. the
+        # conservative side. brace_axial.acceptance_measure = "total" restores the pre-2026-12-11 comparison of the total
+        # deformation with the plastic limits (conservative, not the specification's measure).
+        measure = str(bp.get("acceptance_measure", "plastic")).strip().lower()
+        if measure not in ("plastic", "total"):
+            raise ValueError("brace_axial.acceptance_measure must be 'plastic' or 'total', not %r" % measure)
+        Lc_acc = KLr * r
+        dyC, dyT = Fcre * Lc_acc / E_KSI, Fye * Lc_acc / E_KSI      # Eqs. C3-2 / C3-1 (Ag cancels)
+        if measure == "plastic":
+            IO, LS, CP = dyC + IO, dyC + LS, dyC + CP
+            IO_t, LS_t, CP_t = dyT + IO_t, dyT + LS_t, dyT + CP_t
+            flags.append("Table C3.4 IO/LS/CP on the PLASTIC axial deformation (C3.4a.1.b): limits = Delta_y + Table value, "
+                         "Delta_C %.3f in / Delta_T %.3f in (Eqs. C3-2 / C3-1, Lc %.0f in); modelling range d = n Delta (total)"
+                         % (dyC, dyT, Lc_acc))
+        else:
+            flags.append("brace_axial.acceptance_measure = total: Table C3.4 plastic limits compared with the TOTAL axial "
+                         "deformation (conservative; not the C3.4a.1.b measure)")
         cls = "C3.4_rect_HSS"
         flags.append("AISC 342-22 Table C3.4 rectangular HSS: n_c=%.3f n_t=%.3f KL/r=%.1f slend=%.3f" % (n_c, n_t, KLr, slend))
         return BraceSpec("brace", section, L_in, A, r, KLr, Fye, Pye, Pcre, dT, dc,
                          a_c=a_c, b_c=b_c, c_c=c_c, a_t=a_t, b_t=b_t, c_t=c_t,
                          IO=IO, LS=LS, CP=CP, IO_t=IO_t, LS_t=LS_t, CP_t=CP_t,
-                         slenderness_class=cls, flags=tuple(flags))
+                         slenderness_class=cls, flags=tuple(flags), acceptance_measure=measure, dy_c_acc=dyC, dy_t_acc=dyT)
     sl, st = 4.2 * math.sqrt(E_KSI / Fye), 2.1 * math.sqrt(E_KSI / Fye)
     cS, cK = bp["compression"]["slender"], bp["compression"]["stocky"]
     if KLr >= sl: w, cls = 1.0, "slender"

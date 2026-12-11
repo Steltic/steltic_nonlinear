@@ -774,3 +774,55 @@ User decision (2026-12-11): keep ruling 7, remove ruling B, finalise the reposit
   increase can be large where the columns hinge, i.e. where C3-9 was above 1 as informative. NSP results are unchanged.
 - Tests: `tests/test_final_c39_ruling7.py`. The tests written for the previous default (`test_nl_r2_16_exception2.py`
   helper, `test_nlrha_fixes.py::test_flexure_makes_fc_check_stricter_than_axial_only`) now select "informative" explicitly.
+
+### B. Table C3.4 brace deformation measure (P1), buckling braces
+- Grounding: plan nlfinal-002 (2026-12-11; original-PDF check by Query file manager; no value differences between the
+  corrected corpus table and the PDF).
+  - q1: AISC 342-22 Table C3.4 (pdf 70-71, printed 38-39). Modelling parameter d = n Delta is headed "total axial
+    deformation". The expected deformation capacities IO / LS / CP are headed "plastic axial deformation". All entries
+    are multiples of Delta_C (compression) or Delta_T (tension).
+  - q2 / q5: C3.4a.1.b (pdf 66-67, printed 34-35). The analysed plastic axial deformation Delta_p must not exceed the
+    Table C3.3 / C3.4 values. Delta_y = Delta_T = T_CE Lc / (E Ag) (Eq. C3-1) and Delta_C = P_CE Lc / (E Ag) (Eq. C3-2).
+  - Fig. C3.1 (pdf 62, read from the page image): d is measured from the origin (total) and point B is at Q/Qy = 1.
+  - q6 / q7: C3.1 and C3.3a.1: P_CE by AISC 360 Chapter E with Fye; T_CE by Chapter D with Fye.
+  - The commentary (q10) is background only.
+- Implemented exactly that split, by the specification. ON by default, as a correctness fix:
+  - `pushover/hinge_models.py` `brace_spec` (mode table_C3_4):
+    - IO / LS / CP (compression and tension) are stored as Delta_y + the Table C3.4 plastic value, because the brace
+      monitors (NSP and NLRHA) record the total axial deformation. Delta_p = total - Delta_y; the BRB path for
+      Table C3.3 already does this.
+    - Delta_C = Fcre Lc / E and Delta_T = Fye Lc / E (Eqs. C3-2 / C3-1, Lc = K L or the design Lc). P_CE excludes
+      `Pcr_expected_factor` (C3.3a.1), so Delta_y is smaller, the conservative side. Tensile rupture is not evaluated.
+    - Note [d] (tension only) divides the table values, not Delta_y. Note [g] (IO <= LS) is applied to the plastic values.
+    - The modelling parameters (d = n Delta, f) and the backbone are unchanged.
+    - New BraceSpec fields: `acceptance_measure`, `dy_c_acc`, `dy_t_acc`.
+    - `brace_axial.acceptance_measure = "total"` restores the pre-fix comparison (conservative, not the spec measure).
+  - NSP (`pushover/postprocess.py`, new `brace_range_nsp`):
+    - Each plastic-measure brace is also checked against the modelling range d (total) at delta_t, and a D/C above 1
+      at the B29 precision fails the BPON level. Option `nsp.brace_range_check`, default true.
+    - The old CP check compared the total deformation with n Delta, which is exactly this range, so the NSP stays at
+      least as strict at CP.
+    - The report shows the governing brace and the basis. The group monitor label states the measure.
+  - NLRHA: the deformation groups use the same spec limits (CP = Delta_y + n Delta). The valid-range check against
+    b = d (total) is unchanged: per record under 16.4.1.1 item 2, and the suite mean under 16.4.2.2. The report adds
+    a note on the measure.
+- Effect on results:
+  - IO / LS / CP D/C of buckling braces fall: each limit rises by Delta_y (about Delta_C or Delta_T; for typical HSS
+    braces the LS limit rises by 1 / (0.7 n) relative).
+  - The NSP CP verdict is unchanged in substance: the range d now carries the old CP-on-total check.
+  - The NLRHA CP D/C falls, but its valid-range check (b = n Delta, total) already sat at the old CP value, so the
+    NLRHA brace verdict is essentially unchanged.
+  - Braces in the legacy ASCE 41-17 placeholder mode are not changed.
+- Open item, found and NOT changed (pre-existing; for the user): the Table C3.4 multiples and the backbone use the
+  model's Delta_c = Pcre L / (E A), not Eq. C3-2's P_CE Lc / (E Ag). Pcre includes `Pcr_expected_factor` (placeholder
+  1.14), and L is the work-point length. Where the factor exceeds 1.0 or L exceeds Lc, the modelling parameter d and
+  the IO / LS / CP values are larger than the specification's (on the unconservative side).
+- P2 (replay of the HR static beam loads as the gravity source): NOT added. It is not S/M. It needs:
+  - parsing the model_static.py load channels (dead, floor live, roof live);
+  - mapping them onto every nonlinear sub-element form, including condensed loads on released beams;
+  - column and brace self-weight;
+  - the seismic-weight mass reconciliation and per-level equilibrium checks;
+  - separate NSP / NLRHA factors, including the roof-live factor;
+  - the dynamic gravity solve.
+  The repository already applies tributary member gravity (model-a B3, ON). Listed as an open item.
+- Tests: `tests/test_final_brace_measure.py`.

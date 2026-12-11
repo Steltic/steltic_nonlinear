@@ -570,6 +570,11 @@ def write(outdir, pkg, ch16, prm, gm, results, acc, grav_table, grav_split, moda
     if fb: H.append('<figure><img src="%s"><figcaption>Axial force–deformation history of one brace under one record (brace model and its degradation: see the 16.3.1 statement in section 1).</figcaption></figure>' % fb)
 
     H.append("<h2>5. Element acceptance (16.4.2)</h2><h3>Deformation-controlled — mean of the per-record peaks (Q<sub>u</sub>) vs CP and vs the valid modelling range b</h3>")
+    if any(r["kind"] == "brace" and not r.get("brb") for r in acc["deformation_groups"]):     # final 2026-12-11, item B
+        H.append('<p class="note">Buckling braces (AISC 342-22 Table C3.4): Q<sub>u</sub> is the TOTAL axial deformation the brace monitor records; the CP limit shown is '
+                 '&Delta;<sub>y</sub> + the Table C3.4 value because IO / LS / CP are PLASTIC axial deformations (C3.4a.1.b: plastic = total &minus; &Delta;<sub>y</sub>, '
+                 '&Delta;<sub>y</sub> = &Delta;<sub>C</sub> / &Delta;<sub>T</sub> by Eqs. C3-2 / C3-1); the valid range b is the modelling parameter d = n&Delta;, a TOTAL '
+                 'deformation (brace_axial.acceptance_measure = "total" restores the pre-2026-12-11 comparison).</p>')
     H.append("<table><tr><th>Group</th><th>Section</th><th>elev. (in)</th><th>n</th><th>Q<sub>u</sub></th><th>CP limit</th><th>b (valid range)</th><th>D/C CP</th><th>D/C valid</th></tr>")
     for r in acc["deformation_groups"]:
         if r["kind"] == "brace":

@@ -386,6 +386,14 @@ def write(outdir, pkg, prm, runs, results, gravity_table, hinge_stats, elapsed_s
                             g["DC_IO"], g["DC_LS"], g["DC_CP"], g.get("DC_" + perf) or 0.0))
             H.append("</table>")
             H.append(_column_fc_html(acc.get("column_fc"), lvl))                      # B7
+            brg = acc.get("brace_range")                                               # final 2026-12-11, item B
+            if brg:
+                gv = brg["governing"]
+                H.append('<p class="note"><b>Buckling braces, Table C3.4 modelling range d at %s:</b> worst total / d %s (%s @ z %d in, %s %.3f in vs d %.3f in; %d braces). '
+                         'IO / LS / CP above are judged on the plastic axial deformation, total minus &Delta;<sub>y</sub> (AISC 342-22 C3.4a.1.b, Eqs. C3-1 / C3-2); '
+                         'the limits shown are &Delta;<sub>y</sub> + the Table C3.4 value because the monitor records the total deformation. %s.</p>'
+                         % (lvl, _tag(_AR.dc_ok(brg["worst"]), "%.2f" % brg["worst"], "%.2f — beyond d" % brg["worst"]), gv["section"], gv["z_in"], gv["sense"],
+                            abs(gv["deformation_in"]), gv["b_in"], brg["n"], brg["basis"]))
             H.append('<figure><img src="%s"><figcaption>Mechanism census at %s — a beam-hinging (strong-column) mechanism shows blue bars at every level and red '
                      'only at the base; red bars mid-height indicate column hinging (story mechanism) and must be reconciled with the AISC 341 SCWB check in the '
                      'main report.</figcaption></figure>' % (fig_hinges(run, R["hinges"], acc, lvl), lvl))
