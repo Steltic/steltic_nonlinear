@@ -10,9 +10,9 @@
                                                  # before the long runs; `run` refuses a build-only package until then
     python -m snl review <job folder> [--focus "..."] [--no-standards] [--max-searches N]
                                                  # the model's engineer's review of the run, grounded in the standards (snl/review.py)
-    python -m snl offload {status,preflight,pack,consent,run,recover,sweep} ...
-                                                 # optional: `snl run` on Google Colab CPU VMs (default OFF; per-job consent;
-                                                 # docs/README_offload.md)
+    python -m snl offload {status,preflight,pack,run,recover,stop,merge,sweep} ...
+                                                 # optional: `snl run` on Google Colab CPU VMs, only when called; the bundle
+                                                 # uploads as it is (docs/README_offload.md)
 
 One command takes the Steltic output package (the Download .zip or the job folder) and runs the three nonlinear
 analyses in sequence -- Pushover (ASCE 41 NSP), NLRHA (ASCE 7-22 Chapter 16) and DDM (GMNIA system capacity) --
@@ -342,7 +342,7 @@ def _spectrum_route_args(a, job, status, fetch=None):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
-    if argv[:1] == ["offload"]:                                    # optional cloud offload (snl/offload; default OFF, per-job consent)
+    if argv[:1] == ["offload"]:                                    # optional cloud offload (snl/offload; only when called)
         from .offload.cli import main as offload_main
         return offload_main(argv[1:])
     ap = argparse.ArgumentParser(prog="snl", description="Steltic_nonlinear: Pushover + NLRHA + DDM on one Steltic package, then the four-analyses sheet.")
@@ -437,7 +437,7 @@ def main(argv=None):
     rv.add_argument("job"); rv.add_argument("--focus", default="", help="what the engineer wants the review to concentrate on")
     rv.add_argument("--no-standards", action="store_true", help="do not query the standards server; clauses come from the model's memory, marked UNVERIFIED")
     rv.add_argument("--max-searches", type=int, default=0, help="cap the standards searches the model may make; 0 (the default) is no cap -- it searches as often as the review needs")
-    sub.add_parser("offload", add_help=False, help="optional: run `snl run` on Google Colab CPU VMs -- default OFF, needs the user's per-job consent "
+    sub.add_parser("offload", add_help=False, help="optional: run `snl run` on Google Colab CPU VMs -- only when called; the job bundle uploads as it is "
                                                   "(see `snl offload -h` and docs/README_offload.md)")
     a = ap.parse_args(argv)
     if a.cmd == "mesh-converge":

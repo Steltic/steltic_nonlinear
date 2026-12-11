@@ -11,7 +11,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 
-from offload_fakes.helpers import HR_SHA, SNL_SHA, make_job, neutral_kill_switch, no_network  # noqa: F401,E402
+from offload_fakes.helpers import HR_SHA, SNL_SHA, make_job, clean_offload_env, no_network  # noqa: F401,E402
 from pushover import cfg_values as CV, package_reader as PR  # noqa: E402
 from snl import cli as SC  # noqa: E402
 from snl.offload import bundle as B, pins as P, runner as RN  # noqa: E402

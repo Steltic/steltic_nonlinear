@@ -1,9 +1,14 @@
 # Optional: run `snl run` on Google Colab CPU VMs (`snl offload`)
 
 `snl offload` runs the same `snl run` (pushover, NLRHA, DDM) on one or more Google Colab CPU virtual machines instead of
-this computer and brings the results back into the job folder. It is optional and **off by default**. Nothing is uploaded
-unless the user has agreed, for that job, to the exact bundle they were shown. When the answer is no, or no answer is
-recorded, `snl run` on this computer works exactly as before.
+this computer and brings the results back into the job folder. It is optional: it runs only when `snl offload run` is
+called, and `snl run` on this computer works exactly as before.
+
+**No upload blocks (user decision 2026-12-12).** The job goes to the user's own Colab VM under the user's own account,
+and the user has decided that the data is not sensitive. Offload therefore uploads whatever is in the bundle (below)
+exactly as it is: there is **no scanning, no stripping, no path / file-type / content block, no per-job consent step and
+no kill switch**. The earlier privacy guard (`privacy.py`), the consent record (`consent.py`, `snl offload consent`),
+the job denylist and the kill switch (`SNL_OFFLOAD_DISABLED`, `~/.steltic/offload.disabled`) were removed.
 
 **Scope (user decision 2026-12-11).** Offload is meant for **new jobs on clean `main`**:
 - The VM installs the pinned, pushed commits from GitHub.
@@ -31,36 +36,23 @@ recorded, `snl run` on this computer works exactly as before.
 4. **Check:** `snl offload status` (local only) and `snl offload preflight` (contacts Colab: version, whoami, usage,
    sessions).
 
-## Per job: plan, ask, record, run
+## Per job: preview (optional), run
 
 ```
-snl offload pack    <job> --dry-run [run options] [-- <snl run options>]
-snl offload consent <job> [same run options] --bundle-sha <sha> --answer yes|no \
-                    --user-said "<the user's words>" --relayed-by <who> [-- <same snl run options>]
-snl offload run     <job> [same run options] [run-only options] [-- <same snl run options>]
+snl offload pack <job> --dry-run [run options] [-- <snl run options>]     # optional preview, not a gate
+snl offload run  <job> [run options] [run-only options] [-- <snl run options>]
 ```
 
-**`pack --dry-run`** prints:
-- every file to be uploaded, with its size, its sha256 and any JSON fields stripped from it;
-- every file that stays on this computer, and why;
+**`pack --dry-run`** is an informational preview. It prints:
+- every file to be uploaded (as it is), with its size and sha256;
+- the other files of the job folder, counted per folder, which are not packed because the run does not read them;
 - the pins, the constraints, the remote `snl run` arguments and the overlays (none by default);
-- the **BUNDLE SHA-256**.
+- the **BUNDLE SHA-256**, which identifies the bundle in the manifest and the run record.
 
-The user is shown this list.
+**`run`** plans the bundle, packs it and uploads it. No consent record is read or needed. The bundle hash is recorded
+in `colab_offload/job_bundle_manifest.json` and in the run record.
 
-**Recording the answer.** Their answer is recorded with `consent` and is never generated. The command re-plans the
-bundle and refuses when the hash differs.
-
-**`run`** re-plans the bundle and proceeds only when `colab_offload/consent.json` holds "yes" for exactly that hash. Any
-of the following changes the hash and voids the consent:
-- a changed file;
-- a different pin, overlay or step;
-- a different pass-through argument;
-- `--no-resume`.
-
-Without valid consent, `run` exits 3, uploads nothing and says to run locally with `snl run`.
-
-**Run options** (these define the bundle, so give the same ones to pack, consent and run):
+**Run options** (these define the bundle; give the same ones to pack and run if you want the preview to match):
 
 | Option | Meaning |
 |---|---|
@@ -88,56 +80,22 @@ Without valid consent, `run` exits 3, uploads nothing and says to run locally wi
 | `--poll-seconds` | How often the VM is polled. |
 | `--slice-time-limit-s` | Runner backstop (default 0 = off): stop a VM whose solver has run this long, after pulling its partial results. |
 
-## Kill switch
+## What is uploaded (the bundle)
 
-Offload is disabled on a computer by either of these:
-- the environment variable `SNL_OFFLOAD_DISABLED=1`;
-- the file `~/.steltic/offload.disabled`. Another location can be set with `SNL_OFFLOAD_KILL_FILE`.
+The bundle is the set of inputs `snl run` reads on the VM. It is selected by name, not filtered, and every selected
+file is uploaded **exactly as it is, with no scanning**:
+- top level: `cfg.py`, `model_opensees.py`, `model_static.py`, `report.html`, `viewer_3d.html`, `provenance.json`,
+  `nl_basis.json`, `hinge_params_collected.json` (whole, including any quoted cells);
+- `design/`: `calc_package.json` / `calc_package_cfs.json`, `member_schedule.csv`, `connection_demands.csv`,
+  `design_report.md`, `member_demands.md`, `pipeline_results.json`, `consistency_result.json`, `design_of_record.json`;
+- `nlrha/site_hazard.json`; with `--resume` and the NLRHA in the steps, `nlrha/records/*.pkl` and `nlrha/gm_scaling.json`;
+- every file or folder named by a pass-through option (`--params`, `--ch16`, `--spectrum-file`, `--site-hazard`,
+  `--records-set` folders), whatever its type or content;
+- opt-in overlays (`--include-overlay`), none by default.
 
-While it is set, `preflight`, `run`, `recover` and `sweep` exit 5 without contacting Colab. `status` reports it.
-A run already in progress checks it at every poll: it pulls each running VM's partial results, stops the VM and
-exits 5.
-
-## Privacy guard (what never leaves this computer)
-
-Every file is checked by `snl/offload/privacy.py` before it is staged, and again when it is packed.
-
-**Never uploaded, by path:**
-- PDFs, SQLite / database files, Office documents, archives, keys and `.env` files;
-- anything inside a folder named `engineering_rag`, `standards`, `queue` or `rag`, or a full-text index folder
-  (`spec_fts*`, `phase2_fts*`);
-- `retrieval_log*`, `collect_evidence*`, `collect_trace*`, review / revise artefacts, and `*.manifest.json`.
-
-These are matched by path component, not by substring. A file merely named `standards_notes.md` is allowed.
-
-**By content:**
-- PDF, SQLite, zip and legacy Office signatures are blocked whatever the extension.
-- JSON is parsed (unparseable JSON is blocked):
-  - retrieval queue / plan JSON is blocked;
-  - `quotes`, `quote`, `verbatim`, `hits`, `excerpt(s)` and `passage(s)` fields are removed at any depth;
-  - the removed JSON paths are recorded in the manifest, the run record and `snl_summary.json` → `offload.stripped_fields`.
-  - For example, `hinge_params_collected.json` keeps its values and loses its quoted cells.
-- Text is scanned for specification-labelled retrieval hits, publisher copyright lines and licence notices.
-- An optional `<job>/offload_denylist.txt` adds job-specific regular expressions.
-
-**Pickles** (NLRHA record checkpoints) are **never unpickled**. Their opcode stream is read with `pickletools`, and each
-string inside (text strings, and byte strings decoded as latin-1) is scanned on its own with the same markers and
-denylist as text files. A pickle is blocked when any string carries a copyright or licence line, a
-specification-labelled hit, a denylist pattern, or "verbatim" / "excerpt", and also when its opcode stream cannot be
-parsed. The raw bytes are no longer scanned as one text: on Ex8 a framing byte 0xA9 (= "©" in latin-1) next to the
-tool's own hinge note "... (AISC" was taken for a copyright line and stopped the aggregation upload. Text files are
-scanned as before.
-
-**Other binaries** that cannot be scanned are blocked.
-
-**A blocked file stops the pack.** Nothing is partly uploaded.
-
-**What is uploaded, apart from these exclusions, is the full job bundle** (user decision 2026-12-11):
-- the model and configuration;
-- the design package and schedules;
-- the HR report and viewer;
-- the pass-through inputs;
-- with `--resume`, the NLRHA checkpoints.
+Other files of the job folder (retrieval logs, figures, earlier outputs, `colab_offload/` itself) are not packed only
+because the run does not read them; nothing is refused. Tier 2's aggregation VM also receives the record files of the
+shards and the `po` outputs, again as they are.
 
 It goes to a VM under the user's own Google account. The VM clones the Steltic repositories from GitHub at the pinned
 commits; no credential is sent for that.
@@ -201,12 +159,12 @@ their session folders.
 
 **Disclosure.** `snl_run.json` and `snl_summary.json` get an `offload` block with:
 - where the run computed, the tier and the pins;
-- the constraints hash, the overlays and the stripped fields;
+- the constraints hash, the overlays and `upload_scan: none`;
 - the VM shapes and the VM code fingerprint;
 - whether every stop was confirmed.
 
 `four_analyses.html` gets a one-line banner. `colab_offload/offload_run_record.json` holds:
-- the consent and the per-VM timings, facts and frozen packages;
+- the bundle hash, the pins, the per-VM timings, facts and frozen packages;
 - usage before and after, and all warnings.
 
 ## Stopping VMs, recovery, sweep
@@ -220,7 +178,7 @@ session and endpoint are absent from `colab sessions`. If the stop cannot be con
 The session registry `colab_offload/sessions.json` records each VM, its state and the local process that owns it.
 
 **Partial results before any early stop.** Before a VM is stopped for any reason other than a finished solver (the
-runner's `--slice-time-limit-s` backstop, the kill switch, a cancel, a lost poll, an error, `snl offload stop`,
+runner's `--slice-time-limit-s` backstop, a cancel, a lost poll, an error, `snl offload stop`,
 `recover --stop-only` on a live session), the runner first copies back whatever the VM has written: the solver log,
 the NLRHA record checkpoints, the recorders and curves, and a pushover package of finished directions if one exists.
 - They go to `colab_offload/sessions/<session>/partial/` and are **not merged** into the job outputs.
@@ -268,9 +226,9 @@ Limitations:
 | 0 | Complete. |
 | 1 | Error, e.g. a pin, bundle or allocation problem. |
 | 2 | The remote `snl run` reported a failed step. |
-| 3 | No valid consent (nothing uploaded). |
+| 3 | Retired (was: no valid consent). |
 | 4 | A VM stop could not be confirmed. |
-| 5 | Kill switch. |
+| 5 | Retired (was: kill switch). |
 | 6 | Incomplete (a VM errored or was stopped early; partial results pulled), or a VM still running at recover. |
 | 130 | Cancelled. |
 

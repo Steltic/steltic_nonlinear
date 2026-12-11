@@ -7,21 +7,19 @@
     are still merged and disclosed."""
 import json
 
-from offload_fakes.helpers import PINS, fake_server, make_job, neutral_kill_switch, no_network  # noqa: F401
+from offload_fakes.helpers import PINS, fake_server, make_job, clean_offload_env, no_network  # noqa: F401
 from snl.offload import cli as OC
 from snl.offload import runner as RN
 
 FAST = ["--checkpoint-interval-s", "3", "--poll-seconds", "1"]
 
 
-def _consent(job, capsys, *run_opts, passthrough=()):
+def _preview(job, capsys, *run_opts, passthrough=()):
+    """noblocks: the dry-run is an optional preview (no consent step); returns the bundle hash it shows."""
     pt = ["--", *passthrough] if passthrough else []
     assert OC.main(["pack", str(job), "--dry-run", *PINS, *run_opts, *pt]) == 0
     out = capsys.readouterr().out
-    sha = next(ln.split(":")[1].strip() for ln in out.splitlines() if "BUNDLE SHA-256" in ln)
-    assert OC.main(["consent", str(job), *PINS, *run_opts, "--bundle-sha", sha, "--answer", "yes",
-                    "--user-said", "Yes, full job bundle", "--relayed-by", "Admin", *pt]) == 0
-    capsys.readouterr()
+    return next(ln.split(":")[1].strip() for ln in out.splitlines() if "BUNDLE SHA-256" in ln)
 
 
 def _record(job):
@@ -33,7 +31,7 @@ def test_aggregation_does_not_wait_for_a_slow_po_vm(tmp_path, capsys, fake_serve
     monkeypatch.setattr(RN, "rebuild_sheet", lambda job, echo=print: calls.append(str(job)) or {"ok": True, "rc": 0, "detail": "", "code": "test"})
     job = make_job(tmp_path)
     pt = ["--n-records", "4"]
-    _consent(job, capsys, "--only", "pushover", "nlrha", passthrough=pt)
+    _preview(job, capsys, "--only", "pushover", "nlrha", passthrough=pt)
     fake_server.extra_env = {"STUB_SLEEP_PUSHOVER_S": "8"}
     rc = OC.main(["run", str(job), *PINS, *FAST, "--only", "pushover", "nlrha", "--tier", "2", "--", *pt])
     out = capsys.readouterr().out
@@ -64,7 +62,7 @@ def test_po_first_keeps_the_earlier_flow(tmp_path, capsys, fake_server, monkeypa
     monkeypatch.setattr(RN, "rebuild_sheet", lambda job, echo=print: calls.append(job) or {"ok": True})
     job = make_job(tmp_path)
     pt = ["--n-records", "4"]
-    _consent(job, capsys, "--only", "pushover", "nlrha", passthrough=pt)
+    _preview(job, capsys, "--only", "pushover", "nlrha", passthrough=pt)
     fake_server.extra_env = {"STUB_SLEEP_NLRHA_S": "3"}
     rc = OC.main(["run", str(job), *PINS, *FAST, "--only", "pushover", "nlrha", "--tier", "2", "--", *pt])
     out = capsys.readouterr().out
@@ -79,7 +77,7 @@ def test_failed_po_is_incomplete_but_the_nlrha_is_merged_and_disclosed(tmp_path,
     monkeypatch.setattr(RN, "rebuild_sheet", lambda job, echo=print: {"ok": True})
     job = make_job(tmp_path)
     pt = ["--n-records", "4"]
-    _consent(job, capsys, "--only", "pushover", "nlrha", passthrough=pt)
+    _preview(job, capsys, "--only", "pushover", "nlrha", passthrough=pt)
     fake_server.extra_env = {"STUB_FAIL_PUSHOVER": "1", "STUB_SLEEP_PUSHOVER_S": "6"}
     rc = OC.main(["run", str(job), *PINS, *FAST, "--only", "pushover", "nlrha", "--tier", "2", "--", *pt])
     out = capsys.readouterr().out
@@ -106,7 +104,7 @@ def test_stopped_po_vm_makes_the_run_incomplete(tmp_path, capsys, fake_server, m
     monkeypatch.setattr(RN, "run_slice", po_lost)
     job = make_job(tmp_path)
     pt = ["--n-records", "4"]
-    _consent(job, capsys, "--only", "pushover", "nlrha", passthrough=pt)
+    _preview(job, capsys, "--only", "pushover", "nlrha", passthrough=pt)
     rc = OC.main(["run", str(job), *PINS, *FAST, "--only", "pushover", "nlrha", "--tier", "2", "--", *pt])
     out = capsys.readouterr().out
     rec = _record(job)

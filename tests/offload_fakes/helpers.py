@@ -1,5 +1,5 @@
-"""Shared fixtures for tests/test_offload_*.py: a synthetic job, an in-process no-network guard, a neutral kill
-switch, and the fake Colab server. Nothing here reads a licensed document or contacts a network."""
+"""Shared fixtures for tests/test_offload_*.py: a synthetic job, an in-process no-network guard, a clean
+environment, and the fake Colab server. Nothing here reads a licensed document or contacts a network."""
 from __future__ import annotations
 
 import json
@@ -24,9 +24,7 @@ def no_network(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def neutral_kill_switch(monkeypatch, tmp_path):
-    monkeypatch.delenv("SNL_OFFLOAD_DISABLED", raising=False)
-    monkeypatch.setenv("SNL_OFFLOAD_KILL_FILE", str(tmp_path / "no_kill_file"))
+def clean_offload_env(monkeypatch):
     monkeypatch.delenv("SNL_NLRHA_ONLY_RECORDS", raising=False)
     monkeypatch.delenv("NLRHA_RESUME_ONLY", raising=False)
 
