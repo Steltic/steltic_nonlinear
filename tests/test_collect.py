@@ -63,9 +63,10 @@ def test_collect_mock_writes_only_a_partial_unverified_file_the_engines_accept(t
         assert any(e["type"] == "warning" and "MOCK" in e["text"] for e in _events(buf))
         for g in ("material", "beam_flexure", "column_flexure"):
             assert d[g]["source"].startswith("MOCK"), g
-        # the untouched groups keep the repository values
+        # the untouched groups keep the repository values, marked TEMPLATE (integration F1: no inherited citation)
         tpl = json.load(open(os.path.join(ROOT, "pushover", "hinge_params.json"), encoding="utf-8"))
-        assert d["nsp"] == tpl["nsp"] and d["numerics"] == tpl["numerics"]
+        for g in ("nsp", "numerics"):
+            assert {k: v for k, v in d[g].items() if k != "source"} == tpl[g] and d[g]["source"].startswith("TEMPLATE"), g
         # the engines build hinges from it
         from pushover import hinge_models as HM
         prm = HM.load_params(r["path"])

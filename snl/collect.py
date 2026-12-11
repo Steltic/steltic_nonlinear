@@ -904,14 +904,12 @@ def _merge(template: dict, filled: dict, needed: list) -> dict:
     verified, so the UNVERIFIED banner would not appear."""
     from pushover import params_schema as _PS
     out = json.loads(json.dumps(template))
-    replaced = set()
     for gid in needed:
         if isinstance(filled.get(gid), dict):
             out[gid] = filled[gid]
-            replaced.add(gid)
-    for gid in _PS.GROUPS:
+    for gid in _PS.GROUPS:                                       # a needed group not filled stays MISSING (run())
         blk = out.get(gid)
-        if gid not in replaced and isinstance(blk, dict) and not str(blk.get("source") or "").strip():
+        if gid not in needed and isinstance(blk, dict) and not str(blk.get("source") or "").strip():
             blk["source"] = "TEMPLATE -- repository default copied by snl collect (not collected; supply and cite it)"
     return out
 
