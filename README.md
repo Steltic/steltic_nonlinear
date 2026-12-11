@@ -51,7 +51,7 @@ four-analyses narrative.
 
 See [`docs/PRODUCT_DEFAULTS.md`](docs/PRODUCT_DEFAULTS.md) (rules 1–9) and [`docs/FIBRE_MESH_CONVERGENCE.md`](docs/FIBRE_MESH_CONVERGENCE.md).
 
-- **NSP / HR DDM:** fibre + mesh 10%
+- **NSP / HR DDM:** fibre; the 10 % mesh rule applies only under `snl mesh-converge`. `snl run` makes one run (NSP at rung M1: nseg 4, nip 5; DDM at the CLI mesh: nsub 2/2/4, nip 5) — not mesh-converged, and the record says which was run
 - **NLRHA:** ModIMK → PZ×1 → fibre+mesh; dual-gate; mesh-converge early abort on 2 NC once the 16.4.1.1 allowance is exceeded (plain `nlrha run`: full suite; records not run are always listed)
 - **CFS DDM:** Tier 2 fidelity gate (no shell)
 
