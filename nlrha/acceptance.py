@@ -281,9 +281,8 @@ def _fc_column_check(Q, Qns, cap, flex, frac_D, SMS, Ie, gamma, mode="informativ
     and 16.4-2 (net tension) vs phi Fy Ag -- and 16.4.2.2 judges the deformation-controlled flexure by the valid range
     of modelling only (hinge rotation). Chapter 16 adopts no P-M interaction for such a column, so with
     mode = "informative" (default, ch16_params force_controlled.column_flexure_interaction) the verdict D/C is axial
-    only and AISC 342-22 C3.4a.2b ("Columns or braces classified as deformation-controlled for flexure shall also
-    satisfy Equations C3-9, C3-10, and C3-11 when the column or brace is in compression except that values for mx and my
-    shall be taken as unity") is reported as INFORMATIVE: DC_C3_9_info = the 16.4-1 compression with the analysed
+    only and AISC 342-22 C3.4a.2b (paraphrase: a column or brace whose flexure is deformation-controlled also meets
+    Eqs. C3-9, C3-10 and C3-11 when in compression, with mx and my taken as 1) is reported as INFORMATIVE: DC_C3_9_info = the 16.4-1 compression with the analysed
     moment over M_CE (MCx = MCEx, C3-9 with C3-12 / C3-13 = H1-1 form), DC_C3_10_info = |P| / (0.75 Pye); in tension the
     moment is not combined (NL-R2-30). mode = "verdict": those two enter the verdict (the a73832b behaviour).
     A deformation-controlled axis MODELLED elastic (e.g. the minor axis of concentrated-hinge columns) whose demand
@@ -656,8 +655,8 @@ def _exc2_column_check(Emc_c, Emc_t, Qns, cap, frac_D, SMS, S_kip=0.0, moments=N
     axial Eqs. (16.4-3) / (16.4-4) only (the column's flexure is deformation-controlled, a condition of qualifying, and
     Chapter 16 judges it by 16.4.2.2); the C3-9 / C3-10 below are computed and reported as INFORMATIVE. With mode
     'verdict' they enter the verdict: Exception 2 relaxes the AXIAL demand only, and AISC 342-22 C3.4a.2b requires
-    "Columns or braces classified as deformation-controlled for flexure shall also satisfy Equations C3-9, C3-10, and
-    C3-11 when the column or brace is in compression except that values for mx and my shall be taken as unity" -- so
+    (paraphrase) a column or brace with deformation-controlled flexure to meet Eqs. C3-9, C3-10 and C3-11 too when in
+    compression, with mx and my taken as 1 -- so
     the Eq. (16.4-3) compression is combined by C3-9 with the analysed concurrent moments over M_CE (MCx = MCEx,
     MCy = MCEy, m = 1). `moments` = per record a list of concurrent (P, |M major|, |M minor|) instants in
     compression (the record's largest concurrent moment pair in compression, run_record col_env conc_m, and the
@@ -1439,7 +1438,11 @@ def _per_record_fc_flags(results, fc_all, frac_D, SMS, Ie, gamma, mode, ch16, pr
     Exception 2 takes the lower of that and Eqs. 16.4-3 / 16.4-4 with E_mc = max(mechanism statics, the record's
     analysed peak). Noncritical actions are never counted (item 3 names Critical and Ordinary only). Records that did
     not complete or failed to converge are skipped (incomplete records: their lower-bound peaks count when they
-    already exceed). Returns {record: [flag, ...]}."""
+    already exceed). Returns {record: [flag, ...]}.
+    Follow-up 2026-12-11 (user standing rule and default decision "Default 2 decimals (Recommended)", B29): a record
+    exceeds when its D/C fails the B29 acceptance helper (pushover.acceptance_rounding.dc_ok), i.e. at 2 decimals by
+    default (a D/C below 1.005 is not counted) and unrounded with --acceptance-decimals none (any D/C above 1.0 counts),
+    the same basis as the suite-mean force-controlled check."""
     pr = ((ch16.get("force_controlled") or {}).get("per_record_unacceptable") or {})
     basis = str(pr.get("basis", "equation")).lower()
     if basis != "equation":
@@ -1470,16 +1473,16 @@ def _per_record_fc_flags(results, fc_all, frac_D, SMS, Ie, gamma, mode, ch16, pr
                 xr = _exc2_column_check(max(x2.get("Emc_mech_c") or 0.0, a_c), max(x2.get("Emc_mech_t") or 0.0, a_t), Qns, cap, frac_D, SMS,
                                         (snow_col or {}).get(c, 0.0), moments=None, stat=None, mode=mode)
                 dc = min(dc, xr["DC"])
-            if dc > 1.0:
-                hits.append((dc, "force-controlled %s action exceeds capacity: column %s @ z %.0f in, D/C %.2f with this record's peak demand (16.4.1.1 item 3)"
-                             % (f["cls"], f["section"], f["z_in"], dc)))
+            if not _AR.dc_ok(dc):                                       # follow-up 2026-12-11: B29 basis (2 dp default)
+                hits.append((dc, "force-controlled %s action exceeds capacity: column %s @ z %.0f in, D/C %s with this record's peak demand (16.4.1.1 item 3)"
+                             % (f["cls"], f["section"], f["z_in"], _AR.describe(dc))))
         if cls_ebf != "noncritical" and (r.get("ebf_brace_env") or {}):
             rows, _ = ebf_brace_fc([r], results, frac_D, SMS, Ie, gamma, B_ebf, prm, lambda v: np.asarray(v, float).mean(axis=0),
                                    phi=fc_phi(ch16, cls_ebf), action_class=cls_ebf)
             for b in rows:
-                if b["DC"] > 1.0:
-                    hits.append((b["DC"], "force-controlled %s action exceeds capacity: EBF brace %s @ z %.0f in, D/C %.2f with this record's peak demand (16.4.1.1 item 3)"
-                                 % (cls_ebf, b["section"], b["z_in"], b["DC"])))
+                if not _AR.dc_ok(b["DC"]):                              # follow-up 2026-12-11: B29 basis (2 dp default)
+                    hits.append((b["DC"], "force-controlled %s action exceeds capacity: EBF brace %s @ z %.0f in, D/C %s with this record's peak demand (16.4.1.1 item 3)"
+                                 % (cls_ebf, b["section"], b["z_in"], _AR.describe(b["DC"]))))
         if hits:
             hits.sort(key=lambda h: -h[0])
             txt = [h[1] for h in hits[:3]] + (["... and %d more force-controlled exceedance(s)" % (len(hits) - 3)] if len(hits) > 3 else [])

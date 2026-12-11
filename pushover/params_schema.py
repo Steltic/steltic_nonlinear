@@ -21,9 +21,9 @@ What this module owns, and why it is separate from hinge_models.py (which only d
    a_over_thetay, IO_over_dc, LS_frac_of_n ...). Both are read by `row_value()` / `c34_side()`.
 
 3. ROW SELECTION BY SECTION (NL-14). AISC 342-22 Tables C2.2 and C3.6 print two rows -- "1. Highly ductile
-   (lambda <= lambda_hd)" and "2. Non-moderately ductile (lambda >= lambda_md)" -- and "3. Other: linear
-   interpolation between the values on lines 1. and 2. for flange [...] and web slenderness [...], and the
-   lowest resulting value shall be used". There is no "moderately ductile" row and the row does not depend
+   (lambda <= lambda_hd)" and "2. Non-moderately ductile (lambda >= lambda_md)" -- and a line 3 for other sections
+   (paraphrase: interpolate linearly between lines 1 and 2 by flange and by web slenderness and use the lowest
+   result). There is no "moderately ductile" row and the row does not depend
    on the seismic system. `element_slenderness()` gives (lambda, lambda_hd, lambda_md) for the flange and
    the web from AISC 341-22 Table D1.1b with RyFy -> Fye and alpha_s Pr -> PG (AISC 342-22 Table C3.6
    note [b]); `interpolate_rows()` applies line 3.

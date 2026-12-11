@@ -166,8 +166,8 @@ def lambda_summary(hinges):
 
 
 def degradation_statement(prm, stats):
-    """ASCE 7-22 16.3.1 statement (NL-10): 'Degradation in element strength or stiffness shall be included in the
-    hysteretic models unless it can be demonstrated that response is not sufficient to produce these effects.'
+    """ASCE 7-22 16.3.1 statement (NL-10; paraphrase): the hysteretic models include element strength and stiffness
+    degradation unless it is shown that the response is too small to produce it.
 
     Returns dict(items=[(component, modelled text, ok)], demonstrated=bool, text=str). `demonstrated` is True only when
     every component family present has its degradation modelled (or, for BRBs, is covered by AISC 342-22 Commentary E3:

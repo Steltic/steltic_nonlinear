@@ -96,13 +96,13 @@ code from these. They decide which combinations are swept.
   - **Effect:** with the default 0.05 L stubs, a moment frame's analysed model is stiffer than the HR design model.
     On the synthetic one-bay SMF frame the roof displacement ratio is 0.929, so the gate FAILS. The hint names the
     stubs and the remedies. Stubs plus `--panel-zones scissors` give 1.005. **USER DECISION** (see the report to Admin).
-- **B21, optional scissors panel zones (`model_gmnia.py`, `cli.py`), default OFF.**
+- **B21, scissors panel zones (`model_gmnia.py`, `cli.py`). Built here as an option, default OFF; since the user default decision of 2026-12-11 (commit 54bf32f, see the defaults section) the CLI default is `--panel-zones scissors` at moment joints (moment frames: 0.05 L stubs + scissors panel zones); the model class default stays rigid.**
   - Options: `--panel-zones scissors [--pz-material elastic|hysteretic]`. The stiffness is
     `pushover.hinge_models.panel_zone_spec` (K = G tp dc db, a literature idealisation).
   - tp includes the per-joint HR doubler from `capacity_design.panel_zone.by_joint`. A joint without an HR record
     uses the bare web and is disclosed.
-  - Disclosed in builder.log, the report and the block. Default results are unchanged.
-- **B22, optional deformation cap on lambda_u (`solver.py`, `cli.py`, `report_ddm.py`), default OFF.**
+  - Disclosed in builder.log, the report and the block. `--panel-zones rigid` gives the results of earlier builds.
+- **B22, optional deformation cap on lambda_u (`solver.py`, `cli.py`, `report_ddm.py`), default OFF (kept OFF by the user decision "Keep them off", 2026-12-11: no defensible default cap).**
   - Options: `--lambda-cap-drift RATIO`, `--lambda-cap-strain STRAIN`. lambda_u becomes the load factor where the
     cap is first reached, if that is before the peak.
   - `lambda_u_peak` and `lambda_cap` are reported beside it. A reached cap is not a lower bound. Default results are
@@ -670,3 +670,63 @@ Decisions the user made through Admin on 2026-12-11. Each one is its own commit.
   - **B21, DDM panel zones: ON** through (c).
 
 - **User decision on the three items left off, 2026-12-11: "Keep them off".** B17 (the collapse-drift stop), B22 (the DDM lambda_u caps) and the round-HSS / W physical-theory braces stay OFF by default. Each switches on only when an engineer supplies a value and its source. For these three items this replaces the earlier "Turn all on by default". No code change was needed.
+
+## Follow-up 2026-12-11
+
+Branch `fix/nl-scope-followup` from main 3f35ae4. Wording, documentation and one acceptance-precision change. No new
+specification retrieval (B37); clause ids and paraphrase only.
+
+### Per-record force-controlled screen judged at the B29 precision (B1, C1-11 / C1-12 basis)
+- `nlrha/acceptance.py` `_per_record_fc_flags`: a record's own force-controlled D/C (Critical / Ordinary columns and
+  EBF braces, ASCE 7-22 16.4.1.1 item 3) now counts as an exceedance when it fails `acceptance_rounding.dc_ok`, the B29
+  helper, instead of `D/C > 1.0` unrounded. This follows the user's standing rule (judge at 2 decimals; 1.001 passes)
+  and the default decision "Default 2 decimals (Recommended)", which covers every check that uses the B29 helper.
+  - Default: 2 decimals, half-up (a D/C below 1.005 is not counted). `--acceptance-decimals none` (or
+    `--acceptance-unrounded`) judges it unrounded, as before.
+  - The flag text prints the computed and the judged value (`AR.describe`).
+  - Items 4 and 6 (C1-11 / C1-12) already used the helper. Non-convergence, deformation beyond b and peak drift above
+    150 % of the mean limit stay unrounded classifications; the `acceptance_rounding` docstring now says so.
+  - Effect: a record whose worst Critical / Ordinary D/C lies in (1.000, 1.005) is no longer an unacceptable response
+    at the default. That can lower the unacceptable count by one per such record and so change the 16.4 statistic
+    (mean instead of 120 % of the median). Results judged unrounded are unchanged.
+  - Test: `tests/test_scopefix_followup_fc_rounding.py` (D/C 1.003 not counted at 2 dp, counted unrounded; 1.005 counted
+    at 2 dp; noncritical never counted).
+
+### Specification wording paraphrased (no verbatim passages)
+Verbatim specification sentences in docstrings, comments, docs, the template and test fixtures were replaced by
+paraphrases with the clause ids (meaning kept):
+- `pushover/performance.py` docstring: ASCE 41-23 Table 2-1 (Damage Control halfway IO-LS; Limited Safety halfway
+  LS-CP) and 7.5.3.2.2 (Damage Control = the a point for nonlinear procedures; Limited Safety = the LS / CP average);
+  the tool takes the lower Damage Control reading by default (`nsp.dc_rule`, C1-22).
+- `pushover/postprocess.py`: ASCE 41-23 7.3.2.1 item 2 (higher-mode check) and 7.4.3.3.1 (deformations at delta_t).
+- `pushover/hinge_models.py`: AISC 342-22 C3.4a.2.a.1 (minor-axis Mpcey) and the C2.3a.1 reference.
+- `pushover/params_schema.py` and `pushover/hinge_params.json` (`_README` text only): AISC 342-22 Tables C2.2 / C3.6
+  line 3 (interpolation, lowest value). In the template, also: the 16.3.1 basis text, the AISC 342-22 Commentary C3
+  brace sentence and the damaged-cell fragment. No value, key or `verified` flag changed (checked: same JSON
+  structure, numbers and flags).
+- `nlrha/drift.py`: ASCE 7-22 16.4.1.2 (drift at vertically aligned points along the edges).
+- `nlrha/model.py`: ASCE 7-22 16.3.1 (degradation in the hysteretic models).
+- `nlrha/brace_fracture.py`: AISC 341-22 Appendix 1, 1.5.4(d) (brace fracture or the C3 deformation limit).
+- `nlrha/acceptance.py` (two docstrings), `tests/test_nl_r2_30_fc_flexure.py` and `CHANGES_REVIEW_FIXES_2026-10.md`:
+  AISC 342-22 C3.4a.2b (C3-9 / C3-10 / C3-11 with m = 1 for deformation-controlled flexure in compression).
+- `tests/test_review.py` and `tests/test_revise.py`: the fake retrieval passages are labelled paraphrases. The
+  assertions are unchanged.
+- Kept, not specification text: the literature quotation in `docs/PHI_S_SOURCES.md` (an open-access paper), the
+  condensed rule summaries in `nlrha/ch16_params.json` and the generated example packages, and the short table-row
+  labels of AISC 342-22 ("Highly ductile", "Non-moderately ductile").
+
+### Documents aligned with the code
+- `docs/README_nlrha.md` (Limitations):
+  - The 16.3.2 no-live case runs automatically when the exception does not apply (`--no-live-case auto`).
+  - Accidental torsion is five mass placements under `--accidental-torsion auto` (B8).
+  - The force-controlled capacity basis is the member's mapped nominal Fy (B5), with the design's per-axis Lc
+    (NL-R2-25), else K = 1, phi by class and B = 1.0 or expected (B1).
+  - The gusset springs default is the template `springs`, built only where geometry is given (B9).
+- `skills/Skill_nonlinear_dynamic_PACKAGED.md`:
+  - The gusset-spring default.
+  - The two spectrum routes of C1-10: multi-period by default, two-period only under 11.4.5 Exception 2, and a fetch
+    failure stops the run unless `--allow-two-period-fallback` is given.
+  - The no-live and torsion runs; the offer list.
+- `steltic_ddm/model_gmnia.py` comments: the CLI default is scissors panel zones (user default decision 2026-12-11),
+  while the class default stays rigid. In this file, the B21 / B22 headings now state the current defaults (B21
+  scissors from the CLI; B22 kept OFF, "Keep them off").

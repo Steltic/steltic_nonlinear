@@ -176,11 +176,9 @@ def _cqc_rho(Ti, Tj, xi=HM_DAMPING):
 
 
 def higher_mode_check(pattern, SXS, SX1, limit=HM_RATIO_LIMIT, mass_target=HM_MASS_TARGET, TL=None, sa_fn=None, spectrum_label=None):
-    """ASCE 41-23 7.3.2.1 item 2 (NL-R2-12): "a modal response spectrum analysis shall be performed for the structure
-    using sufficient modes to produce 90% mass participation. A second response spectrum analysis shall also be
-    performed, considering only the first mode participation. Higher mode effects shall be considered significant if
-    the shear in any story resulting from the modal analysis considering modes required to obtain 90% mass
-    participation exceeds 130% of the corresponding story shear considering only the first mode response."
+    """ASCE 41-23 7.3.2.1 item 2 (NL-R2-12; paraphrase): one modal response spectrum analysis with enough modes for
+    90 % mass participation and a second with the first mode only; higher-mode effects are significant where a story
+    shear of the first analysis exceeds 130 % of the same story shear of the first-mode analysis.
 
     Implemented from the eigen solve of the pushover model (initial stiffness, after gravity) in `pattern`
     (nonlinear_model.modal_pattern): modes in eigen order up to and including the one where the cumulative effective
@@ -718,8 +716,8 @@ def _census_drifts(run, hinges, i):
 def acceptance(run, hinges, disp, level_name, prm=None):
     """Per-hinge plastic rotation at the first recorded roof displacement >= `disp` (delta_t), D/C against
     IO/LS/CP, grouped by (kind, section, level z); the yielded-hinge census that shows the mechanism; the
-    storey drifts. ASCE 41-23 7.4.3.3.1: element deformations at the control-node displacement equalling or
-    exceeding delta_t shall satisfy 7.5.3.
+    storey drifts. ASCE 41-23 7.4.3.3.1 (paraphrase): the element deformations checked against 7.5.3 are those at
+    the control-node displacement that first reaches or passes delta_t.
 
     `status`: "evaluated" | "not_evaluated" (no monitored component, or no monitored beam/column although the
     frame has moment-frame members: worst_DC None, NEVER 0.00; or, NL-R2-24, reason "stopped_before_target": the push

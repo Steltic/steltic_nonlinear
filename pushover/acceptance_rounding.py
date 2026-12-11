@@ -14,9 +14,11 @@ the default, 2; "none" means unrounded). Rounding is half-up on the decimal valu
 
 Applied to: the pushover level verdict (worst D/C per performance level, force-controlled columns (B7) and EBF
 braces), the NLRHA 16.4 suite checks (mean drift / limit, deformation-controlled D/C vs CP and vs b, force-controlled
-columns and EBF braces, residual drift / limit, gravity-system columns and connection rotations (B20)), and the DDM
-phi_s*lambda_u >= 1 check. Not applied to the per-record unacceptable-response classification of ASCE 7-22 16.4.1.1
-(a record either exceeds b / 150 % of the limit or not; that count is unchanged).
+columns and EBF braces, residual drift / limit, gravity-system columns and connection rotations (B20)), the per-record
+16.4.1.1 screens of item 3 (a record's own force-controlled D/C of Critical / Ordinary actions, B1; follow-up
+2026-12-11), item 4 (gravity-connection rotation, C1-11) and item 6 (residual drift above 240 ft, C1-12), and the DDM
+phi_s*lambda_u >= 1 check. Not applied to the other per-record classifications of ASCE 7-22 16.4.1.1 (non-convergence,
+deformation beyond b, peak drift above 150 % of the mean limit): a record either exceeds them or not, unrounded.
 """
 from __future__ import annotations
 
