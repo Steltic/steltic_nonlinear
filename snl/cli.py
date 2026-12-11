@@ -140,9 +140,14 @@ def cmd_run(a):
         print(">> component parameters: repository placeholder -- run `snl collect` first to read them from the standards")
     params = ["--params", params_path] if params_path else []
     site = ["--site-class", a.site_class]
+    route_args = _spectrum_route_args(a, job, status)            # C1-10: one route for the NSP and the NLRHA
+    if route_args is None:                                       # a given site whose values could not be fetched: stop
+        status["finished"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+        json.dump(status, open(os.path.join(job, "snl_run.json"), "w"), indent=1)
+        return 1
     for s in steps:
         if s == "pushover":
-            cmd = [py, "-m", "pushover", "run", job] + site + params + (["--tail", a.tail] if a.tail else []) + (["--post-cap-ratio", str(a.post_cap_ratio)] if a.post_cap_ratio else [])
+            cmd = [py, "-m", "pushover", "run", job] + site + params + route_args + (["--two-period"] if a.target == "code" else []) + (["--tail", a.tail] if a.tail else []) + (["--post-cap-ratio", str(a.post_cap_ratio)] if a.post_cap_ratio else [])
             plast = a.plasticity if a.plasticity else "fibre"
             nseg = a.member_nseg if a.member_nseg is not None else (4 if plast == "fibre" else 1)
             cmd += ["--plasticity", plast, "--member-nseg", str(nseg)]
@@ -150,8 +155,8 @@ def cmd_run(a):
         elif s == "nlrha":
             cmd = [py, "-m", "nlrha", "run", job, "--parallel", str(a.parallel), "--dt", str(a.dt), "--integrator", a.integrator, "--n", str(a.n_records)] + site + params
             if a.records_set: cmd += ["--records-set"] + list(a.records_set)
-            if a.target and a.target != "code": cmd += ["--target", a.target]
-            if a.site_hazard: cmd += ["--site-hazard", os.path.abspath(a.site_hazard)]
+            if a.target: cmd += ["--target", a.target]
+            cmd += route_args                                                                      # C1-10 (includes --site-hazard)
             if a.pulse_fraction is not None: cmd += ["--pulse-fraction", str(a.pulse_fraction)]
             if a.sf_bounds: cmd += ["--sf-bounds", a.sf_bounds]
             if a.record_budget_s is not None: cmd += ["--record-budget-s", str(a.record_budget_s)]     # NL-R2-15
@@ -256,6 +261,41 @@ def cmd_inspect(a):
     subprocess.run([sys.executable, "-m", "pushover", "inspect", job])
 
 
+def _spectrum_route_args(a, job, status, fetch=None):
+    """C1-10: the spectrum-route arguments passed to the pushover and the NLRHA. A site (--lat/--lon) is fetched ONCE
+    here (USGS ASCE 7-22 service) and written to <job>/spectrum_multi_period.json, so both analyses use the same
+    ordinates; a failed fetch stops the run (status['spectrum_route']) unless --allow-two-period-fallback, which is then
+    passed on so each report discloses it. None = stop."""
+    args = []
+    if getattr(a, "site_hazard", None):
+        args += ["--site-hazard", os.path.abspath(a.site_hazard)]
+    if getattr(a, "spectrum_file", None):
+        return args + ["--spectrum-file", os.path.abspath(a.spectrum_file)]
+    lat, lon = getattr(a, "lat", None), getattr(a, "lon", None)
+    if lat is None and lon is None:
+        return args
+    from nlrha import spectrum_route as SR
+    rc = {"I": "II", "II": "II"}.get(getattr(a, "risk_category", None) or "II", getattr(a, "risk_category", None) or "II")
+    try:
+        r = SR.resolve(None, None, None, lat=lat, lon=lon, site_class=str(a.site_class).upper(), risk_category=rc, fetch=fetch)
+    except SR.SpectrumRouteError as ex:
+        if getattr(a, "allow_two_period_fallback", False):
+            print("!! spectrum route: %s -- proceeding on the two-period spectrum (--allow-two-period-fallback, disclosed)" % ex)
+            status["spectrum_route"] = dict(route="two_period", forced_fallback=True, reason=str(ex))
+            return args + ["--lat", str(lat), "--lon", str(lon), "--allow-two-period-fallback"]
+        status["spectrum_route"] = dict(error=str(ex))
+        print("!! NOT RUN -- spectrum route: %s" % ex)
+        return None
+    path = os.path.join(job, "spectrum_multi_period.json")
+    json.dump(dict(periods=r["periods"], sa_mcer=r["sa_mcer"], TL_s=r["TL_s"], site_class=r.get("site_class"), vs30_m_s=r.get("vs30_m_s"),
+                   source="USGS ASCE 7-22 design-maps service, site %s, %s, risk category %s, fetched %s (%s)"
+                          % (lat, lon, rc, r["detail"].get("fetched"), r["detail"].get("url"))),
+              open(path, "w", encoding="utf-8"), indent=1)
+    status["spectrum_route"] = dict(route="multi_period", source="usgs", file=path)
+    print(">> spectrum route: multi-period MCE_R fetched for %s, %s (site class %s) -> %s" % (lat, lon, a.site_class, path))
+    return args + ["--spectrum-file", path]
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="snl", description="Steltic_nonlinear: Pushover + NLRHA + DDM on one Steltic package, then the four-analyses sheet.")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -280,7 +320,15 @@ def main(argv=None):
     r.add_argument("--accidental-torsion", default=None, choices=["auto", "on", "off"], help="NLRHA (B8, 16.3.4): mass placements (default auto)")
     r.add_argument("--max-records-per-event", type=int, default=None, help="NLRHA (B19 option, default off): at most N pairs from one earthquake")
     r.add_argument("--records-set", nargs="*", default=None, help="NLRHA record set folder(s): indexed sets and/or user folders of PEER .AT2 / CSV pairs (default: the shipped P-695 far-field set)")
-    r.add_argument("--target", default="code", choices=["code", "mcer", "cs"], help="NLRHA scaling target (mcer / cs need `nlrha hazard` first)")
+    r.add_argument("--target", default="auto", choices=["auto", "code", "mcer", "cs"],
+                   help="C1-10 spectrum route: auto (default) = multi-period MCE_R whenever multi-period values are available (--spectrum-file, "
+                        "--lat/--lon, or <job>/nlrha/site_hazard.json), else two-period under ASCE 7-22 11.4.5 Exception 2; code = two-period by "
+                        "choice (NSP too, disclosed); mcer = multi-period required; cs = conditional spectrum (NLRHA; needs `nlrha hazard`)")
+    r.add_argument("--spectrum-file", help="C1-10: job file with the multi-period MCE_R ordinates {periods, sa_mcer, TL_s, site_class, vs30_m_s, source}")
+    r.add_argument("--lat", type=float, help="C1-10: site latitude -- the multi-period values are fetched once (USGS) and used by the NSP and the NLRHA")
+    r.add_argument("--lon", type=float, help="C1-10: site longitude")
+    r.add_argument("--allow-two-period-fallback", action="store_true",
+                   help="C1-10: where a site is given but its USGS values cannot be fetched, proceed on the two-period spectrum (disclosed) instead of stopping")
     r.add_argument("--site-hazard", help="site_hazard.json from `nlrha hazard` (default <job>/nlrha/site_hazard.json)")
     r.add_argument("--pulse-fraction", type=float, default=None, help="share of the suite reserved for pulse-type records")
     r.add_argument("--sf-bounds", help="NLRHA: keep records whose shape-fit scale factor lies in lo-hi, e.g. 0.25-4")

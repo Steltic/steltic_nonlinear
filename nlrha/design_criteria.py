@@ -311,6 +311,11 @@ def content(g, project=None, engineer=None, reviewer=None):
 
     s = Section("4. Target spectrum, ground motions, scaling (16.2)"); S.append(s)
     gm = g["gm"] or (g["nl"] or {}).get("ground_motions")
+    _rt = (gm or {}).get("spectrum_route")                         # C1-10: the route, its source / reason
+    s.p("Spectrum route (C1-10): " + (_rt.get("text") if _rt else
+        "not yet recorded -- the multi-period MCE_R spectrum (ASCE 7-22 11.4.5.1) is used whenever multi-period values are available "
+        "(job spectrum file, site latitude / longitude, or a site hazard file); otherwise the two-period spectrum under 11.4.5 Exception 2. "
+        "[State the site location and site class, or that the building is not located.]"))
     s.t([["Criterion", "Rule adopted", "Clause"],
          ["Target spectrum", (gm.get("target_label") if gm and gm.get("target_label") else ch16["target_spectrum"]["rule"]), ch16["target_spectrum"]["clause"]],
          ["Number of motions", "%d pairs of orthogonal horizontal components (minimum %d)" % ((len(gm["selected"]) if gm else 11), ch16["n_motions"]["min"]), ch16["n_motions"]["clause"]],

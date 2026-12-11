@@ -45,6 +45,25 @@ def _run(args):
     rc = PF.risk_category(pkg, getattr(args, "risk_category", None))
     prm["_risk_category"] = rc
     print(">> BPON performance levels: " + PF.describe(rc))
+    # C1-10: the NSP spectrum route -- multi-period (ASCE 41-23 2.3.2.1) whenever multi-period values are available,
+    # else two-period (2.3.2.2) with the reason; a given site that cannot be fetched stops the run (unless the flag)
+    from nlrha import spectrum_route as SR
+    _hz = getattr(args, "site_hazard", None) or os.path.join(str(pkg.root), "nlrha", "site_hazard.json")
+    if getattr(args, "site_hazard", None) and not os.path.exists(_hz):
+        sys.exit("--site-hazard %s: file not found" % _hz)
+    try:
+        _route = SR.resolve(pkg.basis.SDS, pkg.basis.SD1, prm["_TL_s"], spectrum_file=getattr(args, "spectrum_file", None),
+                            site_hazard=(_hz if os.path.exists(_hz) else None), lat=getattr(args, "lat", None), lon=getattr(args, "lon", None),
+                            site_class=str(args.site_class).upper(), risk_category={"I_II": "II"}.get(rc, rc),
+                            allow_two_period_fallback=bool(getattr(args, "allow_two_period_fallback", False)), TL_pkg_source=prm["_TL_source"])
+    except SR.SpectrumRouteError as ex:
+        sys.exit("pushover NOT RUN -- spectrum route: %s" % ex)
+    if getattr(args, "two_period", False) and _route["route"] == "multi_period":
+        _route = SR.two_period_route(pkg.basis.SDS, pkg.basis.SD1, prm["_TL_s"], forced=True,
+                                     reason="--two-period chosen although multi-period values are available (%s): explicit user choice, "
+                                            "not ASCE 41-23 2.3.2.2 / ASCE 7-22 11.4.5 Exception 2" % _route["source"])
+    prm["_spectrum_route"] = SR.record(_route)
+    print(">> " + SR.summary(_route, short=True))
     from . import acceptance_rounding as AR
     AR.set_decimals(getattr(args, "acceptance_decimals", None))     # B29 (default: unrounded)
     print(">> " + AR.basis())
@@ -337,6 +356,14 @@ def main(argv=None):
     r = sub.add_parser("run"); r.add_argument("package"); r.add_argument("--out"); r.add_argument("--dirs", nargs="+", default=["X", "X-", "Y", "Y-"],
                                                                                                      help="pushes: X, X-, Y, Y- (default all four: ASCE 41-23 7.4.3.2.1 both senses)")
     r.add_argument("--max-drift", type=float, default=0.08); r.add_argument("--site-class", default="D"); r.add_argument("--params")
+    # C1-10: the spectrum route (multi-period default whenever available; see nlrha/spectrum_route.py)
+    r.add_argument("--spectrum-file", help="job file with the multi-period MCE_R ordinates {periods, sa_mcer, TL_s, site_class, vs30_m_s, source}, or a site_hazard.json")
+    r.add_argument("--site-hazard", help="site_hazard.json written by `nlrha hazard` (default <package>/nlrha/site_hazard.json when present)")
+    r.add_argument("--lat", type=float, help="site latitude: fetch the multi-period values now (USGS ASCE 7-22 service; with --lon and --site-class)")
+    r.add_argument("--lon", type=float, help="site longitude")
+    r.add_argument("--allow-two-period-fallback", action="store_true",
+                   help="where a site is given but its USGS values cannot be fetched, proceed on the two-period spectrum (disclosed) instead of stopping")
+    r.add_argument("--two-period", action="store_true", help="use the two-period spectrum even where multi-period values are available (explicit choice, disclosed)")
     from . import acceptance_rounding as _AR
     _AR.add_argument(r)                                                                     # B29
     r.add_argument("--system")

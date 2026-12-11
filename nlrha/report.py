@@ -58,6 +58,29 @@ def _num(v, fmt="%.2f", none="—"):
     return (fmt % x) if np.isfinite(x) else none
 
 
+def spectrum_route_text(gm):
+    """C1-10: the spectrum route of the scaling target, its source and reason, and the ordinates used."""
+    r = (gm or {}).get("spectrum_route")
+    if not r:
+        return ("not recorded (results from a build before C1-10): the target was the two-period code spectrum unless "
+                "--target mcer|cs was used; re-run to record the route")
+    t = r.get("text") or ""
+    if r.get("route") == "multi_period":
+        t += " Ordinates (s: g): " + ", ".join("%g: %.3f" % (p, a) for p, a in zip(r.get("periods") or [], r.get("sa_mcer") or [])) + "."
+    if r.get("forced_fallback"):
+        t = "<b>" + t + "</b>"
+    return t
+
+
+def _route_short(gm):
+    r = (gm or {}).get("spectrum_route")
+    if not r:
+        return "not recorded (older build)"
+    if r.get("route") == "multi_period":
+        return "multi-period MCE<sub>R</sub> (%s; %d ordinates; T<sub>L</sub> %.1f s)" % (r.get("source"), len(r.get("periods") or []), r.get("TL_s") or 0)
+    return "two-period (%s)" % ("ASCE 7-22 11.4.5 Exception 2: no multi-period values available" if not r.get("forced_fallback") else "<b>" + (r.get("reason") or "") + "</b>")
+
+
 def _selection_16_2_2(gm):
     """C1-25 -- the 16.2.2 selection condition stated in the verdict (reported, not a pass/fail: the tool cannot check
     the tectonic regime). Generic library without a site disaggregation -> OPEN ITEM."""
@@ -431,6 +454,7 @@ def write(outdir, pkg, ch16, prm, gm, results, acc, grav_table, grav_split, moda
     for lab, val, src in (("System", b.system if not bd else " · ".join("%s: %s" % (d, x.get("system")) for d, x in sorted(bd.items())), "cfg.py" if not bd else "per direction (12.2.2): " + b.sources.get("by_dir", "")),
                           ("S<sub>DS</sub> / S<sub>D1</sub> (g)", "%.2f / %.3f" % (b.SDS, b.SD1), "cfg.py"),
                           ("S<sub>MS</sub> / S<sub>M1</sub> (g) = 1.5 × design", "%.2f / %.3f" % (SMS, SM1), "16.2.1.1 → 11.4.6 (pdf 248, 107)"),
+                          ("Target spectrum route (C1-10)", _route_short(gm), "11.4.5 / 11.4.5.1 / 11.4.5.2"),
                           ("R / C<sub>d</sub> / Ω<sub>0</sub> / I<sub>e</sub>", ("%s / %s / %s / %s" % (b.R, b.Cd, b.Om0, b.Ie)) if not bd else
                            " · ".join("%s: %s / %s / %s / %s" % (d, x.get("R"), x.get("Cd"), x.get("Om0"), b.Ie) for d, x in sorted(bd.items())),
                            "Table 12.2-1 row of the package" + (" for each direction (not used by the Chapter 16 analysis itself)" if bd else "")),
@@ -457,6 +481,7 @@ def write(outdir, pkg, ch16, prm, gm, results, acc, grav_table, grav_split, moda
         H.append("</table>")
 
     H.append("<h2>3. Ground motions (16.2)</h2>")
+    H.append('<div class="note"><b>Target spectrum route (C1-10).</b> %s</div>' % spectrum_route_text(gm))
     H.append('<figure><img src="%s"><figcaption>Selected pairs (grey), suite mean of the maximum-direction spectra (blue) vs the MCE<sub>R</sub> target and its 90%% floor over the scaling range. Suite mean / target: min %.3f, mean %.3f %s. Orientation check 16.2.4 (±10%%): X %.2f, Y %.2f %s.</figcaption></figure>'
              % (fig_scaling(gm), gm["min_ratio_in_range"], gm["mean_ratio_in_range"], _tag(gm["passes_90pct"]), gm["orientation_dev_x"], gm["orientation_dev_y"], _tag(gm["orientation_ok"])))
     H.append("<table><tr><th>#</th><th>Earthquake · station</th><th>M</th><th>R<sub>rup</sub> km</th><th>Site</th><th>dt (s)</th><th>duration (s)</th><th>scale factor</th><th>comp → X</th><th>shape misfit σ<sub>ln</sub></th><th>pulse</th><th>analysed window (s) · spectral check</th></tr>")

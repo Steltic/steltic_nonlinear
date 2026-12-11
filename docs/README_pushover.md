@@ -153,6 +153,23 @@ moment-frame joints only (unreleased beam + column ends):
 
 Same builder feeds NSP and NLRHA (`nlrha/model.py` imports `pushover.nonlinear_model`).
 
+## Spectrum routes (C1-10)
+
+The NSP spectrum (S<sub>a</sub>(T<sub>e</sub>), the higher-mode check, λ of Eq. 7-34) follows ASCE 41-23 2.3.2:
+
+- **Multi-period (default whenever available)** -- 2.3.2.1: the USGS multi-period ordinates at the hazard level, no
+  2/3 factor: BSE-2N = the MCE<sub>R</sub> ordinates, BSE-1N = 2/3 of them (2.3.1.1 / 2.3.1.2); linear interpolation
+  and the 11.4.5.1 long-period rule; S<sub>XS</sub> / S<sub>X1</sub> (reported, and S<sub>X1</sub> at BSE-2N for λ) from the
+  multi-period spectrum by ASCE 7-22 21.4. The S<sub>X1</sub> window is 1-2 s for v<sub>s</sub> > 1,450 ft/s and 1-5 s
+  otherwise; where the site v<sub>s</sub> is not known the 1-5 s window is taken (the larger S<sub>X1</sub>; conservative
+  reading, USER DECISION). Sources as for the NLRHA: `--spectrum-file`, `--lat/--lon` (+ `--site-class`), or
+  `<package>/nlrha/site_hazard.json` (`--site-hazard`).
+- **Two-period (fallback)** -- 2.3.2.2, S<sub>DS</sub>/S<sub>D1</sub> × the hazard factor, only where no multi-period values
+  are available (unlocated buildings); `--two-period` forces it (disclosed). A given site that cannot be fetched stops
+  the run unless `--allow-two-period-fallback`.
+
+The route, its source or reason and the ordinates are in `pushover_package.json` (`spectrum_route`) and in the report.
+
 ## Scope fixes C1 (2026-12)
 
 - **QD is the dead load (C1-15).** The NSP gravity QD is the recorded seismic weight less the HR seismic-weight-only

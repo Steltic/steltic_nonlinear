@@ -175,7 +175,7 @@ def _cqc_rho(Ti, Tj, xi=HM_DAMPING):
     return 8 * xi * xi * (1 + r) * r ** 1.5 / den if den > 0 else 1.0
 
 
-def higher_mode_check(pattern, SXS, SX1, limit=HM_RATIO_LIMIT, mass_target=HM_MASS_TARGET, TL=None):
+def higher_mode_check(pattern, SXS, SX1, limit=HM_RATIO_LIMIT, mass_target=HM_MASS_TARGET, TL=None, sa_fn=None, spectrum_label=None):
     """ASCE 41-23 7.3.2.1 item 2 (NL-R2-12): "a modal response spectrum analysis shall be performed for the structure
     using sufficient modes to produce 90% mass participation. A second response spectrum analysis shall also be
     performed, considering only the first mode participation. Higher mode effects shall be considered significant if
@@ -190,7 +190,7 @@ def higher_mode_check(pattern, SXS, SX1, limit=HM_RATIO_LIMIT, mass_target=HM_MA
     the ratio does not depend on the hazard level because BSE-1N and BSE-2N have the same shape.
     -> dict(status "not_significant" | "significant" | "not_evaluated", ratios per story, max_ratio, ...)."""
     out = dict(clause="ASCE 41-23 7.3.2.1 item 2", limit=limit, mass_target=mass_target,
-               combination="CQC (5% damping)", spectrum=("S_XS %.3f g, S_X1 %.3f g, " % (SXS, SX1)) + (("T_L %.1f s" % TL) if TL else "T_L not applied"),
+               combination="CQC (5% damping)", spectrum=(spectrum_label or (("S_XS %.3f g, S_X1 %.3f g, " % (SXS, SX1)) + (("T_L %.1f s" % TL) if TL else "T_L not applied"))),
                ratios=[], max_ratio=None, story_max=None, n_modes_used=0, cum_mass_frac=None)
     modes = (pattern or {}).get("modes") or []
     first = (pattern or {}).get("mode")
@@ -211,7 +211,7 @@ def higher_mode_check(pattern, SXS, SX1, limit=HM_RATIO_LIMIT, mass_target=HM_MA
     ks = sorted(mk)
 
     def shears(m):
-        sa = spectrum_sa(m["T"], SXS, SX1, TL) * G_IN
+        sa = (sa_fn(m["T"]) if sa_fn is not None else spectrum_sa(m["T"], SXS, SX1, TL)) * G_IN     # C1-10: route spectrum
         F = {k: m["gamma"] * mk[k] * float(m["phi"].get(k, m["phi"].get(str(k), 0.0))) * sa for k in ks}
         return [sum(F[k] for k in ks[i:]) for i in range(len(ks))]
 
@@ -384,6 +384,20 @@ def nsp_target(run, basis, prm, hazard_factor, site_class="D"):
     u, V = run["rec"]["u"], run["rec"]["V"]
     W = basis.W_kip or sum(m * G_IN for m in run["pattern"]["masses"].values())
     SXS, SX1 = basis.SDS * hazard_factor, basis.SD1 * hazard_factor
+    # C1-10: the spectrum route (prm["_spectrum_route"], pushover cli). Multi-period (ASCE 41-23 2.3.2.1, grounded: plan
+    # c1-SNL-002a q15-q17): Sa(T) = the USGS MCE_R ordinates (BSE-2N) x hazard_factor / 1.5 -- BSE-1N = 2/3 BSE-2N
+    # (2.3.1.1 / 2.3.1.2) -- linear interpolation, 11.4.5.1 long-period rule; S_XS / S_X1 from the multi-period spectrum
+    # by ASCE 7-22 21.4 (plan nlfix-c1-001 q1, q2). Two-period (2.3.2.2) or no route: S_DS / S_D1 x hazard_factor.
+    route = prm.get("_spectrum_route") or {}
+    mp = route.get("route") == "multi_period"
+    if mp:
+        from nlrha import spectrum_route as SR
+        frac = float(hazard_factor) / 1.5
+        sa_fn = lambda T, _r=route, _f=frac: _f * float(SR.mcer_sa(_r, T))
+        _sx = SR.sx_21_4(route["periods"], [frac * a for a in route["sa_mcer"]], route["TL_s"], route.get("vs30_m_s"))
+        SXS, SX1 = _sx["SXS"], _sx["SX1"]
+    else:
+        sa_fn, _sx = None, None
     T1 = run["pattern"]["T1"]
     Ki = initial_stiffness(u, V)
     phi, mk = run["pattern"]["phi"], run["pattern"]["masses"]
@@ -391,7 +405,7 @@ def nsp_target(run, basis, prm, hazard_factor, site_class="D"):
     nst = len(phi)
     Cm, Cm_basis = _cm(basis, prm, nst, T1)
     a_site, a_basis, a_user = c1_site_factor(prm, site_class)       # B12: BC / CD never silently 60
-    TL = prm.get("_TL_s")                                           # B12: long-period branch (cli reads cfg.py)
+    TL = (route.get("TL_s") if mp else None) or prm.get("_TL_s")      # B12: long-period branch (cli reads cfg.py); C1-10 route T_L
     floor1 = bool((prm.get("nsp") or {}).get("C1_C2_floor_1", False))
     u_end = float(max(u))
     dt_guess = 0.5 * u_end
@@ -399,7 +413,7 @@ def nsp_target(run, basis, prm, hazard_factor, site_class="D"):
     for it in range(40):
         ide = idealize(u, V, dt_guess)
         Te = T1 * math.sqrt(Ki / ide["Ke"]) if ide["Ke"] > 0 else T1          # Eq. (7-28)
-        Sa = spectrum_sa(Te, SXS, SX1, TL)
+        Sa = sa_fn(Te) if sa_fn is not None else spectrum_sa(Te, SXS, SX1, TL)
         mu_str = Sa * Cm / (ide["Vy"] / W)                                      # Eq. (7-32)
         C1 = 1.0 if Te > 1.0 else 1.0 + (mu_str - 1.0) / (a_site * max(Te, 0.2) ** 2)   # Eq. (7-30); T < 0.2 s -> value at 0.2 s
         C2 = 1.0 if Te > 0.7 else 1.0 + (1.0 / 800.0) * ((mu_str - 1.0) / Te) ** 2      # Eq. (7-31)
@@ -414,7 +428,9 @@ def nsp_target(run, basis, prm, hazard_factor, site_class="D"):
                    Sa=Sa, C0=C0, C1=C1, C2=C2, C1_unfloored=C1_raw, C2_unfloored=C2_raw, C1_C2_floor_1=floor1, Cm=Cm,
                    Cm_basis=Cm_basis, mu_strength=mu_str, site_class=str(site_class).upper(), C1_site_factor_a=a_site,
                    C1_site_factor_basis=a_basis, C1_site_factor_user_decision=a_user, TL_s=TL,
-                   target_disp_cm_in=dt, W_kip=W, iterations=it + 1)
+                   target_disp_cm_in=dt, W_kip=W, iterations=it + 1,
+                   spectrum_route=("multi_period" if mp else (route.get("route") or "two_period")), spectrum_source=route.get("source", "two_period"),
+                   SXS_SX1_basis=(_sx["basis"] if _sx else "S_DS / S_D1 of the package x %.3g (two-period, ASCE 41-23 2.3.2.2)" % hazard_factor))
         if abs(dt - dt_guess) < 1e-4 * max(dt, 1.0):
             break
         dt_guess = dt
@@ -449,13 +465,21 @@ def nsp_target(run, basis, prm, hazard_factor, site_class="D"):
     pd_basis = ("-theta of storey %d (largest storey stability coefficient at the elastic step, %.4f; storey 1: %.4f)" % (pd_story, theta_pd, theta1)
                 if pd_mode != "first" else "-theta of storey 1 (nsp.alpha_pdelta_storey = first, earlier builds)")
     hl = (prm.get("nsp") or {}).get("hazard_levels") or {}
-    SX1_bse2n = basis.SD1 * float(hl.get("BSE-2N", 1.5))
-    lam = 0.8 if SX1_bse2n >= 0.6 else 0.2           # near-field factor on S_X1 for BSE-2N (Eq. 7-34)
+    if mp:                                           # C1-10: S_X1 at BSE-2N from the multi-period spectrum by ASCE 7-22 21.4
+        _f2 = float(hl.get("BSE-2N", 1.5)) / 1.5
+        _sx2 = SR.sx_21_4(route["periods"], [_f2 * a for a in route["sa_mcer"]], route["TL_s"], route.get("vs30_m_s"))
+        SX1_bse2n, lam_basis = _sx2["SX1"], _sx2["basis"]
+    else:
+        SX1_bse2n, lam_basis = basis.SD1 * float(hl.get("BSE-2N", 1.5)), "S_D1 x %.3g (two-period)" % float(hl.get("BSE-2N", 1.5))
+    # near-field factor on S_X1 for BSE-2N (Eq. 7-34; grounded: plan nlfix-c1-001 q3, PDF reading): 0.8 at S_X1 >= 0.6,
+    # 0.2 below (at exactly 0.6 the print overlaps: 0.8 taken, the conservative reading)
+    lam = 0.8 if SX1_bse2n >= 0.6 else 0.2
     alpha_e = alpha_pd + lam * (alpha2 - alpha_pd)
     h = 1.0 + 0.15 * math.log(max(out["Te"], 0.05))
     mu_max = (ide["ud"] / max(ide["uy"], 1e-9)) + (abs(alpha_e) ** (-h)) / 4.0 if alpha_e != 0 else float("inf")
     strength_ok = out["mu_strength"] < mu_max                      # 7.3.2.1 item 1
-    hm = higher_mode_check(run.get("pattern"), SXS, SX1, TL=TL)    # 7.3.2.1 item 2 (NL-R2-12)
+    hm = higher_mode_check(run.get("pattern"), SXS, SX1, TL=TL, sa_fn=sa_fn,
+                           spectrum_label=("multi-period route (%s), T_L %.1f s" % (route.get("source"), TL)) if mp else None)    # 7.3.2.1 item 2 (NL-R2-12)
     nst = nsp_status(strength_ok, hm)
     permitted = nst == "permitted"                                 # NSP alone permitted: BOTH tests passed
     sf = target_shortfall(run, out["target_disp_in"])              # NL-R2-24: failure vs numerical stop
@@ -466,7 +490,7 @@ def nsp_target(run, basis, prm, hazard_factor, site_class="D"):
     else:
         tstat = "NOT EVALUATED -- %s (ASCE 41-23 7.4.3.3.1)" % sf["text"]
     out.update(alpha2=alpha2, alpha2_basis=a2_basis, alpha_PDelta=alpha_pd, alpha_e=alpha_e, lambda_nf=lam,
-               SX1_BSE2N=SX1_bse2n, mu_max=mu_max, nsp_permitted=permitted, nsp_strength_ok=bool(strength_ok),
+               SX1_BSE2N=SX1_bse2n, lambda_basis=lam_basis, mu_max=mu_max, nsp_permitted=permitted, nsp_strength_ok=bool(strength_ok),
                higher_modes=hm, nsp_status=nst, nsp_status_text=NSP_STATUS_TEXT[nst], theta_story1_elastic=theta1,
                theta_storeys_elastic=thetas, alpha_PDelta_storey=pd_story, alpha_PDelta_basis=pd_basis,
                nsp_ok=bool(permitted and out["reached_target"]), target_shortfall=sf, target_status=tstat)

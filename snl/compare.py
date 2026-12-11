@@ -477,6 +477,19 @@ def build(job, out_name="four_analyses.html", title=None, not_evaluated=None):
 
     # ---------------- disclosures (from the tool outputs)
     disc = []
+    # C1-10: the spectrum route of each nonlinear method (route, source / reason) -- recorded in their packages
+    _routes = {}
+    if po and po.get("spectrum_route"):
+        _routes["pushover (NSP)"] = po["spectrum_route"]
+    if nl and (nl.get("ground_motions") or {}).get("spectrum_route"):
+        _routes["NLRHA target"] = nl["ground_motions"]["spectrum_route"]
+    for k, r in _routes.items():
+        disc.append("Spectrum route, %s: %s" % (k, html.escape(r.get("text") or r.get("route") or "")))
+    if _routes:
+        summary["spectrum_route"] = {k: dict(route=r.get("route"), source=r.get("source"), reason=r.get("reason"), TL_s=r.get("TL_s"),
+                                             forced_fallback=r.get("forced_fallback", False)) for k, r in _routes.items()}
+        if len({r.get("route") for r in _routes.values()}) > 1:
+            disc.append("<b>The NSP and the NLRHA used different spectrum routes</b> -- their target demands are not on the same basis.")
     if po:
         pcr = (po.get("numerics") or {}).get("post_cap_ratio")
         if pcr and pcr > 0.2: disc.append(f"Pushover / NLRHA hinge backbones: post-capping descent spread over {pcr:.2f}a (tail-protocol rung 3, default 0.15a).")

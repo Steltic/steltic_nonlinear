@@ -474,3 +474,38 @@ earlier plans named per item. Spec text is paraphrased only. C1-20 is done by th
   load of the level ...), instead of "recorded seismic weight". The B36 loader stays strict; its error now lists the
   missing rule keys by name and says to copy them from `nlrha/ch16_params.json` (B36 is new in this PR, so no job copy
   predates the C1 keys).
+- **C1-10 (two spectrum routes; user decision 2026-12-11: "steltic needs to have both routes"; grounded: plans
+  c1-SNL-002a q09-q17 via the c1-check closure, nlfix-c1-001 q1-q3).** New module `nlrha/spectrum_route.py`.
+  - Multi-period route, DEFAULT whenever multi-period values are available (ASCE 7-22 11.4.5 / 11.4.5.1 / 11.4.6 /
+    16.2.1.1; ASCE 41-23 2.3.2 / 2.3.2.1): the 22 USGS MCE_R ordinates + T_L from a job file (`--spectrum-file`), a
+    site (`--lat/--lon` + `--site-class`, the existing USGS design-maps call) or the package's `site_hazard.json`.
+    Linear interpolation in T and Sa; above 10 s Sa(10) 10/T to T_L and Sa(10) 10 T_L/T^2 beyond, as printed (with
+    T_L <= 10 s a step down just past 10 s, flagged in the route notes). NLRHA Method 1 target = the MCE_R ordinates
+    (1.5 x 2/3). NSP: BSE-2N = the MCE_R ordinates, BSE-1N = 2/3 of them (ASCE 41 has no 2/3 factor; 2.3.1.1 /
+    2.3.1.2); the higher-mode check uses the same spectrum; S_XS / S_X1 by ASCE 7-22 21.4 (2.3.2.1 sends them there).
+  - Lambda of Eq. 7-34 on the multi-period route: S_X1 at BSE-2N by 21.4; window 1-2 s (v_s > 1,450 ft/s) or 1-5 s;
+    where v_s is not known (job file without vs30) the 1-5 s window is taken -- the larger S_X1, conservative reading,
+    accepted by Admin, USER DECISION listed. Lambda values per the PDF reading of Eq. 7-34 (QFM repairs-log entry 153;
+    corpus defect not repaired).
+  - Two-period route (fallback, 11.4.5 Exception 2 / ASCE 41-23 2.3.2.2): only where no multi-period values exist
+    (e.g. every unlocated exYY job); the reason is recorded and printed. A site that is given but cannot be fetched
+    STOPS the run (pushover, nlrha, snl); `--allow-two-period-fallback` proceeds on two-period with the failure
+    disclosed in bold. `nlrha --target code` / `pushover --two-period` / `snl --target code` force two-period as an
+    explicit, disclosed choice.
+  - Recorded: `gm_scaling.json` and `nlrha_package.json` (`ground_motions.spectrum_route`), `pushover_package.json`
+    (`spectrum_route`; per level `spectrum_route`, `SXS_SX1_basis`, `lambda_basis`), `snl_summary.json`
+    (`spectrum_route`) and printed in the NLRHA report (section 2 row, section 3 note with the ordinates), the NSP
+    report (site item with the ordinates; NSP-table rows), the 16.1.4 criteria document (section 4) and
+    `four_analyses.html` disclosures (with a warning when the NSP and NLRHA routes differ). `snl run --lat/--lon`
+    fetches once and writes `<job>/spectrum_multi_period.json`, passed to both analyses.
+  - DEFAULT CHANGES: `--target` default `code` -> `auto`: a located job that already has `nlrha/site_hazard.json`
+    now scales to the multi-period target, and its NSP uses it too. The existing `--target mcer` path now interpolates
+    linearly with the long-period rule instead of log-log and flat beyond the last ordinate: on a sample spectrum the
+    target moves by -0.5 % to +6 % between ordinates (higher on the descending branch -> scale factors up by a few
+    percent), and is lower beyond 10 s (0.73 / 0.56 / 0.36 of the old flat value at 10.5 / 12 / 15 s, T_L 8 s) --
+    relevant only where 1.2 x 2 T_max exceeds 10 s. The conditional-spectrum path (`--target cs`, Method 2) is unchanged.
+  - Effect for HR13 / Ex20 / Ex24 and every exYY job: none (no site, two-period under Exception 2, now stated). The
+    USGS call stays a data call; no run-time specification retrieval was added (B37). Tests mock the fetch.
+  - Tests: `tests/test_scopefix_c1_spectrum.py` (interpolation and long-period rule, 21.4, route priority,
+    Exception 2 disclosure, fetch failure stops / warns with the flag, NLRHA scale factors and NSP Sa / delta_t differ
+    by route, BSE-1N = 2/3 BSE-2N, snl fetches once).
