@@ -5,7 +5,7 @@
 Owner: Steltic Nonlinear · nlfix-ground. Grounding plan: nlfix-ground-001 (Query file manager; out-file
 `engineering_rag/queue/out/nlfix-ground-001.json`, PDF check `nlfix-ground-001.pdf_fallback.json`).
 
-### snl collect (B31, B32, B33, B34, agent transcription)
+### snl collect (B31, B32, B33, B34)
 
 - **B31** The `brace_axial` plan now asks AISC 342-22 Table C3.4 (buckling braces) and AISC 341-22 Table A3.2
   (brace Ry), not Table C3.6 plus an ASCE 41 full-text search. Both ids resolve by exact lookup
@@ -22,13 +22,12 @@ Owner: Steltic Nonlinear · nlfix-ground. Grounding plan: nlfix-ground-001 (Quer
   `eq_id`, `section_id`, else the generic `section`). Refused passages and lookups with no matching passage
   are recorded as `not_found` in `collect_evidence.json` and in the retrieval log. `snl/rag.py` now passes
   those id fields through. (Observed need: an exact lookup for ASCE 41-23 Table 7-4 returns Table 17-4 first.)
-- **Agent transcription (new, optional, default unchanged)**: `snl collect <job> --transcription <file>`
-  takes `{group: {field: {value, quote}}}` from an agent instead of a model call; each value passes
-  `check_field` and each group `validate`, as for a model. `--passages <queue/out/plan.json>` answers the
-  lookups from a Query file manager out-file instead of `RAG_API_URL`. `--print-plan <plan_id>` writes the
-  building's lookups as one QFM plan (`collect_plan.json`) and an empty `collect_transcription_template.json`.
-  No external LLM and no API key are involved. A group the agent leaves out is read by the program where it
-  can be (Table C3.6 decoder), else missing, never MOCK.
+- **Agent-transcription input: removed at integration.** The branch added `snl collect --transcription /
+  --passages / --print-plan` (an agent's `{value, quote}` file and a QFM out-file in place of the model call and
+  the standards server). The user declined B37 and the Collect adapter, so integration removed that input
+  (commit "Remove agent-transcription input for snl collect (user declined B37)"). B31-B34 and the B35 Collect
+  side stay: they change which ids Collect looks up, how a returned passage is accepted, and what is recorded.
+  None of them adds a run-time specification lookup.
 
 ### Acceptance rounding (B29)
 
@@ -68,6 +67,6 @@ Owner: Steltic Nonlinear · nlfix-ground. Grounding plan: nlfix-ground-001 (Quer
 - README.md (command list and a new "Grounding" paragraph), skills/Skill_SNL_PACKAGED.md (step 2a),
   docs/PRODUCT_DEFAULTS.md (grounding and acceptance defaults): `snl collect`, `--no-collect`,
   `hinge_params_collected.json`, `collect_evidence.json`, `snl revise`, the verified / grounded / unverified
-  states, exactly which groups Collect covers, the agent route as the manual equivalent, the agent-transcription
-  input and `--acceptance-decimals`.
+  states, exactly which groups Collect covers, the agent route as the manual equivalent and `--acceptance-decimals`
+  (the agent-transcription wording was removed with the input at integration).
 - A24: `snl review --max-searches` default documented as 0 (no cap), matching `snl/cli.py`.

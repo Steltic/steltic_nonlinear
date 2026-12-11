@@ -1,8 +1,11 @@
 """Scope fix, area `ground` (2026-12): snl collect -- B31 brace plan, B32 MOCK never verified, B33 the job's
-retrieval_log.md is appended to, B34 a passage is used only when its returned id equals the request, and the
-AGENT TRANSCRIPTION input (no model call, same quote checks and validation).
+retrieval_log.md is appended to, B34 a passage is used only when its returned id equals the request, B35 (Collect
+side) the non-gating nsp group. (The agent-transcription input this branch first added was removed at integration:
+the user declined B37 / the Collect adapter.)
 
-Every passage below is SYNTHETIC (invented cells and numbers, not specification text); no network, no model.
+Every passage below is SYNTHETIC (invented cells and numbers, not specification text); no network, no model: the
+standards server is a monkeypatched rag.search and the model a scripted double of collect.transcribe whose answers
+go through the same collect.check_field as a model's.
 """
 import io
 import json
@@ -80,140 +83,134 @@ def test_prefetch_keeps_matching_passages_and_records_the_rest_as_not_found():
     assert len(out["column_flexure"]) == 2
 
 
-# ---------------------------------------------------------------- synthetic QFM out-file + agent transcription
+# ---------------------------------------------------------------- synthetic standards server + scripted model
 def _hit(doc, kind, ident, text, page="9", part="standard"):
     pre = {"table": "spec-tbl", "eq": "spec-eq", "section": "spec"}[kind]
-    return {"found": True, "kind": kind, "doc": doc, "part": part, "pdf_page": int(page) + 30, "printed_label": page,
-            "section_id": ident if kind == "section" else "X.1", "table_id": ident if kind == "table" else None,
-            "eq_id": None, "id": "%s:%s:%s:%s:%s" % (pre, doc, part, ident, int(page) + 30), "title": "SYNTHETIC " + ident,
-            "text": text, "neighbors": []}
+    return {"text": text, "source": doc, "section": ident, "title": "SYNTHETIC " + ident, "page": page, "score": 10,
+            "authoritative": True, "id": "%s:%s:%s:%s:%s" % (pre, doc, part, ident, int(page) + 30), "part": part,
+            "section_id": ident if kind == "section" else "X.1", "eq_id": ident if kind == "eq" else "",
+            "table_id": ident if kind == "table" else ""}
 
 
 ROW_A32 = "| SYNTHETIC A992 row | 1.2 | 1.1 |"
 ROW_BEAM = "| SYNTHETIC RBS row | X 2 <= 0.08 | 0.09 | 0.35 | 0.5 a | 0.75 b | b |"
 FN_BEAM = "X_2 = 0.4 (h/tw)^-0.5 (bf/2tf)^-0.7 (Lb/ry)^-0.5 (L/d)^0.8"
 ROW_COL = "| SYNTHETIC line 1 | a = 0.6 (h/tw)^-0.9 (L/ry)^-0.5 (1 - PG/Pye)^2 <= 0.08 | b = 9 (h/tw)^-0.8 (L/ry)^-0.5 (1 - PG/Pye)^3 <= 0.09 | c = 0.3 - 0.3 PG/Pye | 0.5 a | 0.75 b | b |"
-
-
 TAB_CM = "| SYNTHETIC Cm | 1 to 2 | 3+ |\n| steel MF | 1.0 | 0.85 |\n| steel CBF | 1.0 | 0.95 |\n| steel EBF | 1.0 | 0.75 |\n| other | 1.0 | 1.0 |"
 EQ_C1 = "SYNTHETIC where a = 140 for Site Class A or B; 95 for Site Class C; 65 for Site Class D, E or F"
 
 
-def _outfile(tmp_path, decoy=False, nsp=False):
-    res = [
-        {"qid": "q1", "type": "exact_table", "query": "A3.2", "found": True,
-         "hits": [_hit("AISC_341_22", "table", "A3.2", ROW_A32, "6")]
-                 + ([_hit("AISC_341_22", "table", "A3.3", "| DECOY | 1.7 |", "7")] if decoy else [])},
-        {"qid": "q2", "type": "exact_table", "query": "A5.2", "found": False, "hits": []},
-        {"qid": "q3", "type": "exact_table", "query": "C5.5", "found": True,
-         "hits": [_hit("AISC_342_22", "table", "C5.5", ROW_BEAM + "\n" + FN_BEAM, "83")]},
-        {"qid": "q4", "type": "exact_table", "query": "C3.6", "found": True, "hits": [_hit("AISC_342_22", "table", "C3.6", ROW_COL, "47")]},
-        {"qid": "q5", "type": "exact_section", "query": "C3.4a", "found": True, "hits": [_hit("AISC_342_22", "section", "C3.4a", "SYNTHETIC prose", "34")]},
-    ]
+def _hits(decoy=False, nsp=False):
+    h = {("exact_table", "A3.2"): [_hit("AISC_341_22", "table", "A3.2", ROW_A32, "6")]
+                                  + ([_hit("AISC_341_22", "table", "A3.3", "| DECOY | 1.7 |", "7")] if decoy else []),
+         ("exact_table", "A5.2"): [],
+         ("exact_table", "C5.5"): [_hit("AISC_342_22", "table", "C5.5", ROW_BEAM + "\n" + FN_BEAM, "83")],
+         ("exact_table", "C3.6"): [_hit("AISC_342_22", "table", "C3.6", ROW_COL, "47")],
+         ("exact_section", "C3.4a"): [_hit("AISC_342_22", "section", "C3.4a", "SYNTHETIC prose", "34")]}
     if nsp:
-        eq = _hit("ASCE_41_23", "section", "7.4.3.3.2", EQ_C1, "76")
-        eq.update(id="spec-eq:ASCE_41_23:standard:7-30:123", eq_id="7-30")
-        res += [{"qid": "q6", "type": "exact_table", "query": "7-4", "found": True,
-                 "hits": [_hit("ASCE_41_23", "table", "17-4", "| DECOY 17-4 | 0.5 |", "235"), _hit("ASCE_41_23", "table", "7-4", TAB_CM, "72")]},
-                {"qid": "q7", "type": "exact_equation", "query": "7-30", "found": True, "hits": [eq]}]
-    p = tmp_path / "plan.out.json"
-    p.write_text(json.dumps({"plan_id": "t-001", "complete": True, "results": res}), encoding="utf-8")
-    return str(p)
+        h[("exact_table", "7-4")] = [_hit("ASCE_41_23", "table", "17-4", "| DECOY 17-4 | 0.5 |", "235"), _hit("ASCE_41_23", "table", "7-4", TAB_CM, "72")]
+        h[("exact_equation", "7-30")] = [_hit("ASCE_41_23", "eq", "7-30", EQ_C1, "76")]
+    return h
 
 
 def _q(v, quote):
     return {"value": v, "quote": quote}
 
 
-def _transcription(tmp_path, **over):
-    g = {"material": {"Ry_expected": _q(1.1, ROW_A32)},
-         "beam_flexure": {"a_expr": _q("0.4*(h/tw)**-0.5*(bf/(2*tf))**-0.7*(Lb/ry)**-0.5*(L/d)**0.8", FN_BEAM),
-                          "a_max": _q(0.08, "X 2 <= 0.08"), "b_abs": _q(0.09, "0.09"), "c_residual": _q(0.35, "0.35"),
-                          "IO_frac_of_a": _q(0.5, "0.5 a"), "LS_frac_of_b": _q(0.75, "0.75 b"), "CP_frac_of_b": _q(1.0, "b")},
-         "column_flexure": {"rows.highly_ductile." + k: v for k, v in {
-             "a_expr": _q("0.6*(h/tw)**-0.9*(L/ry)**-0.5*(1-PG/Pye)**2", "a = 0.6 (h/tw)^-0.9 (L/ry)^-0.5 (1 - PG/Pye)^2 <= 0.08"),
-             "a_max": _q(0.08, "<= 0.08"),
-             "b_expr": _q("9*(h/tw)**-0.8*(L/ry)**-0.5*(1-PG/Pye)**3", "b = 9 (h/tw)^-0.8 (L/ry)^-0.5 (1 - PG/Pye)^3 <= 0.09"),
-             "b_max": _q(0.09, "<= 0.09"), "c_expr": _q("0.3-0.3*PG/Pye", "c = 0.3 - 0.3 PG/Pye"),
-             "IO_frac_of_a": _q(0.5, "0.5 a"), "LS_frac_of_b": _q(0.75, "0.75 b"), "CP_frac_of_b": _q(1.0, "b")}.items()}}
-    for k, v in over.items():
-        g[k] = v
-    p = tmp_path / "transcription.json"
-    p.write_text(json.dumps({"transcribed_by": "test agent", "groups": g}), encoding="utf-8")
-    return str(p)
+ANSWERS = {"material": {"Ry_expected": _q(1.1, ROW_A32)},
+           "beam_flexure": {"a_expr": _q("0.4*(h/tw)**-0.5*(bf/(2*tf))**-0.7*(Lb/ry)**-0.5*(L/d)**0.8", FN_BEAM),
+                            "a_max": _q(0.08, "X 2 <= 0.08"), "b_abs": _q(0.09, "0.09"), "c_residual": _q(0.35, "0.35"),
+                            "IO_frac_of_a": _q(0.5, "0.5 a"), "LS_frac_of_b": _q(0.75, "0.75 b"), "CP_frac_of_b": _q(1.0, "b")},
+           "column_flexure": {"rows.highly_ductile." + k: v for k, v in {
+               "a_expr": _q("0.6*(h/tw)**-0.9*(L/ry)**-0.5*(1-PG/Pye)**2", "a = 0.6 (h/tw)^-0.9 (L/ry)^-0.5 (1 - PG/Pye)^2 <= 0.08"),
+               "a_max": _q(0.08, "<= 0.08"),
+               "b_expr": _q("9*(h/tw)**-0.8*(L/ry)**-0.5*(1-PG/Pye)**3", "b = 9 (h/tw)^-0.8 (L/ry)^-0.5 (1 - PG/Pye)^3 <= 0.09"),
+               "b_max": _q(0.09, "<= 0.09"), "c_expr": _q("0.3-0.3*PG/Pye", "c = 0.3 - 0.3 PG/Pye"),
+               "IO_frac_of_a": _q(0.5, "0.5 a"), "LS_frac_of_b": _q(0.75, "0.75 b"), "CP_frac_of_b": _q(1.0, "b")}.items()}}
+CONN = {"model": "scripted-test-model", "mock": False}
 
 
 @pytest.fixture
-def no_model_no_server(monkeypatch):
-    for k in ("RAG_API_URL", "STELTIC_LLM_MODEL", "STELTIC_LLM_BASE_URL", "STELTIC_LLM_API_KEY"):
-        monkeypatch.delenv(k, raising=False)
+def offline(monkeypatch):
+    """A synthetic standards server (rag.search) and a scripted model (collect.transcribe) -- call offline(...)."""
     rag._status_cache = None
+    monkeypatch.setattr(collect, "DECODERS", {})               # the synthetic cells are not the converter's layout
 
-    def _no_model(*a, **k):
-        raise AssertionError("the agent-transcription path must never call a model")
-    monkeypatch.setattr(collect.llm, "chat_with_retry", _no_model)
-    monkeypatch.setattr(collect.llm, "connection", lambda: (_ for _ in ()).throw(AssertionError("no model connection is read")))
+    def setup(decoy=False, with_nsp=False, **over):
+        hits = _hits(decoy, with_nsp)
+        answers = dict(ANSWERS, **over)
+
+        def search(query, document="ASCE7", top_k=5, clause="", chapter="", timeout=60.0, qtype="", want_commentary=False, neighbors=None):
+            res = list(hits.get((qtype, query), []))[:top_k]
+            return {"ok": True, "results": res, "collection": document, "via": qtype, "note": "" if res else "not found", "ms": 0}
+
+        def transcribe(gid, facts, passages, conn, em, trace):
+            variant, _row = collect.row_for(gid, facts)
+            fields = collect.FIELDS[variant]
+            if not passages:
+                return {}, {f: "no passage" for f, _w, _k in fields if f not in collect.OPTIONAL_FIELDS}
+            pn = collect._norm("\n".join(p["text"] for p in passages))
+            got, probs = {}, {}
+            for f, _w, kind in fields:
+                a = (answers.get(gid) or {}).get(f)
+                if a is None:
+                    if f not in collect.OPTIONAL_FIELDS:
+                        probs[f] = "not read"
+                    continue
+                why = collect.check_field(kind, a["value"], a["quote"], pn)
+                if why:
+                    probs[f] = why
+                else:
+                    got[f] = a["value"]
+                    got.setdefault("_quotes", {})[f] = a["quote"]
+            return got, probs
+
+        monkeypatch.setattr(collect.rag, "configured", lambda: True)
+        monkeypatch.setattr(collect.rag, "status", lambda force=False: {})
+        monkeypatch.setattr(collect.rag, "corpus_map", lambda st: {"known": False})
+        monkeypatch.setattr(collect.rag, "describe_corpus", lambda cm: "synthetic")
+        monkeypatch.setattr(collect.rag, "search", search)
+        monkeypatch.setattr(collect, "transcribe", transcribe)
+    return setup
 
 
-def test_agent_transcription_writes_a_verified_file_through_the_same_checks(tmp_path, no_model_no_server):
+def test_retrieval_log_is_appended_and_refused_passages_are_recorded(tmp_path, offline):
+    offline(decoy=True)
     job = _job(tmp_path)
-    open(os.path.join(job, "retrieval_log.md"), "w", encoding="utf-8").write("# agent log\n- AGENT PLAN LINE\n")
-    buf = io.StringIO()
-    r = collect.run(job, emit=collect.Emitter(buf), transcription=_transcription(tmp_path), passages=_outfile(tmp_path, decoy=True))
+    open(os.path.join(job, "retrieval_log.md"), "w", encoding="utf-8").write("# analyst log\n- ANALYST PLAN LINE\n")
+    r = collect.run(job, emit=collect.Emitter(io.StringIO()), conn=CONN)
     assert r["ok"] and r["verified"] and r["missing"] == [], r
     d = json.load(open(r["path"], encoding="utf-8"))
     assert os.path.basename(r["path"]) == collect.OUT_NAME and d["verified"] is True
     assert d["material"]["Ry_expected"] == 1.1 and d["beam_flexure"]["b_abs"] == 0.09
-    assert d["column_flexure"]["rows"]["highly_ductile"]["a_max"] == 0.08
-    assert all("Transcribed by an agent" in d[g]["basis"] for g in ("material", "beam_flexure", "column_flexure"))
-    assert all(d[g]["quotes"] for g in ("material", "beam_flexure", "column_flexure"))
-    # B33: the agent's log is kept, Collect's section appended
+    # B33: the analyst's own log is kept, Collect's section appended
     log = open(os.path.join(job, "retrieval_log.md"), encoding="utf-8").read()
-    assert log.startswith("# agent log\n- AGENT PLAN LINE") and "snl collect" in log and "NOT FOUND exact_table `A5.2`" in log
+    assert log.startswith("# analyst log\n- ANALYST PLAN LINE") and "snl collect" in log and "NOT FOUND exact_table `A5.2`" in log
     # B34: the decoy table A3.3 returned for A3.2 is recorded, not used
     ev = json.load(open(os.path.join(job, collect.EVIDENCE_NAME), encoding="utf-8"))
-    assert ev["model"].startswith("agent transcription") and ev["transcription"]
+    assert ev["model"] == "scripted-test-model" and "transcription" not in ev
     assert any(nf["query"] == "A3.2" and nf["found"] and "A3.3" in nf["refused"][0]["returned"] for nf in ev["not_found"])
     assert any(nf["query"] == "A5.2" and not nf["found"] for nf in ev["not_found"])
 
 
-def test_an_agent_value_whose_quote_is_only_in_a_refused_passage_is_rejected(tmp_path, no_model_no_server):
+def test_a_value_whose_quote_is_only_in_a_refused_passage_is_rejected(tmp_path, offline):
+    offline(decoy=True, material={"Ry_expected": _q(1.7, "| DECOY | 1.7 |")})
     job = _job(tmp_path)
-    t = _transcription(tmp_path, material={"Ry_expected": _q(1.7, "| DECOY | 1.7 |")})
-    r = collect.run(job, emit=collect.Emitter(io.StringIO()), transcription=t, passages=_outfile(tmp_path, decoy=True))
+    r = collect.run(job, emit=collect.Emitter(io.StringIO()), conn=CONN)
     assert not r["ok"] and r["missing"] == ["material"]
     assert os.path.basename(r["path"]) == collect.PARTIAL_NAME and not os.path.exists(os.path.join(job, collect.OUT_NAME))
     ev = json.load(open(os.path.join(job, collect.EVIDENCE_NAME), encoding="utf-8"))
     assert any("the quote does not occur in the passages" in p for p in ev["problems"]["material"])
 
 
-def test_an_agent_number_not_in_its_quote_is_rejected_and_a_missing_group_is_never_mocked(tmp_path, no_model_no_server):
-    job = _job(tmp_path)
-    t = _transcription(tmp_path, beam_flexure={"a_max": _q(0.07, "X 2 <= 0.08")})       # a remembered number
-    r = collect.run(job, emit=collect.Emitter(io.StringIO()), transcription=t, passages=_outfile(tmp_path))
-    assert not r["ok"] and r["missing"] == ["beam_flexure"]
-    d = json.load(open(r["path"], encoding="utf-8"))
-    assert d["verified"] is False and "MOCK" not in json.dumps(d["beam_flexure"])
-    ev = json.load(open(os.path.join(job, collect.EVIDENCE_NAME), encoding="utf-8"))
-    assert any("a_max: the number 007 is not in the quote" in p for p in ev["problems"]["beam_flexure"])
-    assert any("a_expr: not in the agent transcription" in p for p in ev["problems"]["beam_flexure"])
-
-
-def test_print_plan_writes_one_qfm_plan_and_an_empty_template(tmp_path, no_model_no_server):
+def test_the_agent_transcription_input_is_not_offered():
+    """Integration (user declined B37 / the Collect adapter): no --transcription / --passages / --print-plan."""
     from snl import cli
-    job = _job(tmp_path)
-    assert cli.main(["collect", job, "--print-plan", "t-plan-001"]) == 0
-    plan = json.load(open(os.path.join(job, "collect_plan.json"), encoding="utf-8"))
-    assert plan["plan_id"] == "t-plan-001"
-    got = {(q["doc"], q["type"], q["query"]) for q in plan["queries"]}
-    assert got == {("AISC_341_22", "exact_table", "A3.2"), ("AISC_342_22", "exact_table", "A5.2"), ("AISC_342_22", "exact_table", "C5.5"),
-                   ("AISC_342_22", "exact_table", "C3.6"), ("AISC_342_22", "exact_section", "C3.4a"),
-                   ("ASCE_41_23", "exact_table", "7-4"), ("ASCE_41_23", "exact_equation", "7-30")}     # B35 extension
-    assert len({q["qid"] for q in plan["queries"]}) == len(plan["queries"])
-    tpl = json.load(open(os.path.join(job, "collect_transcription_template.json"), encoding="utf-8"))
-    assert set(tpl["groups"]) == {"material", "beam_flexure", "column_flexure", "nsp"}
-    assert tpl["groups"]["beam_flexure"]["a_max"]["value"] is None and "RBS" in tpl["groups"]["beam_flexure"]["_row"]
-    assert not os.path.exists(os.path.join(job, collect.OUT_NAME))
+    for flag in ("--transcription", "--passages", "--print-plan"):
+        with pytest.raises(SystemExit):
+            cli.main(["collect", "JOB", flag, "x"])
+    for name in ("load_transcription", "transcribe_supplied", "queue_backend", "plan_for", "transcription_template", "add_agent_args"):
+        assert not hasattr(collect, name), name
 
 
 # ---------------------------------------------------------------- B35, Collect side: the nsp group (never gating)
@@ -225,10 +222,10 @@ NSP_GOOD = {"C1_site_factor_a.A": _q(140, "a = 140 for Site Class A or B"), "C1_
             "Cm_other_3plus_stories": _q(1.0, "| other | 1.0 | 1.0 |")}
 
 
-def test_nsp_group_is_collected_with_quotes_when_it_reads_cleanly(tmp_path, no_model_no_server):
+def test_nsp_group_is_collected_with_quotes_when_it_reads_cleanly(tmp_path, offline):
+    offline(with_nsp=True, nsp=NSP_GOOD)
     job = _job(tmp_path)
-    r = collect.run(job, emit=collect.Emitter(io.StringIO()), transcription=_transcription(tmp_path, nsp=NSP_GOOD),
-                    passages=_outfile(tmp_path, nsp=True))
+    r = collect.run(job, emit=collect.Emitter(io.StringIO()), conn=CONN)
     assert r["ok"], r
     d = json.load(open(r["path"], encoding="utf-8"))
     n = d["nsp"]
@@ -245,11 +242,11 @@ def test_nsp_group_is_collected_with_quotes_when_it_reads_cleanly(tmp_path, no_m
     assert PP._cm(types.SimpleNamespace(system="SMF"), d, 5, 0.8)[0] == 0.85
 
 
-def test_an_nsp_group_that_fails_keeps_the_template_and_does_not_close_the_gate(tmp_path, no_model_no_server):
-    job = _job(tmp_path)
+def test_an_nsp_group_that_fails_keeps_the_template_and_does_not_close_the_gate(tmp_path, offline):
     bad = dict(NSP_GOOD, Cm_steel_MF_3plus_stories=_q(0.9, "| steel MF | 1.0 | 0.85 |"))      # 0.9 is not in the quote
-    r = collect.run(job, emit=collect.Emitter(io.StringIO()), transcription=_transcription(tmp_path, nsp=bad),
-                    passages=_outfile(tmp_path, nsp=True))
+    offline(with_nsp=True, nsp=bad)
+    job = _job(tmp_path)
+    r = collect.run(job, emit=collect.Emitter(io.StringIO()), conn=CONN)
     assert r["ok"] and r["verified"] and os.path.basename(r["path"]) == collect.OUT_NAME
     d = json.load(open(r["path"], encoding="utf-8"))
     tpl = json.load(open(os.path.join(ROOT, "pushover", "hinge_params.json"), encoding="utf-8"))

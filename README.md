@@ -98,7 +98,6 @@ python -m snl report  examples/Ex22_SMF
 
 ```
 python -m snl collect <job folder> [--out hinge_params_collected.json]                  # FIRST: pre-run grounding (below)
-                  [--transcription agent.json] [--passages queue/out/<plan_id>.json] [--print-plan PLAN_ID]
 python -m snl run <package.zip | folder> [--out DIR] [--steltic-engine DIR] [--params job_hinge_params.json] [--no-collect]
                   [--only pushover nlrha ddm] [--skip ...] [--parallel 2]
                   [--site-class D] [--risk-category IV] [--n-records 11] [--dt 0.01] [--integrator hht|newmark]
@@ -126,7 +125,7 @@ manager's `rag_server.py`, and keeps Run analyses closed until it succeeds. The 
   Collect does not read it and no code compares it with the standard at run time.
 - **How:** the lookups are fixed exact ids (no model chooses what to search); a passage is used only when its
   document and returned table / section / equation id equal the request (others are recorded as not found); the
-  row is chosen from the building; a model, or an agent (below), transcribes `{value, quote}` per field; the program
+  row is chosen from the building; a model transcribes `{value, quote}` per field; the program
   accepts a value only when the quote occurs in the passages and every number of the value is in the quote, then
   validates each group (shape, ranges, ordering, a source naming a table and a page). Table C3.6 is read by the
   program itself where the converted cells allow exactly one reading.
@@ -141,11 +140,6 @@ manager's `rag_server.py`, and keeps Run analyses closed until it succeeds. The 
 - **States:** *verified* -- values read from the converted standard with table and page; *grounded* -- `snl revise`
   retrieved and cited a clause per group but did not read values from it ("retrieval is not the check");
   *unverified* -- placeholders.
-- **Agent transcription (no external model):** `snl collect <job> --print-plan <plan_id>` writes the building's
-  lookups as one Query file manager plan (`collect_plan.json`) and an empty `collect_transcription_template.json`.
-  After the plan has been served, `snl collect <job> --passages <queue/out/<plan_id>.json> --transcription <file>`
-  takes the agent's `{group: {field: {value, quote}}}` instead of a model call; every value still passes the same
-  quote checks and validation. Default behaviour is unchanged.
 - **The agent route** (QFM plans, then a job parameter file passed with `--params`) is the manual equivalent and
   covers more than Collect does (see `skills/Skill_SNL_PACKAGED.md`, steps 1-2).
 
