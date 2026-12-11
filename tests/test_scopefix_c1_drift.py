@@ -41,3 +41,17 @@ def test_tall_floor_is_003_hsx_ratio():
     lim = AC.drift_limits(ch, 161 * 12.0, [156.0] * 12, "I_II")                    # Ex20-like: formula above the floor
     assert lim["tall_limit"] == pytest.approx(0.0471 - 7.14e-5 * 161) and lim["mean_limit"] == pytest.approx(0.0471 - 7.14e-5 * 161)
     assert "errata" in ch["transient_drift"]["tall_floor_note"] and "Keep 0.03 hsx" in ch["transient_drift"]["tall_floor_note"]
+
+
+# --------------------------------------------------------------------------- C1-23 (same Chapter 16 rule file)
+def test_c1_23_columns_critical_and_analogy_label():
+    ch = _ch16()
+    assert ch["force_controlled"]["action_class"]["columns"] == "critical"
+    assert AC.fc_action_class(ch, "columns") == "critical" and AC.fc_phi(ch, "critical") == pytest.approx(AC.fc_phi(ch, "ordinary"))
+    ch["force_controlled"]["action_class"].pop("columns")
+    assert AC.fc_action_class(ch, "columns") == "critical"                         # code fallback agrees
+    assert "Table A-1.7.1" in AC.fc_class_basis("SMF") and "Table A-1.7.2 (SCBF)" in AC.fc_class_basis("SCBF")
+    for sy in ("OCBF", "OMF", "IMF"):
+        assert "applied by analogy (no AISC 341 App. 1 table for this system)" in AC.fc_class_basis(sy)
+    b = AC.fc_class_basis("SMF/OCBF")
+    assert "SMF: AISC 341-22 Table A-1.7.1" in b and "OCBF: AISC 341-22 Table A-1.7.2 (SCBF) rows applied by analogy" in b

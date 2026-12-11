@@ -31,6 +31,6 @@ def test_report_carries_the_scope_fix_disclosures(tmp_path):
     html = open(RP.write(str(tmp_path), pkg, ch, T.T16.PRM, gm, recs, acc, [], split, dict(T1x=1.0, T1y=0.9), 1.0), encoding="utf-8").read()
     for s in ("checked ONCE", "not re-read at run time", "Model stage:", "item 3 (B1)", "Ground-motion suite (16.2.4)",
               "Gravity-system elements at the mean response", "5a. Gravity-system elements", "1a. Suite statistics per mass placement",
-              "Collapse drift stop", "Force-controlled action classes", "committed tangent stiffness", "ordinary φ = 0.90", "USER DECISION"):
+              "Collapse drift stop", "Force-controlled action classes", "committed tangent stiffness", "critical φ = 0.90", "USER DECISION"):
         assert s in html, s
     assert "elastic elements + mass" not in html                      # B16: the old wording is gone

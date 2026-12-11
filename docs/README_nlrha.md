@@ -126,6 +126,12 @@ ordinates to the NSP and the NLRHA.
   peak storey drift below the beam level) exceeds `gravity_system.connection_rotation_capacity_rad` is an unacceptable
   response; with no capacity supplied item 4 is reported NOT EVALUATED. For h<sub>n</sub> > 240 ft a record whose
   residual storey drift exceeds 0.015 h<sub>sx</sub> is an unacceptable response (`unacceptable_response.residual_drift_item6`).
+- **Drift limit row and floor (C1-16, C1-17).** 16.4.1.2 uses the Table 12.12-1 'all other structures' row; the
+  four-storey row (partitions designed for the drifts) is an opt-in USER DECISION (`transient_drift.table_12_12_1_row
+  = four_story_partitions`, <= 4 stories only). No 12.12.1.1 ρ division. The tall-building floor is read as
+  0.03 h<sub>sx</sub> (printed 0.03 h<sub>n</sub>; commentary 0.03 h<sub>sx</sub>; check the online errata).
+- **Column action classes (C1-23).** Columns default to Critical (AISC 341-22 Tables A-1.7.1 / A-1.7.2); OCBF, OMF
+  and IMF take the SCBF rows by analogy, labelled so. φ is 0.90 either way.
 - **Near-fault sites (C1-13).** The tool does not rotate pairs to fault-normal / fault-parallel (16.2.4). Where the
   site hazard's near-fault screen says yes, the verdict is INCOMPLETE (`orientation.near_fault_rotation`).
 - **16.3.2 gravity (C1-14, C1-15).** L is the floor live load; the roof live load L<sub>r</sub> is no longer included

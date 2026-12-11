@@ -194,7 +194,11 @@ def fc_action_class(ch16, kind, section=None, z_in=None, override=None):
     16.4.2.1 with the 11.2 definitions (grounded: plan nlfix-nlrha-001 q1, q9r1). The designation is the engineer's
     (USER DECISION): ch16 force_controlled.action_class by_group {"SECTION@z": cls} > by_section {"SECTION": cls} >
     the kind default ("columns", "ebf_braces"); `override` = the same mapping from --fc-class (wins). Defaults: columns
-    ordinary (the previous behaviour, phi 0.9), EBF braces critical (AISC 341-22 Table A-1.7.3)."""
+    critical (C1-23: AISC 341-22 Tables A-1.7.1 / A-1.7.2 make column axial force force-controlled and Critical at any
+    P_G/P_ye, and column flexure Critical where P_G/P_ye > 0.6 -- the only case in which this tool checks column flexure
+    as force-controlled; grounded: plan c1-SNL-002a q01, q02, PDF-checked; see fc_class_basis for OCBF / OMF / IMF),
+    EBF braces critical (AISC 341-22 Table A-1.7.3). phi is 0.90 for both Critical and Ordinary, so the default change
+    alters labels only."""
     ac = dict(((ch16 or {}).get("force_controlled") or {}).get("action_class") or {})
     for k, v in (override or {}).items():
         if k in ("by_group", "by_section"):
@@ -208,10 +212,33 @@ def fc_action_class(ch16, kind, section=None, z_in=None, override=None):
         if z_in is not None:
             cls = grp.get("%s@%.0f" % (sk, z_in))
         cls = cls or {_sec_key(k): v for k, v in (ac.get("by_section") or {}).items()}.get(sk)
-    cls = str(cls or ac.get(kind) or ("critical" if kind == "ebf_braces" else "ordinary")).strip().lower()
+    cls = str(cls or ac.get(kind) or "critical").strip().lower()
     if cls not in FC_CLASSES:
         raise ValueError("force-controlled action class %r for %s %s is not one of %s" % (cls, kind, section or "", FC_CLASSES))
     return cls
+
+
+# C1-23 (grounded: plan c1-SNL-002a q01, q02; Appendix 1 table titles pdf 231-233): the AISC 341-22 Appendix 1 table
+# behind the column action classes. OCBF, OMF and IMF have no Appendix 1 table; the SCBF rows (Table A-1.7.2) are used
+# by analogy -- user decision 2026-12-11, "Use SCBF by analogy (Recommended)".
+_FC_TABLE = {"SMF": "AISC 341-22 Table A-1.7.1 (SMF)", "SCBF": "AISC 341-22 Table A-1.7.2 (SCBF)",
+             "EBF": "AISC 341-22 Table A-1.7.3 (EBF)"}
+_FC_ANALOGY = ("OCBF", "OMF", "IMF")
+
+
+def fc_class_basis(system):
+    """C1-23: the source of the column action classes for `system` (one system, or "X/Y" for a mixed building)."""
+    parts = []
+    for sy in [x.strip().upper() for x in str(system or "").replace(",", "/").split("/") if x.strip()] or ["?"]:
+        if sy in _FC_TABLE:
+            t = _FC_TABLE[sy]
+        elif sy in _FC_ANALOGY:
+            t = "AISC 341-22 Table A-1.7.2 (SCBF) rows applied by analogy (no AISC 341 App. 1 table for this system)"
+        else:
+            t = "the Appendix 1 table for this system was not checked here; columns Critical as the conservative default"
+        parts.append("%s: %s" % (sy, t))
+    return ("column axial force Critical at any P_G/P_ye, column flexure Critical where P_G/P_ye > 0.6 (otherwise "
+            "deformation-controlled) -- " + "; ".join(dict.fromkeys(parts)))
 
 
 def fc_phi(ch16, cls):
@@ -1266,6 +1293,7 @@ def _evaluate_core(results, pkg, ch16, PG16, grav_split, SMS, Ie=1.0, phi_col=No
         fc_action_classes=dict(columns={k: sum(1 for v in cls_of.values() if v == k) for k in FC_CLASSES if any(v == k for v in cls_of.values())},
                                ebf_braces=(cls_ebf if brace_fc else None), B_mode=("expected" if B_used == "expected" else B_used),
                                noncritical_exception_1=exc1,
+                               table_basis=fc_class_basis(getattr(getattr(pkg, "basis", None), "system", None)),   # C1-23
                                source=("phi_col override %.2f" % phi_col) if phi_col is not None else "ch16 force_controlled.action_class" + (" + --fc-class" if fc_class else "")),
         worst_FC_DC_ebf_braces=(max((r["DC"] for r in brace_fc), default=None)),
         worst_FC_DC_default=(max((r.get("DC_default_group_max", r["DC"]) for r in col_table), default=None)),

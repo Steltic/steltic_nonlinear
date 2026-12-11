@@ -525,3 +525,14 @@ earlier plans named per item. Spec text is paraphrased only. C1-20 is done by th
   drift-figure caption and the criteria document: the standard prints the floor as 0.03 hn, the commentary describes it
   as 0.03 h_sx, no errata is available locally; the h_sx reading is the conservative one and the two coincide below
   hn of about 240 ft (Ex20 161 ft, Ex24 132 ft unaffected). Open item for the user: check the online ASCE 7-22 errata.
+- **C1-23 (column action classes; grounded: plan c1-SNL-002a q01, q02 -- AISC 341-22 Tables A-1.7.1 / A-1.7.2,
+  PDF-checked row by row; Appendix 1 table titles pdf 231-233).** `ch16 force_controlled.action_class.columns` default
+  `ordinary` -> `critical` (and the code fallback): column axial force is force-controlled and Critical at any
+  P_G/P_ye, column flexure Critical where P_G/P_ye > 0.6 (the only case the tool checks column flexure as
+  force-controlled). User decision 2026-12-11: "Use SCBF by analogy (Recommended)" -- OCBF, OMF and IMF take the Table
+  A-1.7.2 (SCBF) rows, labelled "applied by analogy (no AISC 341 App. 1 table for this system)"
+  (`acceptance.fc_class_basis`, recorded as `verdict.fc_action_classes.table_basis` and printed with the action
+  classes). Effect: none numerically (phi 0.90 for Critical and Ordinary; 16.4.1.1 item 3 counts both); labels change
+  from "ordinary" to "critical". A job copy that sets columns = ordinary keeps it (engineer's designation). The NSP
+  already treats column axial force as Critical (`nsp.column_axial_criticality`). Tests: `test_scopefix_c1_drift.py`
+  (C1-23 test); `test_scopefix_nlrha_core` / `test_scopefix_nlrha_report` updated for the new default label.

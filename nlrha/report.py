@@ -172,9 +172,9 @@ def window_text(t):
 def _fc_phi_heading(acc):
     """B1: the action classes and phi / B actually used for the columns."""
     rows = acc.get("force_controlled_columns") or []
-    cl = sorted({(r.get("action_class") or "ordinary", r.get("phi", 0.9)) for r in rows})
+    cl = sorted({(r.get("action_class") or "critical", r.get("phi", 0.9)) for r in rows})
     bs = sorted({str(r.get("B", 1.0)) for r in rows}) or ["1.0"]
-    return "%s, B = %s" % (" · ".join("%s φ = %.2f" % (c, p) for c, p in cl) or "ordinary φ = 0.90", "/".join(bs))
+    return "%s, B = %s" % (" · ".join("%s φ = %.2f" % (c, p) for c, p in cl) or "critical φ = 0.90", "/".join(bs))
 
 
 def stage_banner_html(outdir):
@@ -257,7 +257,9 @@ def _fc_class_text(ch16, acc):
     if isinstance(used.get("columns"), dict) and used["columns"]:
         parts.append("column elements: " + ", ".join("%d %s" % (n, k) for k, n in used["columns"].items()))
     else:
-        parts.append("columns %s" % cfg.get("columns", "ordinary"))
+        parts.append("columns %s" % cfg.get("columns", "critical"))
+    if used.get("table_basis"):
+        parts.append("class basis (C1-23): %s" % used["table_basis"])
     for key in ("by_section", "by_group"):
         for k, x in (cfg.get(key) or {}).items():
             parts.append("%s %s" % (k, x))

@@ -42,7 +42,7 @@ def test_placeholders_stay_placeholders():
 # --------------------------------------------------------------------------- B1
 def test_action_class_phi_and_overrides():
     ch = _ch16()
-    assert AC.fc_action_class(ch, "columns") == "ordinary"           # current behaviour kept as the default (USER DECISION)
+    assert AC.fc_action_class(ch, "columns") == "critical"           # C1-23: AISC 341-22 Tables A-1.7.1 / A-1.7.2 (was ordinary)
     assert AC.fc_phi(ch, "ordinary") == pytest.approx(0.9)
     assert AC.fc_phi(ch, "critical") == pytest.approx(ch["force_controlled"]["phi_material_standard"]) == pytest.approx(0.9)
     assert AC.fc_phi(ch, "noncritical") == pytest.approx(1.0)
