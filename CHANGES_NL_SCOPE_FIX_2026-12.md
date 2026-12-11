@@ -1091,3 +1091,19 @@ timelimit, guardfix) are history; they no longer describe the code.
   copyright string stage byte for byte (also from former forbidden folders); that `run` proceeds without a consent
   record and with the old kill-switch variable and file set; and that the tier-2 aggregation uploads the shard records
   unscanned. The runner, tier-2 and timelimit tests no longer record consent.
+
+## RF-11 chunked upload
+
+Ex8 loop 0 (2026-12-12): the route C aggregation offload (68 files, 29.5 MB compressed) failed twice at `colab upload`,
+with three attempts each (SSLWantWriteError, then "The write operation timed out"). No compute units were used and both
+VMs were stopped and confirmed. Smaller bundles (2-3 MB) had uploaded without trouble.
+
+- `snl offload run --upload-chunk-mb N` (default 8): a bundle larger than N MB is split locally into parts of N MB,
+  each uploaded with the CLI wrapper's own transient-drop retries, then joined on the VM by `remote.join_script`. The
+  join checks the byte count and the sha256 of the whole bundle and deletes the parts; a failed check raises a
+  `ColabError` (the VM is stopped in `finally` as for any other error). `0` keeps one upload.
+- Applies to every VM upload: tier 1, tier-2 shards and the tier-2 aggregation bundle (which carries every record
+  file).
+- The run record gets `slices[].upload` (`mode` single / chunked, `parts`, `bytes`, `sha256`).
+- Tests: `tests/test_rf11_chunked_upload.py` (parts uploaded and joined byte for byte; small bundles and `0` keep one
+  upload; a lost part is an error with the VM stopped; the join script refuses a corrupt part).
