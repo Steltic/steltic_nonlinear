@@ -1055,7 +1055,7 @@ def _build_physical_theory_brace(pkg, e, sec, prm, spec, L, p1, p2, mat, hinges,
     cr = g["cross"].get(tag)
     ptp = (prm.get("brace_axial") or {}).get("physical_theory") or {}
     c = dict(n=0, e=0, z=0, s=0, A=A_in2, pin_factor=float(ptp.get("pin_stiffness_factor", 1000.0)))
-    K_g, g_basis = HM.gusset_spring(sec, tag, prm)                # B9: gusset out-of-plane springs (default OFF)
+    K_g, g_basis = HM.gusset_spring(sec, tag, prm)                # B9: gusset out-of-plane springs (default mode springs; pinned without geometry)
     if K_g:
         c["K_gusset"] = K_g
         stats["brace_gusset_springs"] = stats.get("brace_gusset_springs", 0) + 1

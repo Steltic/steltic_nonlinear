@@ -55,6 +55,8 @@ default decisions 2026-12-11").
 | B29 acceptance rounding | "Default 2 decimals (Recommended)" | judged at 2 dp, half-up (D/C < 1.005 passes) for the NSP, NLRHA and DDM checks | `--acceptance-decimals none` / `--acceptance-unrounded` |
 | B1 per-record force-controlled counting (NLRHA) | "ON, alongside mean check (Recommended)" | ON (16.4.1.1 item 3, a record exceeding φBR<sub>n</sub> is an unacceptable response); the 16.4.2.1 suite mean still governs element acceptance; both rows in the report | `force_controlled.per_record_unacceptable.apply = false` |
 | B14 DDM transfer gate, moment frames | "Stubs + scissors panel zones (Recommended)" | `steltic_ddm run`: 0.05 L rigid end stubs + scissors panel zones (`--panel-zones scissors`, elastic springs) at moment joints; gate tolerance 5 % | `--panel-zones rigid`, `--no-rigid-end-offset` |
+| B9 gusset out-of-plane springs (NLRHA physical-theory braces) | "Turn all on by default" | `brace_axial.physical_theory.gusset.mode = springs`: springs wherever gusset geometry / K is given; HR packages record none, so the ends stay pinned and the model warnings say so | `mode = off` |
+| B9 round HSS / W physical-theory braces | "Turn all on by default" | **not changed: no defensible default** -- the cited literature (Hsiao et al. 2012) gives eps0 for rectangular HSS only; with `round_hss` / `w_shape` eps0, m and a source supplied they are on; otherwise Hysteretic truss, disclosed | supply the fatigue parameters |
 
 ## Explicitly not product defaults
 

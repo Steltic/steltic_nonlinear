@@ -635,3 +635,15 @@ Decisions the user made through Admin on 2026-12-11. Each one is its own commit.
       λu under lateral combinations falls slightly; gravity combinations are barely affected.
     - Moment-frame packages that failed the gate with stubs alone now pass.
   - Run time: one zeroLength spring per moment joint plane, a few per cent.
+- **(d) "Turn all on by default", B9 part.**
+  - Gusset springs: `brace_axial.physical_theory.gusset.mode` now defaults to `springs`. The springs are built
+    wherever the parameter file gives gusset geometry or K. No value is assumed.
+    - HR packages do not record gusset geometry, so the ends stay pinned by default.
+    - The model warnings say so once per section; the note was previously repeated for every brace.
+  - Round HSS and W physical-theory braces: not changed, because there is no defensible default. The literature this
+    repository cites (Hsiao et al. 2012) gives eps0 for rectangular HSS only, and the model-b branch supplies no
+    values. They become physical-theory braces whenever `round_hss` / `w_shape` eps0 (or eps0_expr), m and a source
+    are supplied; otherwise they remain Hysteretic trusses, which is disclosed.
+  - Effect: none for HR packages as delivered. Where geometry is supplied, buckling loads rise (end restraint) and
+    post-buckling hinging moves toward the gussets.
+  - Run time: one extra zeroLength material per pinned end where the springs are used; negligible.

@@ -51,8 +51,10 @@ def test_rect_hss_fatigue_unchanged():
     assert abs(fp["eps0"] - 0.291 * 80.0 ** -0.484 * wt ** -0.613 * (29000.0 / 65.0) ** 0.303) < 1e-12 and fp["m"] == -0.3
 
 
-def test_gusset_spring_off_by_default_and_formula():
-    assert HM.gusset_spring("HSS6X6X3/8", 5, _prm())[0] is None
+def test_gusset_spring_default_on_but_pinned_without_geometry_and_formula():
+    K0, why = HM.gusset_spring("HSS6X6X3/8", 5, _prm())          # default mode springs (2026-12-11), no geometry given
+    assert K0 is None and "ON (default)" in why and "kept pinned" in why
+    assert HM.gusset_spring("HSS6X6X3/8", 5, _prm(gusset=dict(mode="off")))[0] is None
     g = dict(mode="springs", by_section={"HSS6X6X3/8": {"t_in": 0.75, "Ww_in": 12.0, "L_ave_in": 8.0, "source": "test"}})
     K, basis = HM.gusset_spring("HSS6X6X3/8", 5, _prm(gusset=g))
     assert abs(K - 29000.0 * 12.0 * 0.75 ** 3 / 12.0 / 8.0) < 1e-9 and "Whitmore" not in basis

@@ -122,6 +122,12 @@ ordinates to the NSP and the NLRHA.
 
 ## Scope fixes C1 (2026-12)
 
+- **Gusset springs on by default (B9; user default decision 2026-12-11).** `brace_axial.physical_theory.gusset.mode =
+  springs`: physical-theory braces get the gusset out-of-plane rotational spring wherever the parameter file gives the
+  geometry (K_rot, or t, Whitmore width and L_ave; Hsiao et al. 2012 form, literature). HR packages record no gusset
+  geometry, so by default the ends stay pinned and the model warnings say so. Round HSS / W physical-theory braces need
+  eps0 and m with a source (no template value exists).
+
 - **Force-controlled actions, two checks (B1; user default decision 2026-12-11, "ON, alongside mean check").** Per
   record (16.4.1.1 item 3): a record whose own peak demand on a Critical / Ordinary force-controlled action exceeds
   φBR<sub>n</sub> is an unacceptable response and counts against the allowance (RC I/II: 1 of 11). Suite mean

@@ -1439,8 +1439,9 @@ GUSSET_MODES = ("off", "springs")
 
 def gusset_spring(section: str, tag, prm: dict):
     """B9: out-of-plane rotational stiffness (kip-in/rad) of the gusset at each pinned end of a physical-theory brace, or
-    (None, reason) when brace_axial.physical_theory.gusset.mode is 'off' (default: the brace ends stay pinned in both
-    bending planes, as before). HR packages do not record gusset geometry, so the engineer gives it per brace tag or
+    (None, reason) when brace_axial.physical_theory.gusset.mode is 'off' or no geometry is given (the brace ends stay
+    pinned in both bending planes, as before). Default mode 'springs' (user default decision 2026-12-11, "turn all on"):
+    the springs are built wherever geometry is supplied, nothing is assumed where it is not. HR packages do not record gusset geometry, so the engineer gives it per brace tag or
     section (by_tag / by_section, else `default`): either K_rot_kip_in_per_rad, or the plate thickness t_in, the
     Whitmore width Ww_in (AISC 360-22 Commentary J4.4 defines the Whitmore section; grounded plan nlfix-model-b-001 q4)
     and the average free length L_ave_in, giving the elastic flexural stiffness of that strip E (Ww t^3 / 12) / L_ave
@@ -1455,8 +1456,10 @@ def gusset_spring(section: str, tag, prm: dict):
     ent = ((g.get("by_tag") or {}).get(str(tag)) or
            {str(k).upper().replace(" ", ""): v for k, v in (g.get("by_section") or {}).items()}.get(str(section).upper().replace(" ", ""))
            or g.get("default"))
-    if not ent:
-        return None, "gusset springs ON but no geometry for brace %s (%s): ends kept pinned" % (tag, section)
+    if not ent:     # one note per section (stats de-duplicate it); the default since 2026-12-11 is mode "springs"
+        return None, ("gusset springs ON (default) but no gusset geometry for %s braces in the parameter file (HR packages do "
+                      "not record it): ends kept pinned; give brace_axial.physical_theory.gusset by_tag / by_section / default"
+                      % section)
     src = str(ent.get("source") or "").strip()
     if not src:
         PS.mark_used(prm, "brace_axial", ["physical_theory.gusset (no source)"])
