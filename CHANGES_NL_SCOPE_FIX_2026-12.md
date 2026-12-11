@@ -730,3 +730,47 @@ paraphrases with the clause ids (meaning kept):
 - `steltic_ddm/model_gmnia.py` comments: the CLI default is scissors panel zones (user default decision 2026-12-11),
   while the class default stays rigid. In this file, the B21 / B22 headings now state the current defaults (B21
   scissors from the CLI; B22 kept OFF, "Keep them off").
+
+## Final 2026-12-11
+
+User decision (2026-12-11): keep ruling 7, remove ruling B, finalise the repository. Branch fix/nl-final-c39-brace.
+
+### A. AISC 342-22 C3-9 / C3-10 / C3-11 by ruling 7 as counted verdict checks
+- Grounding: AISC 342-22 C3.4a.2.b and Eqs. C3-9 to C3-13 (hr20-r12-HR-C39-w1 q1-q6, pdf 74, printed 42); C3-5 / C3-7 /
+  C3-8 (hr20-r12-HR-C39-w2 q1-q3); C3-5, C3-6, C3-12, C3-13 and the "at PUF" / MCxLTB wording (SNL-hr20-D-002 q2-q7);
+  ASCE 7-22 16.4 / 16.4.1.1 / 16.4.2 (nlfix-nlrha-001 q1, q15).
+- Ruling-7 reading: MCx = the smaller of Mpcex at PUF (C3-5 / C3-6) and the C3-12 / C3-13 strengths on MCxLTB / MCxLB
+  where those limit states apply; MCy = Mpcey at PUF (C3-7 / C3-8 for wide-flange shapes; C3-12 / C3-13 on MCyLB for a
+  noncompact flange); mx = my = 1. One interpretive step, stated in code comments, the reports and the 16.1.4 criteria
+  text: the major-axis strength "at PUF" (with MCx = MCEx where flexure is deformation-controlled) is read as the
+  axial-reduced Mpcex, not as the unreduced MCEx of an H1-1-type equation.
+- `pushover/column_fc.py`: `strength_table()` now holds the section strengths, and the NSP and NLRHA share it. The NSP
+  check (B7) already used ruling 7 and was already counted (`nsp.column_fc_check = verdict`, judged by the B29 helper).
+  Only the wording changed: the basis string and the report heading now say "ruling 7" and "counted".
+- `nlrha/acceptance.py` and `nlrha/ch16_params.json`:
+  - New mode `force_controlled.column_flexure_interaction = "ruling7"`, now the DEFAULT. "informative" (the previous
+    default) and "verdict" (the a73832b H1-1 form) remain as explicit options. Runs at 60c97e20 and c86cb29 scored
+    C3-9 as INFORMATIVE.
+  - For a column whose flexure is deformation-controlled, C3-9 / C3-10 / C3-11 are COUNTED:
+    - PUF = the Eq. (16.4-1) compression, or the Eq. (16.4-3) compression where Exception 2 is used.
+    - The moments are the analysed concurrent moments. Per record, the worse of the two recorded instants: the most
+      utilised (conc_c) and the largest moment pair in compression (conc_m).
+    - The verdict takes the 16.4 suite mean of the per-record D/C (16.4.2: Qu is the suite mean; the user's "Mean
+      governs"), judged at the B29 precision (2 dp default).
+  - A force-controlled axis enters C3-9 with its 16.4-1 moment over the lower-bound strength. The H1-1 check of
+    16.4.2.1 is kept for force-controlled flexure.
+  - Per-record question: 16.4.1.1 item 3 names Critical / Ordinary force-controlled elements only (nlfix-nlrha-001
+    q15). C3-9 / C3-10 / C3-11 are AISC 342 member checks for columns with deformation-controlled flexure, not
+    force-controlled actions of item 3. The per-record screen therefore keeps the axial checks (`screen_mode`).
+    Single-record C3-9 values are disclosed (`C3_9_per_record`, per_record_fc), not counted.
+  - Ruling B removed: the non-concurrent H1-1-form envelope (`DC_envelope`, `DC_H1_info`) is labelled "informative
+    only, not counted".
+  - The 0.15 out-of-plane permission is unchanged: an NSP option; the NLRHA keeps both terms.
+  - The NLRHA columns table now tags each row pass/NG at the B29 precision (it compared with 1.0 unrounded before;
+    the verdict itself already used B29).
+- Wording: `nlrha/report.py`, `nlrha/design_criteria.py`, `snl/compare.py`, `snl/review.py`, `pushover/report_supplement.py`.
+- Effect on results: the NLRHA force-controlled column D/C can only rise or stay the same against the c86cb29 default.
+  Columns with deformation-controlled flexure and significant concurrent moments now carry C3-9 in the verdict. The
+  increase can be large where the columns hinge, i.e. where C3-9 was above 1 as informative. NSP results are unchanged.
+- Tests: `tests/test_final_c39_ruling7.py`. The tests written for the previous default (`test_nl_r2_16_exception2.py`
+  helper, `test_nlrha_fixes.py::test_flexure_makes_fc_check_stricter_than_axial_only`) now select "informative" explicitly.

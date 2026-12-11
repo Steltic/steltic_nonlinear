@@ -26,9 +26,25 @@ C3_9_BASIS = ("ASCE 7-22 16.4.2 takes only the classification of actions from AS
               "AISC 342-22 C3.4a.2b (C3-9 with m = 1 and M<sub>CE</sub>, C3-10) is not part of the Chapter 16 verdict")
 
 
+# Final 2026-12-11 (item A): the counted ruling-7 reading (nlrha.acceptance.RULING7_BASIS), the default
+C3_9_RULING7 = ("AISC 342-22 C3.4a.2.b C3-9 (m<sub>x</sub> = m<sub>y</sub> = 1) with M<sub>Cx</sub> = min(M<sub>pcex</sub> at P<sub>UF</sub> by C3-5/C3-6, "
+                "C3-12/C3-13 on M<sub>CxLTB</sub> / M<sub>CxLB</sub> where those limit states apply) and M<sub>Cy</sub> = M<sub>pcey</sub> at P<sub>UF</sub>, "
+                "C3-10 and C3-11, P<sub>UF</sub> = the Eq. (16.4-1) compression -- <b>counted</b> on the 16.4 suite mean at the acceptance precision "
+                "(ruling 7; interpretive step: 'M<sub>Cx</sub> at P<sub>UF</sub>' read as M<sub>pcex</sub>); per-record values disclosed, not counted "
+                "(16.4.1.1 item 3 names force-controlled actions only); the non-concurrent H1-1-form envelope (ruling B) is informative only, not counted. "
+                "Runs at 60c97e20 / c86cb29 scored C3-9 as informative")
+
+
 def c3_9_setting(v):
-    """'informative' | 'verdict' (ch16_params force_controlled.column_flexure_interaction) as recorded in the verdict."""
+    """'ruling7' | 'informative' | 'verdict' (ch16_params force_controlled.column_flexure_interaction) as recorded in the
+    verdict; a verdict without the key (older builds) was 'informative'."""
     return (v or {}).get("column_flexure_interaction") or "informative"
+
+
+def _dc_pass(dc):
+    """B29: the acceptance precision (2 dp default) used by the verdict, for the per-row tag."""
+    from pushover import acceptance_rounding as _AR
+    return bool(_AR.dc_ok(dc)) if dc is not None else None
 
 def _png(fig):
     b = io.BytesIO(); fig.savefig(b, format="png", dpi=130, bbox_inches="tight"); plt.close(fig)
@@ -415,13 +431,19 @@ def write(outdir, pkg, ch16, prm, gm, results, acc, grav_table, grav_split, moda
     x2 = v.get("FC_exception_2") or {}
     c39 = c3_9_setting(v)
     H.append("<tr><td>Force-controlled columns — <b>suite mean</b> (16.4.2.1; governs element acceptance): " + ("axial force (flexure deformation-controlled: judged by 16.4.2.2); H1-1 with the transformed moments where flexure is force-controlled"
-                                                     if c39 == "informative" else "axial + concurrent flexure (H1-1; deformation-controlled flexure by AISC 342 C3-9/C3-10, column_flexure_interaction = verdict)")
+                                                     if c39 == "informative" else
+                                                     ("axial force + AISC 342 C3-9 / C3-10 / C3-11 by ruling 7 (counted, Mean governs; column_flexure_interaction = ruling7); H1-1 where flexure is force-controlled"
+                                                      if c39 == "ruling7" else "axial + concurrent flexure (H1-1; deformation-controlled flexure by AISC 342 C3-9/C3-10, column_flexure_interaction = verdict)"))
              + ", Eqs. (1.2+0.12S<sub>MS</sub>)D+0.5L+1.3I<sub>e</sub>(Q<sub>u</sub>−Q<sub>ns</sub>) and (0.9−0.12S<sub>MS</sub>)D+1.3I<sub>e</sub>(Q<sub>u</sub>−Q<sub>ns</sub>) ≤ φBR<sub>n</sub>%s</td><td>worst D/C %s %s%s</td><td>16.4.2.1%s · 251</td></tr>"
-             % ((";<br><b>Exception 2</b> for %d column group(s) whose axial force is limited by a yield mechanism: (1.2+0.12S<sub>MS</sub>)D+0.5L+0.2S+E<sub>mc</sub> and (0.9−0.12S<sub>MS</sub>)D+E<sub>mc</sub> ≤ φBR<sub>n</sub> (Eqs. 16.4-3 / 16.4-4)%s" % (x2["n_columns"], "" if c39 == "informative" else ", the compression combined with the analysed concurrent moments by AISC 342 C3-9 (m = 1, M<sub>CE</sub>)")) if x2.get("used") else "",
+             % ((";<br><b>Exception 2</b> for %d column group(s) whose axial force is limited by a yield mechanism: (1.2+0.12S<sub>MS</sub>)D+0.5L+0.2S+E<sub>mc</sub> and (0.9−0.12S<sub>MS</sub>)D+E<sub>mc</sub> ≤ φBR<sub>n</sub> (Eqs. 16.4-3 / 16.4-4)%s" % (x2["n_columns"], "" if c39 == "informative" else (", the compression as P<sub>UF</sub> of AISC 342 C3-9 / C3-10 / C3-11 by ruling 7 with the analysed concurrent moments" if c39 == "ruling7" else ", the compression combined with the analysed concurrent moments by AISC 342 C3-9 (m = 1, M<sub>CE</sub>)"))) if x2.get("used") else "",
                 _num(v.get("worst_FC_DC")), _tag(v["force_controlled_ok"]),
                 ("<br><small>default check without Exception 2: worst D/C %s</small>" % _num(v.get("worst_FC_DC_default"))) if x2.get("used") else "",
                 " Exc. 2" if x2.get("used") else ""))
-    if v.get("worst_C3_9_info") is not None or c39 == "verdict":   # NL-R2-16 (round 4, Ch. 16 column check)
+    if c39 == "ruling7":                                            # final 2026-12-11, item A
+        H.append("<tr><td>%s</td><td>worst C3-9 %s%s%s</td><td>AISC 342 C3.4a.2.b</td></tr>"
+                 % (C3_9_RULING7, _num(v.get("worst_C3_9")), (" (%s)" % v["worst_C3_9_column"]) if v.get("worst_C3_9_column") else "",
+                    ("<br><small>H1-1 form (ruling B), informative only, not counted: worst %s</small>" % _num(v.get("worst_H1_info"))) if v.get("worst_H1_info") is not None else ""))
+    elif v.get("worst_C3_9_info") is not None or c39 == "verdict":   # NL-R2-16 (round 4, Ch. 16 column check)
         H.append("<tr><td>AISC 342-22 C3.4a.2b (C3-9, m = 1, M<sub>CE</sub>) on columns with deformation-controlled flexure — %s</td><td>worst %s%s</td><td>AISC 342 C3.4a.2b</td></tr>"
                  % ("<b>informative, not part of the ASCE 7 Chapter 16 verdict</b>" if c39 == "informative" else "<b>in the verdict</b> (column_flexure_interaction = verdict)",
                     _num(v.get("worst_C3_9_info")), (" (%s)" % v["worst_C3_9_info_column"]) if v.get("worst_C3_9_info_column") else ""))
@@ -451,8 +473,10 @@ def write(outdir, pkg, ch16, prm, gm, results, acc, grav_table, grav_split, moda
                  'Eqs. (16.4-1) / (16.4-2) with 1.3 I<sub>e</sub>(Q<sub>u</sub>−Q<sub>ns</sub>)%s. The default check is reported beside it in section 5 '
                  '(worst default D/C %s). All other columns: default check.</div>' % ("; ".join(x2.get("members") or []),
                  ("; axial only — AISC 342-22 C3-9 with E<sub>mc</sub> and the concurrent moments is reported as informative" if c39 == "informative" else
-                  "; Exception 2 relaxes the axial demand only: the Eq. (16.4-3) compression is combined with the analysed concurrent moments over M<sub>CE</sub> by AISC 342-22 C3-9 "
-                  "(m = 1, C3.4a.2b), and C3-10 / C3-11 are kept (column_flexure_interaction = verdict)"), _num(v.get("worst_FC_DC_default"))))
+                  ("; Exception 2 relaxes the axial demand only: the Eq. (16.4-3) compression is the P<sub>UF</sub> of AISC 342-22 C3-9 / C3-10 / C3-11 by ruling 7 with the analysed "
+                   "concurrent moments, all counted (column_flexure_interaction = ruling7)" if c39 == "ruling7" else
+                   "; Exception 2 relaxes the axial demand only: the Eq. (16.4-3) compression is combined with the analysed concurrent moments over M<sub>CE</sub> by AISC 342-22 C3-9 "
+                   "(m = 1, C3.4a.2b), and C3-10 / C3-11 are kept (column_flexure_interaction = verdict)")), _num(v.get("worst_FC_DC_default"))))
     elif x2.get("apply") is False:
         H.append('<div class="note">16.4.2.1 Exception 2 is switched off (ch16_params force_controlled.exception_2.apply = false): every column is checked by Eqs. (16.4-1) / (16.4-2).</div>')
     if v.get("not_evaluated"):
@@ -560,13 +584,15 @@ def write(outdir, pkg, ch16, prm, gm, results, acc, grav_table, grav_split, moda
     c39 = c3_9_setting(acc.get("verdict"))
     H.append("</table><h3>Force-controlled — columns: axial; %s (%s; F<sub>y</sub> from the component parameters)</h3>"
              % (("concurrent flexure only where it is force-controlled (AISC 360-22 H1-1 with the 16.4 demand); deformation-controlled flexure: 16.4.2.2" if c39 == "informative"
-                else "with concurrent flexure (AISC 360-22 H1-1 ≡ AISC 342-22 C3-9/C3-12/C3-13; column_flexure_interaction = verdict)"),
+                else ("deformation-controlled flexure by AISC 342-22 C3-9 / C3-10 / C3-11, ruling 7, counted on the suite mean; force-controlled flexure by H1-1" if c39 == "ruling7"
+                      else "with concurrent flexure (AISC 360-22 H1-1 ≡ AISC 342-22 C3-9/C3-12/C3-13; column_flexure_interaction = verdict)")),
                 _fc_phi_heading(acc)))
     H.append("<table><tr><th>Section</th><th>elev. (in)</th><th>P<sub>u</sub> / P<sub>ns</sub> (kip)</th><th>P<sub>r</sub> (16.4-1) / T<sub>r</sub> (16.4-2)</th><th>φP<sub>n</sub> (E3) · KL/r</th>"
              "<th>M<sub>u</sub> major · minor (k-in)</th><th>flexure major · minor (class / model)</th><th>M capacity major · minor</th><th>default D/C axial · H1 comp · H1 tens · C3-10 → default D/C</th>"
              "<th>AISC 342-22 C3.4a.2b (C3-9, m = 1) · C3-10 — %s</th>"
              "<th>16.4.2.1 Exception 2: E<sub>mc</sub> comp / tens (kip) · P<sub>r</sub> (16.4-3) / T<sub>r</sub> (16.4-4) · D/C</th><th>verdict D/C · basis · governing</th></tr>"
-             % ("informative, not part of the ASCE 7 Chapter 16 verdict" if c39 == "informative" else "in the verdict"))
+             % ("informative, not part of the ASCE 7 Chapter 16 verdict" if c39 == "informative" else
+                ("ruling 7, counted (suite mean) · C3-11; H1-1 form informative only, not counted" if c39 == "ruling7" else "in the verdict")))
     for r in acc["force_controlled_columns"]:
         e2 = r.get("exception_2")
         if e2 is None:
@@ -574,7 +600,7 @@ def write(outdir, pkg, ch16, prm, gm, results, acc, grav_table, grav_split, moda
         elif e2.get("qualifies"):
             x2c = (("%s / %s · %s / %s · <b>%s</b>" + ("" if e2.get("used", True) else (" <small>(not used: %s)</small>" % (
                         "the default check gives the lower D/C" if e2.get("moments_recorded", True) else "concurrent moments not recorded, C3-9 not evaluated")))
-                    + "<br><small>C3-9 (m = 1) with E<sub>mc</sub> and the concurrent moments %s · %s k-in: %s" + (" (informative)" if c39 == "informative" else "") + "; axial 16.4-3 %s · 16.4-4 %s · C3-10 %s</small>"
+                    + "<br><small>C3-9 (m = 1) with E<sub>mc</sub> and the concurrent moments %s · %s k-in: %s" + (" (informative)" if c39 == "informative" else (" (ruling 7, counted)" if c39 == "ruling7" else "")) + "; axial 16.4-3 %s · 16.4-4 %s · C3-10 %s</small>"
                     + "<br><small>E<sub>mc</sub>: %s (mechanism statics %s / %s, %s; suite max of the analysis %s / %s)%s</small>")
                    % (_num(e2.get("Emc_c"), "%.0f"), _num(e2.get("Emc_t"), "%.0f"), _num(e2.get("Pr_16_4_3"), "%.0f"), _num(e2.get("Tr_16_4_4"), "%.0f"), _num(e2.get("DC")),
                       _num(e2.get("Mu_maj_C3_9"), "%.0f"), _num(e2.get("Mu_min_C3_9"), "%.0f"), _num(e2.get("DC_C3_9")), _num(e2.get("DC_16_4_3")), _num(e2.get("DC_16_4_4")), _num(e2.get("DC_C3_10")),
@@ -583,7 +609,11 @@ def write(outdir, pkg, ch16, prm, gm, results, acc, grav_table, grav_split, moda
         else:
             x2c = "<small>not applicable: %s</small>" % (e2.get("reason") or "")
         dfm = "deformation" in (r.get("flexure_major"), r.get("flexure_minor"))
-        inf_c = ("%s · %s" % (_num(r.get("DC_C3_9_info")), _num(r.get("DC_C3_10_info")))) if dfm else "— <small>(flexure force-controlled: H1-1 in the verdict)</small>"
+        if dfm and c39 == "ruling7":                               # final 2026-12-11, item A
+            inf_c = ("<b>%s</b> · %s · %s%s" % (_num(r.get("DC_C3_9")), _num(r.get("DC_C3_10")), _num(r.get("DC_C3_11")),
+                     ("<br><small>H1-1 form %s (informative only, not counted)</small>" % _num(r.get("DC_H1_info"))) if r.get("DC_H1_info") is not None else ""))
+        else:
+            inf_c = ("%s · %s" % (_num(r.get("DC_C3_9_info")), _num(r.get("DC_C3_10_info")))) if dfm else "— <small>(flexure force-controlled: H1-1 in the verdict)</small>"
         ax_only = dfm and c39 == "informative"
         H.append("<tr><td>%s</td><td>%.0f</td><td>%s / %s</td><td>%s / %s</td><td>%s · %s</td><td>%s · %s</td><td>%s · %s</td><td>%s · %s</td><td>%s · %s · %s · %s → %s</td><td>%s</td><td>%s</td><td>%s %s<br><small>%s</small><br><small>%s</small></td></tr>"
                  % (r["section"], r["z_in"], _num(r.get("Qu"), "%.0f"), _num(r.get("Qns"), "%.0f"), _num(r.get("demand"), "%.0f"), _num(r.get("demand_tension"), "%.0f"),
@@ -593,7 +623,7 @@ def write(outdir, pkg, ch16, prm, gm, results, acc, grav_table, grav_split, moda
                     ("M<sub>CE</sub> %s" if r.get("flexure_minor") == "deformation" else "φM<sub>n</sub> %s") % _num(r.get("MCEy") if r.get("flexure_minor") == "deformation" else r.get("phiMny"), "%.0f"),
                     _num(r.get("DC_axial")), ("—" if ax_only else _num(r.get("DC_H1_comp"))), _num(r.get("DC_H1_tens")), ("—" if ax_only else _num(r.get("DC_C3_10"))),
                     _num(r.get("DC_default", r.get("DC"))), inf_c, x2c,
-                    _num(r.get("DC")), _tag(r["DC"] <= 1.0, "ok", "NG"), r.get("fc_basis", "16.4.2.1 Eqs. (16.4-1)/(16.4-2)"),
+                    _num(r.get("DC")), _tag(_dc_pass(r["DC"]), "ok", "NG"), r.get("fc_basis", "16.4.2.1 Eqs. (16.4-1)/(16.4-2)"),
                     r.get("governing", "") + "".join("<br><span class='ng'>%s</span>" % f for f in (r.get("flags") or []))))
     H.append("</table>")
     if acc.get("force_controlled_ebf_braces"):                     # NL-R2-22
@@ -621,6 +651,9 @@ def write(outdir, pkg, ch16, prm, gm, results, acc, grav_table, grav_split, moda
                  % (x2.get("snow_basis") or "S = 0",
                     ("The Exception-2 verdict is axial (16.4-3 / 16.4-4); AISC 342-22 C3-9 with E<sub>mc</sub> and the analysed concurrent moments (per record the largest concurrent moment pair in "
                      "compression and the most utilised concurrent instant; 16.4 suite statistic) over M<sub>CE</sub>, m = 1, and C3-10 are reported as informative." if c39 == "informative" else
+                     "Exception 2 relaxes the axial demand only: the Eq. (16.4-3) compression is the P<sub>UF</sub> of AISC 342-22 C3-9 / C3-10 / C3-11 by ruling 7 with the analysed concurrent "
+                     "moments (per record the worse of the largest concurrent moment pair in compression and the most utilised concurrent instant; 16.4 suite statistic over the records), "
+                     "all counted (column_flexure_interaction = ruling7); in net tension (16.4-4) the moment is judged by the hinge rotation (16.4.2.2)." if c39 == "ruling7" else
                      "Exception 2 relaxes the axial demand only: the Eq. (16.4-3) compression is combined with the analysed concurrent moments (per record the largest concurrent moment pair "
                      "in compression and the most utilised concurrent instant; 16.4 suite statistic over the records) over M<sub>CE</sub> by AISC 342-22 C3-9 with m<sub>x</sub> = m<sub>y</sub> = 1 "
                      "(column_flexure_interaction = verdict); C3-10 and C3-11 are kept; in net tension (16.4-4) the moment is judged by the hinge rotation (16.4.2.2)."),
@@ -630,7 +663,8 @@ def write(outdir, pkg, ch16, prm, gm, results, acc, grav_table, grav_split, moda
              'force-controlled above (moments transformed by the 16.4.2.1 equations, resisted by φM<sub>n</sub>: F2 with C<sub>b</sub> = 1, F3/F6, H1-1 interaction). '
              'AISC 342-22 C3.4a.2b (C3-9 with the analysed moment over the expected strength M<sub>CE</sub>, F<sub>ye</sub> = R<sub>y</sub>F<sub>y</sub>, m = 1, compression only; C3-10): ' + (
                  '<b>informative</b> — %s. Active setting: ch16_params force_controlled.column_flexure_interaction = "informative" ("verdict" puts C3-9 / C3-10 in the verdict). ' % C3_9_BASIS
-                 if c39 == "informative" else '<b>in the verdict</b> — active setting ch16_params force_controlled.column_flexure_interaction = "verdict" (default "informative": %s). ' % C3_9_BASIS) +
+                 if c39 == "informative" else '%s. Active setting: ch16_params force_controlled.column_flexure_interaction = "ruling7" (options "informative", "verdict"). ' % C3_9_RULING7
+                 if c39 == "ruling7" else '<b>in the verdict</b> — active setting ch16_params force_controlled.column_flexure_interaction = "verdict" (default "ruling7"; "informative": %s). ' % C3_9_BASIS) +
              'Unbraced lengths (E2 L<sub>c</sub> per axis, F2 L<sub>b</sub>): the HR design\'s column bracing where design/calc_package.json gives it (brace points or L<sub>cx</sub>/L<sub>cy</sub>/L<sub>b</sub>, listed in the notes), otherwise K = 1 with the column length about both axes and L<sub>b</sub> = column length. '
              'Concentrated-hinge (IMK) columns carry an independent uniaxial spring about each axis (NL-R2-32; minor axis: M<sub>pcey</sub> by AISC 342-22 Eqs. C3-7/C3-8 for W shapes, C3-5/C3-6 with M<sub>pey</sub> for HSS, Table C3.6 a/b/c; switch: column_flexure.minor_axis_hinge), so the minor-axis moment in this check is capped by its spring. '
              'A deformation-controlled axis modelled elastic (the minor axis of concentrated-hinge columns when column_flexure.minor_axis_hinge = false) whose moment exceeds M<sub>CE</sub> is flagged: the model cannot represent that yielding (16.3.1). '

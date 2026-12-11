@@ -515,7 +515,7 @@ def _column_fc_html(cf, lvl):
             "%d columns, %d in tension not checked). %s. %s.%s</p>"
             "<table><tr><th>col</th><th>section</th><th>z (in)</th><th>end</th><th>P<sub>UF</sub> (kip)</th><th>M<sub>Ux</sub> · M<sub>Uy</sub> (k-in)</th>"
             "<th>M<sub>Cx</sub> · M<sub>Cy</sub> (k-in)</th><th>γχ</th><th>C3-9 without / with 0.15 permission</th><th>C3-10</th><th>C3-11</th><th>D/C</th><th>demand</th></tr>%s</table>"
-            % (lvl, cf["perf"], "in the verdict" if cf["mode"] == "verdict" else "INFORMATIVE (nsp.column_fc_check)",
+            % (lvl, cf["perf"], "in the verdict, counted (ruling 7)" if cf["mode"] == "verdict" else "INFORMATIVE (nsp.column_fc_check)",
                _tag(_AR.dc_ok(w["DC"]), "%.2f" % w["DC"], "%.2f — NG" % w["DC"]), w["C3_9"], w["C3_10"], w["C3_11"], cf["n"], cf.get("n_tension", 0),
                cf["basis"], cf["permission"],
                (" Orthogonal 30%% forces added (7.2.6.1): %s." % ", ".join(cf["companions"])) if cf.get("companions") else "", rows))
