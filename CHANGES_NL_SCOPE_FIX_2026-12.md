@@ -940,3 +940,40 @@ Findings of job ex8-nl-r1 (Phase 1, gold Ex8 EBF package whose `cfg.py` needs an
 - Tests: `tests/test_scopefix_ex8fix_engine_basis.py`. `tests/test_offload_runner.py`: the overlay test now expects
   the steltic pin for an HR package (the old assertion encoded B-2).
 - Docs: README (run/inspect options and the cfg rule), `docs/README_offload.md` (pins row).
+
+## ex8fix2
+
+Findings of the first real Colab offload (job ex8-nl-r1, tier 2, 906 members).
+
+- **(1) Pushover: wall-clock budget for the descending-branch ladder.**
+  - `nonlinear_model.tail_budget(prm)` reads `numerics.tail_budget_s`: default 1800 s per push direction; 0 or null
+    means no budget, which was the earlier behaviour.
+  - Rungs 1-2 (fine_step, arclength) check it before every analysis attempt. When it runs out the ladder stops:
+    the tail is `lower_bound` with `budget_hit`, `elapsed_s`, and `stopped_by_budget` per rung.
+  - `pushover run --tail-budget-s` is forwarded by `snl run`. `validate_nsp_params` lists it and rejects a
+    negative value.
+  - The report discloses it in the procedure settings line and, when it was hit, in the descending-branch row.
+  - Why: on Ex8 (fibre, EBF link shear springs at capping) the main push stopped at the peak (roof 18.07 in) and
+    fine_step then needed 3-13 min per step. The ladder only had a 4000-step cap, so it would have run for days.
+  - Effect: a runtime guard, not a modelling change. It changes only δu, μT and α2 (lower bounds), and only when
+    the ladder outlasts the budget. δt and the acceptance below the peak are unchanged.
+- **(2) `snl offload`, tier 2: the aggregation starts when both NLRHA shards finish.**
+  - Before: the runner waited for every VM, `po` included. On Ex8 a finished, converged 11-record suite would have
+    stayed unmerged until the pushover tail ended.
+  - Now: if `po` is still running, the aggregation runs without its outputs. Afterwards only the `po` step
+    outputs are merged (`PO_OWN_OUTPUTS`: `pushover/`, `ddm_*`, `model_gmnia.py`), and the sheet, summary and hub
+    are rebuilt locally by `snl report` (`runner.rebuild_sheet`, a render, recorded as `sheet_rebuilt_locally`).
+  - If `po` finished first, the flow is the earlier one.
+  - An aggregation-VM error is now recorded as `incomplete` (exit 6) instead of aborting the run as `failed`, so a
+    still-running `po` VM is waited for and stopped normally.
+- **(3) `snl offload`: run status.**
+  - A run in which any VM errored or was stopped (e.g. stopped from outside, its poll lost) is `incomplete`
+    (exit 6), not `complete`.
+  - The disclosure (snl_run.json / snl_summary.json `offload` key, sheet banner) is written whenever results were
+    merged, including incomplete runs.
+- Tests:
+  - `tests/test_scopefix_ex8fix2_tail_budget.py` (stub ops, fake clock).
+  - `tests/test_scopefix_ex8fix2_offload_tier2.py` (fake Colab: slow po, po first, failed po, po stopped from
+    outside).
+  - The fake VM stub gains `STUB_SLEEP_PUSHOVER_S`, `STUB_SLEEP_NLRHA_S` and `STUB_FAIL_PUSHOVER`. The existing
+    tier-2 test pins the order "po first".
