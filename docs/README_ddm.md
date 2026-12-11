@@ -56,10 +56,18 @@ Inputs read from the job folder: `cfg.py`, `model_opensees.py`, `design/member_s
 `design/calc_package.json` (backup `calc_package.json.pre_ddm.bak`) so that re-rendering the Steltic
 report shows the system-capacity section.
 
-Useful options: `--only <substr>` (subset of combinations), `--combos all`, `--om0` (Ω₀ column cases),
+Useful options: `--only <substr>` (subset of combinations), `--combos all`, `--om0` (Ω₀ column cases; the
+capacity-limited Ecl / OCBF V-beam cases are never swept and are listed with the reason), `--torsion both|plus|minus`
+(accidental-torsion signs of the ρE cases; default both — ASCE 7-22 12.8.4.2.2 item 2, each way),
 `--gravity-dirs one|two|all` (imperfection direction search on gravity cases), `--nsub 4 4 6`
-(finer subdivision), `--residual lehigh|eccs|none`, `--fast` (displacement-based elements),
-`--dlam 0.05`, `--time-limit`, `--no-block`.
+(finer subdivision; the default is `--nsub 2 2 4`), `--residual lehigh|eccs|none`, `--fast` (displacement-based elements),
+`--dlam 0.05`, `--time-limit`, `--no-block`. Options that are OFF by default and disclosed in the report when used:
+`--panel-zones scissors [--pz-material elastic|hysteretic]` (scissors panel-zone springs at moment-connected joints from
+the HR doubler data; default rigid joints at the centreline), `--lambda-cap-drift RATIO` / `--lambda-cap-strain STRAIN`
+(λ<sub>u</sub> defined by a deformation cap where it is reached before the peak; the peak is reported beside it).
+CFS stud-wall / wall-path packages (`calc_package_cfs.json` that is not a portal frame) are refused with
+`DDM NOT EVALUATED`; a CFS portal package needs the CFS engine (`cfs_frame`) on `STELTIC_ENGINE_DIR` / `--steltic-engine`,
+otherwise the run stops with that message (no built-in engine path).
 
 ## 3-D viewer (ddm_viewer_3d.html)
 
@@ -103,8 +111,8 @@ module strip inside each embedded viewer switches the tab. The `⧉` chip in a s
 | step | module | what |
 |---|---|---|
 | ingest | `ingest.py` | parses `model_opensees.py` (nodes, fixities, masses, transforms, elements with releases, diaphragms; the LAST of Steltic's two recorded builds), joins section labels from `member_schedule.csv`, roles from the topology, exec's `cfg.py` |
-| combinations | `loads.py` | regenerates the exact ASCE 7-22 §2.3 set with Steltic's `design_pipeline.combos(cfg)`; prunes to gravity + ±X/±Y wind and seismic-pattern strength cases; gravity as Steltic's two-way tributary beam UDLs |
-| transfer gate | `transfer_gate.py` | elastic GMNIA topology vs the Steltic model: periods and ELF roof drifts within 5 % or the run stops with a diagnosis |
+| combinations | `loads.py` | regenerates the exact ASCE 7-22 §2.3 set with Steltic's `design_pipeline.combos(cfg)`; keeps every gravity combination (all roof branches Lr / S / R), every wind case and the ±X/±Y ρE cases with both accidental-torsion signs; Ω₀ column cases with `--om0`; never sweeps the capacity-limited Ecl / OCBF V-beam cases (listed with the reason); gravity by Steltic's static-model load path (two-way tributary only when it is unavailable) |
+| transfer gate | `transfer_gate.py` | the elastic build of the ANALYSED GMNIA model (rigid stubs, column bracing, X ties, link springs, panel zones as swept) vs the Steltic model: T1–T3 and the roof drifts under the lateral loads of the first (1.2+0.2S<sub>DS</sub>)D+ρEX t+ / EY t+ combinations (accidental torsion and the 30 % companion included) within 5 %; the plain transfer rebuild is compared too when the analysed model has extra features; support reactions = applied load within 0.5 % (lateral and gravity); otherwise the run stops with a diagnosis |
 | model | `model_gmnia.py`, `sections_fiber.py`, `imperfections.py` | forceBeamColumn / Corotational / 5 Lobatto points; fibre W (Galambos–Ketter residual stresses) and HSS sections from `aisc_shapes.csv`; H/500 out-of-plumb with the lateral load, L/1000 bows (weak axis / out-of-plane); Steltic pins as true pins; brace ends pinned in bending with torsion retained |
 | sweep | `solver.py` | proportional λ with adaptive displacement control, Newton → KrylovNewton with step halving, first-limit-point and plastic-plateau detection, post-peak branch, yield-ratio map, brace-buckling flags, mechanism classification, viewer frames every 2nd converged step |
 | check | `phi_s.py` | φ<sub>s</sub> class per combination by load family (gravity / gravity + wind), material (HR, HR semi-rigid, CF-HSS, CFS portal) and Risk Category β<sub>T</sub> row; seismic-pattern cases on R > 3 systems reported without pass/fail |

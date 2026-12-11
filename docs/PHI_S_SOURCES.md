@@ -96,11 +96,14 @@ lists it as future work).
 
 ## What steltic_ddm uses now (`phi_s.py`)
 
+Not implemented: the HR-A class (0.90, ductile redundant mechanism) of the original scope. The mechanism class is
+reported per combination but does not change φ<sub>s</sub> (`phi_s.py`: the ductile / non-ductile split is not transcribed).
+
 | class | value (RC II) | β_T | status | basis |
 |---|---|---|---|---|
 | HR-G (hot-rolled, gravity) | **0.80** | 3.0 | VERIFIED | SSRC 2013 Table 10 (0.90/0.85/0.80/0.70 at β 2.5/2.75/3.0/3.5 — used for other Risk Categories) |
 | HR-W (hot-rolled, gravity + wind) | **0.85 / 0.80 / 0.69** at β 2.5 / 3.0 / 3.5 | curve | VERIFIED | Wan 2024 rigid rows (0.92 at β 2.5 capped by the cited 0.85; 0.80 at 3.0; 0.69 at 3.5) |
-| HR-SR-W (hot-rolled, semi-rigid joints, gravity + wind) | 0.86 / 0.83 / 0.71 | curve | VERIFIED | Wan 2024 Eq. 6.9 |
+| HR-SR-W (hot-rolled, semi-rigid joints, gravity + wind) | 0.86 / 0.83 / 0.71 | curve | VERIFIED | Wan 2024 Eq. 6.9 — defined in `phi_s.py` but NOT selectable from the CLI (the GMNIA models joints as rigid or pinned, so a semi-rigid class would be inconsistent) |
 | HSS-G (CF-HSS governs, gravity) | 0.80 | 3.0 | PROVISIONAL | lower end of the Liu 2018 abstract range |
 | HSS-W (CF-HSS space frame, gravity + wind) | **0.85** | 2.5 | VERIFIED-CITED | Liu 2018 as quoted (0.85–0.90), lower bound |
 | CFS-P-G / CFS-P-W (CFS portal) | 0.85 / 0.85 | 3.0 / 2.5 | PROVISIONAL / VERIFIED-CITED | Sena Cardoso 2019 |
