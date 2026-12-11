@@ -395,3 +395,22 @@ makes one run; the 10 % rule only under `snl mesh-converge`).
 Tests: `tests/test_scopefix_nlrha_core.py`, `tests/test_scopefix_nlrha_ladder.py`, `tests/test_scopefix_nlrha_report.py`;
 `tests/test_nl_r2_16_exception2.py` sets `per_record_unacceptable.apply = false` for its suite-equation cases;
 `tests/test_nl_r2_g2.py` expects the 16.3.4 plan in the criteria document.
+
+## C1 items
+
+Branch `fix/nl-scope-c1` (base 18dbd26, the integration commit before F1-F11). Implementer: Steltic Nonlinear ·
+nlfix-c1. Item definitions: job nl-method-summary `c1/C1_proposed_repo_fixes.md` and `c1/C1_constants_check.md`.
+Grounding: plans c1-SNL-001a / c1-SNL-001b (and their retries), the c1-check grounding closure (plans c1-SNL-002x), and
+earlier plans named per item. Spec text is paraphrased only. C1-20 is done by the integrator in F9.
+
+- **C1-11 (ASCE 7-22 16.4.1.1 item 4; grounded: plan c1-SNL-001a q14).** Default ON. The per-record unacceptable-response
+  screen now counts a record whose gravity-beam shear-connection rotation (the record's peak storey drift of the
+  storey below the beam level, the B20 measure) exceeds `gravity_system.connection_rotation_capacity_rad`. With no
+  capacity supplied (the B20 USER DECISION, repository default null) item 4 is reported NOT EVALUATED and counts
+  nothing; `unacceptable_response.item4_gravity_connections.apply = false` switches the count off (disclosed). Effect:
+  none at the defaults; with a capacity supplied it can only add unacceptable records.
+- **C1-12 (16.4.1.1 item 6; grounded: plan c1-SNL-001a q14).** Default ON. For h_n > 240 ft a record whose residual
+  drift in any storey exceeds 0.015 h_sx is an unacceptable response (`unacceptable_response.residual_drift_item6`:
+  height_ft 240, limit 0.015). This is separate from the 16.4.1.3 suite-mean residual check (0.01 h_sx), which is
+  unchanged. Effect: buildings over 240 ft only; can only add unacceptable records. The verdict records both items
+  (`verdict.unacceptable_item4` / `unacceptable_item6`) and the NLRHA report prints them.

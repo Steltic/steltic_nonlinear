@@ -335,6 +335,14 @@ def write(outdir, pkg, ch16, prm, gm, results, acc, grav_table, grav_split, moda
     H.append("<tr><td>Unacceptable responses (16.4.1.1)</td><td>%d of %d records · allowed %d %s%s</td><td>16.4.1.1 · 250</td></tr>" % (v["n_unacceptable"], v["n_records"], v["unacceptable_allowed"], _tag(v["unacceptable_ok"]),
              ("<br><small>item 3 (B1): %d record(s) exceed a Critical / Ordinary force-controlled capacity with their own peak demand — %s</small>"
               % (fpr.get("n_records_exceeding", 0), "counted as unacceptable" if fpr.get("apply") else "<b>reported, not counted</b> (per_record_unacceptable.apply = false)")) if fpr else ""))
+    for key, what in (("unacceptable_item4", "item 4 (C1-11): gravity-beam shear connections beyond their rotation capacity, per record"),
+                      ("unacceptable_item6", "item 6 (C1-12): residual storey drift above 0.015 h<sub>sx</sub> (h<sub>n</sub> &gt; 240 ft), per record")):
+        it = v.get(key)
+        if it:
+            H.append("<tr><td>Unacceptable responses, %s</td><td>%s</td><td>16.4.1.1 · 250</td></tr>"
+                     % (what, ("%d record(s) flagged · %s" % (it.get("n_records", 0), it.get("basis"))) if it.get("status") == "evaluated" else
+                        ("<b>NOT EVALUATED</b> — %s" % it.get("basis")) if it.get("status") == "not_evaluated" else
+                        ("<b>switched off</b> — %s" % it.get("basis")) if it.get("status") == "off" else ("n/a — %s" % it.get("basis"))))
     for sc in v.get("suite_checks") or []:                          # B18: 16.2.3.2 / 16.2.4 in the verdict
         H.append("<tr><td>Ground-motion suite (%s)</td><td>%s %s</td><td>%s</td></tr>" % (sc["clause"], sc["text"], _tag(sc["ok"]) if sc["in_verdict"] else "<small>(reported only)</small>", sc["clause"]))
     bdl = acc["limits"].get("by_dir") or {}

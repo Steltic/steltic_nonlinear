@@ -913,6 +913,8 @@ def _evaluate_core(results, pkg, ch16, PG16, grav_split, SMS, Ie=1.0, phi_col=No
     lim = drift_limits(ch16, hn, heights, rc, systems=({d: v.get("system") for d, v in by_dir.items()} if by_dir else None))
     n_story = len(heights)
     # ---- per-record unacceptable-response screen (16.4.1.1)
+    item4 = _item4_setup(pkg, ch16, heights)                         # C1-11: 16.4.1.1 item 4 (gravity connections)
+    item6 = _item6_setup(ch16, hn)                                   # C1-12: 16.4.1.1 item 6 (residual drift, > 240 ft)
     per = []
     for r in results:
         st = record_status(r)
@@ -943,6 +945,10 @@ def _evaluate_core(results, pkg, ch16, PG16, grav_split, SMS, Ie=1.0, phi_col=No
         if beyond:
             flags.append("%d deformation-controlled elements beyond the valid modelling range (b)%s" % (len(beyond), " -- record incomplete" if lower else ""))
         flags += list((fc_flags or {}).get(r["record"]) or [])         # B1: 16.4.1.1 item 3 (counted on the second pass)
+        if has_peaks and st in ("completed", "incomplete", "collapse"):
+            flags += _item4_flags(item4, r, lower)                     # C1-11
+        if st == "completed":
+            flags += _item6_flags(item6, r)                            # C1-12
         if r.get("collapse_stop"):                                     # B17: optional drift-based collapse stop
             flags.append("collapse: %s" % r["collapse_stop"].get("text"))
         res = r.get("residual_drift")
@@ -1238,7 +1244,8 @@ def _evaluate_core(results, pkg, ch16, PG16, grav_split, SMS, Ie=1.0, phi_col=No
         worst_C3_9_info=(max((r.get("DC_C3_9_info_group_max") for r in col_table if r.get("DC_C3_9_info_group_max") is not None), default=None)),
         worst_C3_9_info_column=(lambda rr: ("%s @ z %.0f in" % (rr["section"], rr["z_in"])) if rr else None)(
             max((r for r in col_table if r.get("DC_C3_9_info_group_max") is not None), key=lambda r: r["DC_C3_9_info_group_max"], default=None)),
-        residual_applicable=tall240, residual_ok=(None if not tall240 else (bool(_AR.ratio_ok(np.max(mean_resid), ch16["residual_drift"]["limit"])) if mean_resid is not None else None)))
+        residual_applicable=tall240, residual_ok=(None if not tall240 else (bool(_AR.ratio_ok(np.max(mean_resid), ch16["residual_drift"]["limit"])) if mean_resid is not None else None)),
+        unacceptable_item4=_item_summary(item4, per, "16.4.1.1 item 4"), unacceptable_item6=_item_summary(item6, per, "16.4.1.1 item 6"))
     crit_fail = [k for k in ("mean_drift_ok", "deformation_ok", "force_controlled_ok") if verdict[k] is False] + (["residual_ok"] if (tall240 and verdict["residual_ok"] is False) else [])
     if not verdict["unacceptable_ok"]:
         status = "NOT ACCEPTABLE"                 # decided: more unacceptable records than 16.4.1.1 permits; the rest cannot change it
@@ -1261,6 +1268,82 @@ def _evaluate_core(results, pkg, ch16, PG16, grav_split, SMS, Ie=1.0, phi_col=No
                 force_controlled_ebf_braces=brace_fc,
                 per_record_fc=per_record_fc, governing_fc_records=governing_fc_records, records_not_run=not_run,
                 fc_notes=sorted(fc_notes | set(brace_fc_notes)), drift_method=("aligned_points" if all(r.get("drift_method") == "aligned_points" for r in results if record_status(r) == "completed") else "legacy_corner_nodes"))
+
+
+# --------------------------------------------------------------------------- C1-11 / C1-12: 16.4.1.1 items 4 and 6 per record
+def _item4_setup(pkg, ch16, heights):
+    """C1-11 -- ASCE 7-22 16.4.1.1 item 4 (grounded: plan c1-SNL-001a q14): a record is an unacceptable response where an
+    element that is not explicitly modelled deforms beyond the limit at which it can no longer carry its gravity load.
+    In this tool those elements are the shear (simple) connections of the gravity beams (released at both ends, B20):
+    their rotation demand in a record is the record's peak storey drift of the storey below the beam level -- the same
+    measure as the B20 mean check -- against gravity_system.connection_rotation_capacity_rad. Where that capacity is
+    not supplied (USER DECISION, as in B20) item 4 is listed as NOT EVALUATED and counts nothing.
+    ch16 unacceptable_response.item4_gravity_connections.apply = false switches the per-record count off (disclosed)."""
+    cfg = ((ch16.get("unacceptable_response") or {}).get("item4_gravity_connections") or {})
+    apply = bool(cfg.get("apply", True))
+    cap = (ch16.get("gravity_system") or {}).get("connection_rotation_capacity_rad")
+    try:
+        beams = gravity_system_beams(pkg)
+    except Exception:                                               # noqa: BLE001 -- packages without a schedule/model
+        beams = {}
+    zs = [float(x) for x in np.cumsum(heights)] if heights else []
+    stories = sorted({min(range(len(zs)), key=lambda j: abs(zs[j] - z)) for z in beams.values()}) if (beams and zs) else []
+    if not apply:
+        status, why = "off", "unacceptable_response.item4_gravity_connections.apply = false: not counted (disclosed)"
+    elif not beams:
+        status, why = "not_applicable", "no gravity beam with shear connections at both ends in the model"
+    elif not cap:
+        status, why = "not_evaluated", ("%d gravity beam(s) with shear connections: no connection rotation capacity supplied "
+                                        "(gravity_system.connection_rotation_capacity_rad) -- USER DECISION" % len(beams))
+    else:
+        status, why = "evaluated", ("record peak storey drift at the %d gravity-beam storey(s) vs connection rotation capacity %.4f rad"
+                                    % (len(stories), float(cap)))
+    return dict(status=status, why=why, cap=(float(cap) if cap else None), stories=stories, n_beams=len(beams))
+
+
+def _item4_flags(it, r, lower=False):
+    if it["status"] != "evaluated":
+        return []
+    pk = np.asarray(r["peak_story_drift"], float).reshape(len(r["peak_story_drift"]), -1)
+    worst = max(((float(np.nanmax(pk[i])), i) for i in it["stories"] if i < len(pk)), default=None)
+    if worst is None or _AR.ratio_ok(worst[0], it["cap"]):          # B29 rounding, same as the drift checks
+        return []
+    return ["gravity-beam connection rotation %.4f rad (storey %d drift) > capacity %.4f rad (16.4.1.1 item 4)%s"
+            % (worst[0], worst[1] + 1, it["cap"], " -- lower bound, record incomplete" if lower else "")]
+
+
+def _item6_setup(ch16, hn_in):
+    """C1-12 -- ASCE 7-22 16.4.1.1 item 6 (grounded: plan c1-SNL-001a q14): for a structure taller than 240 ft, a record
+    whose residual drift in any storey exceeds 0.015 h_sx is an unacceptable response. Values from ch16
+    unacceptable_response.residual_drift_item6 (height_ft, limit); apply = false switches it off (disclosed)."""
+    cfg = ((ch16.get("unacceptable_response") or {}).get("residual_drift_item6") or {})
+    h_ft = float(cfg.get("height_ft", 240)); lim = float(cfg.get("limit", 0.015)); apply = bool(cfg.get("apply", True))
+    hn_ft = hn_in / 12.0
+    if not apply:
+        status, why = "off", "unacceptable_response.residual_drift_item6.apply = false: not counted (disclosed)"
+    elif hn_ft <= h_ft:
+        status, why = "not_applicable", "h_n %.0f ft <= %.0f ft" % (hn_ft, h_ft)
+    else:
+        status, why = "evaluated", "h_n %.0f ft > %.0f ft: record residual storey drift vs %.3f h_sx" % (hn_ft, h_ft, lim)
+    return dict(status=status, why=why, limit=lim, height_ft=h_ft)
+
+
+def _item6_flags(it, r):
+    if it["status"] != "evaluated":
+        return []
+    res = [_f(x) for x in (r.get("residual_drift") or [])]
+    res = [(x, i) for i, x in enumerate(res) if x is not None]
+    if not res:
+        return []
+    x, i = max(res)
+    return ["residual storey drift %.2f%% (storey %d) > %.1f%% h_sx (16.4.1.1 item 6)" % (100 * x, i + 1, 100 * it["limit"])] \
+        if _AR.ratio_ok(x, it["limit"]) is False else []
+
+
+def _item_summary(it, per, clause):
+    tag = "(%s)" % clause
+    n = sum(1 for p in per if any(tag in f for f in p["flags"]))
+    return dict(clause="ASCE 7-22 " + clause, status=it["status"], basis=it["why"], n_records=n)
 
 
 def suite_checks(gm, ch16):
