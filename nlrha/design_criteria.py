@@ -58,6 +58,29 @@ def _torsion_basis(g, pkg, ch16):
         if len(pl) > 1 else (" -- REQUIRED but not run: the verdict is INCOMPLETE" if plan.get("required") else "")))
 
 
+def member_materials(pkg, prm, limit=8):
+    """F7 (integration 2026-12): the per-member materials of the package (B5 material map: parameter-file material_map,
+    else the HR package's cfg['materials'] records) for the criteria document's material row; '' when every member
+    takes the hinge_params `material` (previous behaviour). Reads the records only -- nothing is computed here."""
+    from pushover import material_map as MM
+    view = dict(prm or {}); view.pop("_material_pkg", None); view["_material_used"] = {}
+    try:
+        MM.attach(view, pkg)
+        for t, row in sorted((getattr(pkg, "schedule", None) or {}).items(), key=lambda kv: str(kv[0])):
+            sec = (row or {}).get("section")
+            if sec:
+                MM.lookup(view, sec, t)
+    except Exception as ex:                                       # noqa: BLE001
+        return "per-member material not read (%s)" % ex
+    used = MM.census(view)["used"]
+    if not used:
+        return ""
+    items = sorted(used.items())
+    txt = "; ".join("%s %s Fy %s x Ry %s" % (k, v.get("grade") or "", ("%g" % v["Fy"]) if v.get("Fy") is not None else "default",
+                                            ("%g" % v["Ry"]) if v.get("Ry") is not None else "default") for k, v in items[:limit])
+    return "per-member material (B5 material map, %d section(s)): %s%s" % (len(items), txt, " ..." if len(items) > limit else "")
+
+
 def gather(job, params_path=None, risk_category=None, ch16_path=None):
     """Everything the document reads, with a source for each item."""
     from pushover import package_reader as PR, hinge_models as HM
@@ -348,6 +371,7 @@ def content(g, project=None, engineer=None, reviewer=None):
     if bf.get("modifier_checks"):
         adj += "; checks: " + _readable(bf.get("modifier_checks"))
     mat = prm.get("material") or {}
+    mm_txt = member_materials(g.get("pkg"), prm)                     # F7: the members' own grades (B5)
     u = _used(g)                                                     # NL-R2-05: what the run actually built
     deg_txt, deg_src = _degradation_row(g, u)
     pz_mode = (u["nls"] or u["pos"] or {}).get("panel_zone_mode") or (prm.get("panel_zones") or {}).get("mode", "rigid")
@@ -357,9 +381,10 @@ def content(g, project=None, engineer=None, reviewer=None):
     nl_damp = ((g["nl"] or {}).get("ch16") or {}).get("damping") or ch16["damping"]
     s.t([["Aspect", "Criterion adopted", "Source / clause"],
          ["Model", "three-dimensional model of the package (nodes, elements, diaphragms and masses replayed from model_opensees.py); hysteretic behaviour per AISC 342 component models", ch16["modeling"]["clause"]],
-         ["Expected material", "F_ye = R_y F_y = %s x %s ksi%s%s" % (mat.get("Ry_expected"), mat.get("Fy_ksi"), (" (grade %s)" % mat["active_grade"]) if mat.get("active_grade") else "",
-                                                                  ("; braces %s x %s ksi" % (br.get("Ry_expected"), br.get("Fy_ksi"))) if (u["n_brace"] and br.get("Fy_ksi")) else ""),
-          "component parameters material.Fy_ksi / Ry_expected (AISC 342 A5.2)"],
+         ["Expected material", "F_ye = R_y F_y = %s x %s ksi%s%s%s" % (mat.get("Ry_expected"), mat.get("Fy_ksi"), (" (grade %s)" % mat["active_grade"]) if mat.get("active_grade") else "",
+                                                                  ("; braces %s x %s ksi" % (br.get("Ry_expected"), br.get("Fy_ksi"))) if (u["n_brace"] and br.get("Fy_ksi")) else "",
+                                                                  ("; " + mm_txt) if mm_txt else ""),
+          "component parameters material.Fy_ksi / Ry_expected (AISC 342 A5.2)%s" % ("; material_map / HR package cfg['materials'] (B5)" if mm_txt else "")],
          ["Beam hinges", _hinge_row(bf, u, "beam") if u["n_beam"] else "no beams in the package schedule", "AISC 342 Table C5.5 / C2.2"],
          ["Adjustments to beam hinges", adj, "AISC 342 C5.4a.1.a.1"],
          ["Column hinges", (_hinge_row(cf, u, "col") + _minor_axis_text(cf, u)) if u["n_col"] else "no columns in the package schedule",

@@ -147,13 +147,22 @@ def _column_info(pkg, hinges, stats, PG=None, prm=None):
         modelled = dict(major=("fibre" if fibre else ("hinge" if maj_ends else "elastic")),
                         minor=("fibre" if fibre else ("hinge" if min_ends else "elastic")))
         try:                                                        # proxy strengths, only to pick the concurrent instants
-            from pushover import sections_db as SDB
-            pp = SDB.props(sec); Fye = float(((prm or {}).get("material") or {}).get("Fy_ksi", 50.0)) * float(((prm or {}).get("material") or {}).get("Ry_expected", 1.1))
-            proxy = (pp["A"] * Fye, pp["Zx"] * Fye, pp["Zy"] * Fye)
+            proxy = proxy_strengths(sec, c, prm)
         except Exception:                                           # noqa: BLE001
             proxy = None
         out[c] = dict(ti=c, tj=tj, maj=maj, mnr=mnr, hinged_ends=sorted(ends), flexure=dict(major=cls, minor=cls, modelled=modelled), proxy=proxy)
     return out
+
+
+def proxy_strengths(sec, tag, prm):
+    """(A Fye, Zx Fye, Zy Fye) of a column, only to pick the concurrent force instants. F7 (integration 2026-12): Fye of
+    the member's own material (B5 material map: parameter-file material_map, else the HR package records, else
+    hinge_params `material` as before) instead of the single hinge_params W-shape Fy x Ry for every column."""
+    from pushover import sections_db as SDB, material_map as MM
+    pp = SDB.props(sec)
+    Fy, Ry, _src = MM.w_material(prm or {}, sec, tag)
+    Fye = float(Fy) * float(Ry)
+    return (pp["A"] * Fye, pp["Zx"] * Fye, pp["Zy"] * Fye)
 
 
 def _column_forces(ci):

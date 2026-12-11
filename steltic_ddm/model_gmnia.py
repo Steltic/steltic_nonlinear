@@ -954,7 +954,10 @@ class GMNIAModel:
                     n_bare += 1
                 else:
                     n_hr += 1
-                prm = {"panel_zones": {"material": mat_kind, "doubler_t_in": t}, "material": {"Fy_ksi": self.Fy}}
+                # integration 2026-12 (B5 x B21): the column's own nominal Fy through the model's material map, as the NSP
+                # panel zones do (hinge_models.panel_zone_props -> material_map.resolve); the model Fy where none is mapped
+                prm = dict(self._mm or {})
+                prm.update(panel_zones={"material": mat_kind, "doubler_t_in": t}, material={"Fy_ksi": self.Fy, "Ry_expected": 1.0})
                 spec = HM.panel_zone_spec(nj, dof, info["col_section"], info["beam_sections"], prm)
                 mt = self._next_spring_mat()
                 if self.elastic:                                   # elastic builds (gate): the spring's initial stiffness
