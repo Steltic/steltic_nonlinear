@@ -128,19 +128,33 @@ HSS_MATERIALS = {
 }
 
 
-def hss_material(section) -> dict | None:
-    """Default material of an HSS / pipe label by shape type (HSS_MATERIALS): dict(Fy, Ry, Fye, spec, kind); None for
-    other shapes."""
+def hss_material(section, prm=None, tag=None) -> dict | None:
+    """Material of an HSS / pipe / built-up box label: dict(Fy, Ry, Fye, spec, kind[, built_up][, mapped]); None for
+    other shapes. B5 (scope fix 2026-12): with `prm`, the per-section material map (pushover.material_map: parameter
+    file by tag / label, then the grades the HR package records) comes first and the result carries mapped=True; without
+    a mapped entry, the defaults by shape type (HSS_MATERIALS; built-up box builtup_box.MATERIAL, A572 Gr. 50) as
+    before."""
     g = parse_hss_label(section)
     if not g:
         return None
-    if g.get("built_up"):                                 # NL-R2-37: A572 Gr. 50 plates, not A500
+    if g.get("built_up"):                                 # NL-R2-37: A572 Gr. 50 plates, not A500 (fallback, see B5)
         from . import builtup_box as BB
         m = dict(BB.MATERIAL)
-        m.update(kind=g["kind"], built_up=True, Fye=m["Fy"] * m["Ry"])
-        return m
-    m = dict(HSS_MATERIALS[g["kind"]])
-    m.update(kind=g["kind"], Fye=m["Fy"] * m["Ry"])
+        m.update(kind=g["kind"], built_up=True)
+    else:
+        m = dict(HSS_MATERIALS[g["kind"]])
+        m.update(kind=g["kind"])
+    if prm is not None:
+        from . import material_map as MM
+        mm = MM.lookup(prm, section, tag)
+        if mm:
+            m.update(Fy=mm["Fy"] if mm["Fy"] is not None else m["Fy"], Ry=mm["Ry"] if mm["Ry"] is not None else m["Ry"],
+                     spec=mm["spec"], mapped=True, grade=mm["grade"], flags=list(mm["flags"]))
+        elif g.get("built_up"):                           # B5: disclosed -- the fallback grade, not a recorded one
+            fb = prm.setdefault("_material_box_fallback", [])
+            if str(section).upper() not in fb:
+                fb.append(str(section).upper())
+    m["Fye"] = m["Fy"] * m["Ry"]
     return m
 
 

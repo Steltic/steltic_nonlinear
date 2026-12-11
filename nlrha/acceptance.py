@@ -121,10 +121,22 @@ def column_Mn(section, Lb_in, Fy=50.0, Cb=1.0):
     return Mnx, Mpy, notes
 
 
-def _material(prm):
+def _material(prm, section=None, tag=None, pkg=None):
+    """(Fy, Ry) of a member. B5 (scope fix 2026-12): the per-section material map first (pushover.material_map: parameter
+    file by tag / label, then the grades the HR package records), then HSS / pipe / built-up box by shape type
+    (sections_db.hss_material), then hinge_params `material` (the only source before B5)."""
     mt = (prm or {}).get("material") or {}
     Fy = float(mt.get("Fy_ksi", 50.0)); Ry = float(mt.get("Ry_expected", 1.1))
-    return Fy, Ry
+    if section is None or not isinstance(prm, dict):
+        return Fy, Ry
+    from pushover import material_map as MM
+    if pkg is not None:
+        MM.attach(prm, pkg)
+    hm = SDB.hss_material(section, prm=prm, tag=tag)
+    if hm:
+        return float(hm["Fy"]), float(hm["Ry"])
+    Fy2, Ry2, _src = MM.resolve(prm, section, tag, Fy, Ry)
+    return float(Fy2), float(Ry2)
 
 
 INTERACTION_MODES = ("informative", "verdict")
@@ -328,7 +340,7 @@ def _column_caps(pkg, c, prm, phi_col, B):
     sec = pkg.schedule.get(c, {}).get("section"); e = next(e for e in pkg.model.elements if e["tag"] == c)
     p1, p2 = pkg.model.nodes[e["n1"]], pkg.model.nodes[e["n2"]]
     L = math.dist(p1, p2)
-    Fy, Ry = _material(prm)
+    Fy, Ry = _material(prm, sec, c, pkg)                          # B5: the member's own material
     dl = design_column_lengths(pkg, sec, p1[2], p2[2], L)          # NL-R2-25: the design's per-axis bracing
     if dl:
         Pn, KLr = column_Pn(sec, L, Fy=Fy, Lcx=dl["Lcx"], Lcy=dl["Lcy"])
@@ -1001,9 +1013,12 @@ def ebf_brace_capacity(section, Lc_in, prm, phi=0.9, B=1.0):
     case 6 limit 1.40 sqrt(E/Fy); a slender wall (E7 not applied) is flagged."""
     ba = (prm or {}).get("brace_axial") or {}
     Fy = float(ba.get("Fy_ksi", 50.0))
-    hm = SDB.hss_material(section)
-    if hm and hm["kind"] != "rect":                      # review D3: round HSS 46 ksi / pipe 35 ksi
+    hm = SDB.hss_material(section, prm=prm)              # B5: mapped grade first (by section label)
+    if hm and (hm.get("mapped") or hm["kind"] != "rect"):   # review D3: round HSS 46 ksi / pipe 35 ksi
         Fy = hm["Fy"]
+    elif not hm:
+        from pushover import material_map as MM
+        Fy = float(MM.resolve(prm, section, None, Fy, 1.0)[0])
     Pn, KLr = column_Pn(section, Lc_in, Fy=Fy)
     A = SDB.props(section)["A"]
     notes = []

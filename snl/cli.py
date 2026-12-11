@@ -166,7 +166,7 @@ def cmd_run(a):
             if not env.get("STELTIC_ENGINE_DIR"):
                 status["steps"][s] = dict(returncode=None, skipped="STELTIC_ENGINE_DIR / --steltic-engine not set (the DDM regenerates the load combinations with Steltic's design_pipeline)")
                 print("!! ddm skipped:", status["steps"][s]["skipped"]); continue
-            cmd = [py, "-m", "steltic_ddm", "run", job, "--workers", str(a.parallel)] + (["--no-block"] if a.no_block else [])
+            cmd = [py, "-m", "steltic_ddm", "run", job, "--workers", str(a.parallel)] + (["--no-block"] if a.no_block else []) + params   # B5: material_map
             if a.risk_category: cmd += ["--risk-category", a.risk_category]
         status["steps"][s] = _run(cmd, log, env=env)
         _ne = status["steps"][s].get("not_evaluated")

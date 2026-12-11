@@ -39,6 +39,7 @@ The push re-issues analysis objects only when they change (StaticAnalysis, NL-11
 from __future__ import annotations
 import math, time
 import openseespy.opensees as ops
+from . import material_map as MM
 from . import hinge_models as HM
 from . import sections_db as SDB
 from . import rbs_remesh as RBS
@@ -751,14 +752,20 @@ def build_brace(pkg, e, sec, prm, mat, hinges, stats, ctx):
     if ebf_brace_force_controlled(pkg, ctx, prm, e):             # NL-R2-22: EBF brace = force-controlled, elastic
         return _build_ebf_brace(pkg, e, sec, prm, mat, stats, ctx, p1, p2, L)
     Lc, lc_src = brace_Lc(pkg, ctx, prm, e, L)                   # NL-R2-19: the design's buckling length
-    spec = HM.brace_spec(sec, L, prm, Lc_in=Lc)
+    spec = HM.brace_spec(sec, L, prm, Lc_in=Lc, tag=e["tag"])                # B5: per-member material
     _note(stats, "buckling braces: buckling length from %s" % lc_src.split(" x ")[0] if " x " in lc_src else "buckling braces: " + lc_src)
     if HM.brace_element_form(prm) == "physical_theory":
-        if str(sec).upper().startswith("HSS") and HM._hss_outside_and_tdes(sec)[0]:
+        ok, shape, why = HM.brace_physical_theory_support(sec, prm)     # B9: rectangular / round HSS, pipe, W
+        if ok:
             mat = _build_physical_theory_brace(pkg, e, sec, prm, spec, L, p1, p2, mat, hinges, stats, ctx)
             stats["brace_nonlinear"] += 1
+            if shape != "rect":
+                stats["brace_physical_theory_%s" % shape] = stats.get("brace_physical_theory_%s" % shape, 0) + 1
             return mat
-        _note(stats, "physical-theory brace needs a rectangular HSS; %s kept as Hysteretic truss (no cyclic degradation)" % sec)
+        stats["brace_truss_not_physical"] = stats.get("brace_truss_not_physical", 0) + 1
+        _note(stats, "physical-theory brace not built for %s (%s): kept as Hysteretic truss on the Table C3.4 backbone -- no "
+                     "cyclic degradation and no fracture for this brace (ASCE 7-22 16.3.1 degradation NOT modelled for it)"
+              % (sec, why))
     mat += 1; HM.make_brace_material(mat, spec, prm)
     ops.element("corotTruss", e["tag"], e["n1"], e["n2"], spec.A, mat)
     hinges[e["tag"]] = _brace_hinge(e, sec, p1, p2, spec, mat, E_KSI_AL(spec))
@@ -922,6 +929,9 @@ def _pt_unit(tag, c, gA, pA, gB, pB, eA, eB, sign, w, cam, nseg, st, tr, tr_rigi
                     c["A"], 29000.0, 11200.0, 1.0e5, 1.0e5, 1.0e5, tr_rigid)   # gusset zone: brace EA (axial
                                                                               # stiffness as in the HR model), rigid in bending
     def pin(n_frame, n_chain):
+        # B9: with brace_axial.physical_theory.gusset.mode = "springs" the pin also carries the gusset's out-of-plane
+        # rotational stiffness c["K_gusset"] on its local dir 6 (rotation about local z: local y = yv is the out-of-plane
+        # direction, so this is the rotation of out-of-plane buckling); in-plane bending (dir 5) stays released.
         # NL-R2-20 (R5): pin springs scaled to the brace -- pin_factor x E A / L_clear on the translations, 100 x that on
         # torsion -- instead of the global RIGID_T / RIGID_R (1e9 / 1e11). Next to a buckled chain whose lateral stiffness
         # is ~0, the 1e9 penalty made the effective tangent numerically singular (Ex24 Gilroy #3: one Newton
@@ -931,8 +941,14 @@ def _pt_unit(tag, c, gA, pA, gB, pB, eA, eB, sign, w, cam, nseg, st, tr, tr_rigi
         mt, mr = PT_PINMAT_BASE + tag * 10 + 2 * c["z"] - 1, PT_PINMAT_BASE + tag * 10 + 2 * c["z"]
         ops.uniaxialMaterial("Elastic", mt, kt); ops.uniaxialMaterial("Elastic", mr, 100.0 * kt)
         c.setdefault("pin_k", []).append(kt)
-        ops.element("zeroLength", PT_ZL_BASE + tag * 100 + c["z"], n_frame, n_chain, "-mat", mt, mt, mt, mr, "-dir", 1, 2, 3, 4,
-                    "-orient", *ax, *yv)                        # translations + torsion; bending released
+        if c.get("K_gusset"):
+            mg = PT_PINMAT_BASE + tag * 10 + 4 + c["z"]           # same 10-tag block as the pin springs (z <= 2 -> 5, 6)
+            ops.uniaxialMaterial("Elastic", mg, float(c["K_gusset"]))
+            ops.element("zeroLength", PT_ZL_BASE + tag * 100 + c["z"], n_frame, n_chain, "-mat", mt, mt, mt, mr, mg,
+                        "-dir", 1, 2, 3, 4, 6, "-orient", *ax, *yv)   # + gusset out-of-plane rotational spring
+        else:
+            ops.element("zeroLength", PT_ZL_BASE + tag * 100 + c["z"], n_frame, n_chain, "-mat", mt, mt, mt, mr, "-dir", 1, 2, 3, 4,
+                        "-orient", *ax, *yv)                    # translations + torsion; bending released
     startA = gA
     if eA > 1e-6:
         startA = new_node(pt(eA)); rigid(gA, startA)
@@ -995,8 +1011,16 @@ def _build_physical_theory_brace(pkg, e, sec, prm, spec, L, p1, p2, mat, hinges,
     key = (str(sec).upper(), round(spec.Fye_ksi, 3), round(fp["eps0"], 5), fp["m"])
     if key not in ctx["pt_secs"]:
         st = PT_SEC_BASE + len(ctx["pt_secs"]) + 1
-        bld.hss_rect(st, str(sec).upper(), n_per_side=8, n_thick=2, residual="none",
-                     material=dict(kind="Steel02", Fy=spec.Fye_ksi, b=fp["b"], R0=fp["R0"], fatigue=(fp["eps0"], fp["m"])))
+        fmat = dict(kind="Steel02", Fy=spec.Fye_ksi, b=fp["b"], R0=fp["R0"], fatigue=(fp["eps0"], fp["m"]))
+        shape = fp.get("shape", "rect")
+        if shape in ("round", "pipe"):                           # B9: ring matching the tabulated A and I
+            bld.hss_round(st, str(sec).upper(), n_circ=16, n_thick=2, material=fmat)
+        elif shape == "W":
+            # B9: depth along local y, flange width along local z (= the out-of-plane camber direction w): the camber
+            # bends the W about its WEAK axis, out of the frame plane (web assumed in the frame plane -- disclosed)
+            bld.w_shape(st, str(sec).upper(), axis="y", nf_flange=(8, 2), nf_web=(8, 1), residual="none", material=fmat)
+        else:
+            bld.hss_rect(st, str(sec).upper(), n_per_side=8, n_thick=2, residual="none", material=fmat)
         ops.beamIntegration("Lobatto", st, st, max(3, fp["nip"]))
         ctx["pt_secs"][key] = st
     st = ctx["pt_secs"][key]
@@ -1019,6 +1043,11 @@ def _build_physical_theory_brace(pkg, e, sec, prm, spec, L, p1, p2, mat, hinges,
     cr = g["cross"].get(tag)
     ptp = (prm.get("brace_axial") or {}).get("physical_theory") or {}
     c = dict(n=0, e=0, z=0, s=0, A=A_in2, pin_factor=float(ptp.get("pin_stiffness_factor", 1000.0)))
+    K_g, g_basis = HM.gusset_spring(sec, tag, prm)                # B9: gusset out-of-plane springs (default OFF)
+    if K_g:
+        c["K_gusset"] = K_g
+        stats["brace_gusset_springs"] = stats.get("brace_gusset_springs", 0) + 1
+    _note(stats, "physical-theory braces: " + g_basis)
     units = []                                                    # NL-R2-20 (round 4): what a through-fracture removes
 
     def unit(gA, pA, gB, pB, eA, eB, sign, pinA, pinB):
@@ -1067,6 +1096,9 @@ def _build_physical_theory_brace(pkg, e, sec, prm, spec, L, p1, p2, mat, hinges,
     stats.setdefault("pt_geometry", []).append(geom + "; pin springs %s kip/in" % "/".join("%.3g" % k for k in c.get("pin_k", [])))
     for f in fp["flags"]:
         _note(stats, "physical-theory brace %s: %s" % (sec, f))
+    if fp.get("shape") == "W":
+        _note(stats, "physical-theory W braces: web taken in the frame plane, camber and buckling out of plane about the weak "
+                     "axis (B9; the HR model's brace orientation is not read)")
     return mat
 
 
@@ -1080,7 +1112,7 @@ def build_link_imk(pkg, e, sec, prm, mat, hinges, stats, ctx, beam_side=None):
     registered as kind 'beam' with section '<sec> link'."""
     m = pkg.model
     tag = e["tag"]; p1, p2 = m.nodes[e["n1"]], m.nodes[e["n2"]]; _, L = _dir_vec(p1, p2)
-    shear, flex, info = HM.link_specs(sec, L, prm)
+    shear, flex, info = HM.link_specs(sec, L, prm, tag=e["tag"])
     sn = HN_BASE + tag * 10 + LINK_END
     ops.node(sn, *p1)
     mat += 1; HM.make_link_shear_material(mat, shear, prm)
@@ -1127,7 +1159,7 @@ def link_shear_spring(e, p1, p2, sec, prm, mat, hinges, stats, tiny=None):
     the fibre chain from s to n2 (flexural yielding is distributed in the fibres)."""
     tag = e["tag"]
     L = math.dist(p1, p2)
-    shear, flex, info = HM.link_specs(sec, L, prm)
+    shear, flex, info = HM.link_specs(sec, L, prm, tag=e["tag"])
     sn = HN_BASE + tag * 10 + LINK_END
     ops.node(sn, *p1)
     if tiny:
@@ -1225,6 +1257,9 @@ def fibre_strength_loss_sources(stats, n_buckling=None):
 
 def finish_stats(stats, ctx, prm, plasticity):
     """Census + degradation disclosure common to both builders (NL-02 / NL-03 / NL-10)."""
+    for w in MM.disclosure_lines(prm):   # B5: per-section material census
+        _note(stats, w)
+    stats["materials"] = MM.census(prm)
     links = ctx.get("links") or {}
     stats["link_census"] = HM.link_census_summary(links)
     for n in ctx.get("link_notes") or []:                       # NL-R2-13: brace-point beam segments kept as beams
@@ -1268,6 +1303,9 @@ def finish_stats(stats, ctx, prm, plasticity):
         deg["braces"] = ("physical-theory fibre braces with Steel02 + Fatigue: buckling, cyclic degradation and low-cycle-fatigue "
                          "fracture (%d braces)" % stats.get("brace_physical_theory", 0)) if stats.get("brace_physical_theory") else \
             "Hysteretic truss on the Table C3.4 backbone: in-cycle post-buckling loss only, NO cyclic degradation (damage = 0)"
+        if stats.get("brace_physical_theory") and stats.get("brace_truss_not_physical"):     # B9: mixed brace models
+            deg["braces"] += ("; %d other brace(s) kept as Hysteretic trusses on the Table C3.4 backbone (no cyclic degradation, no "
+                              "fracture) -- see the model warnings for the shape and the reason" % stats["brace_truss_not_physical"])
     if stats.get("brb"):
         deg["brb"] = ("BRB (%d): no cyclic degradation modelled -- AISC 342-22 Commentary E3: BRBs 'are expected to withstand significant "
                       "inelastic deformations without strength or stiffness degradation'; strength is lost beyond b (Table C3.3)" % stats["brb"])
@@ -1293,6 +1331,7 @@ def build_nonlinear(pkg, prm, PG, verbose=True, member_nseg=None, plasticity=Non
     if why:
         raise HM.UnsupportedSystem("NOT EVALUATED -- " + why)
     prm.setdefault("_system", getattr(pkg.basis, "system", None) or "")   # web case of AISC 341-22 Table D1.1b (params_schema)
+    MM.attach(prm, pkg)                                          # B5: grades the HR package records (cfg['materials'])
     num = prm.get("numerics") or {}
     if plasticity is None:
         # CLI/env overrides hinge_params numerics (product ladder may force imk).
@@ -1402,10 +1441,10 @@ def build_nonlinear(pkg, prm, PG, verbose=True, member_nseg=None, plasticity=Non
         hinge_i = relz not in (1, 3); hinge_j = relz not in (2, 3)
         prm_m = prm
         if kind == "col":
-            spec = HM.column_hinge(sec, L, PG.get(e["tag"], 0.0), prm)
+            spec = HM.column_hinge(sec, L, PG.get(e["tag"], 0.0), prm, tag=e["tag"])      # B5: per-member material
         else:                                               # per-beam RBS cut and Lb from the package (NL-07)
             prm_m, binfo = beam_params_for(pkg, prm, sec, fr=any(fr_column_ends(pkg, e)))
-            spec = HM.beam_hinge(sec, L, prm_m)
+            spec = HM.beam_hinge(sec, L, prm_m, tag=e["tag"])
             for note in binfo.get("notes", ()):
                 if note not in stats.setdefault("beam_detail_notes", []):
                     stats["beam_detail_notes"].append(note)
@@ -1424,7 +1463,7 @@ def build_nonlinear(pkg, prm, PG, verbose=True, member_nseg=None, plasticity=Non
         # (-releasey); a minor-axis release at an end means no minor spring there.
         spec_mn, mn_i, mn_j, mslot = None, False, False, None
         if kind == "col" and not spec.force_controlled:
-            spec_mn = HM.column_hinge_minor(sec, L, PG.get(e["tag"], 0.0), prm, major=spec)
+            spec_mn = HM.column_hinge_minor(sec, L, PG.get(e["tag"], 0.0), prm, major=spec, tag=e["tag"])
             if spec_mn is not None:
                 mslot = "Iy" if slot == "Iz" else "Iz"
                 mflag = "-releasey" if mslot == "Iy" else "-releasez"

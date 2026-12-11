@@ -33,6 +33,7 @@ import math
 import openseespy.opensees as ops
 from . import hinge_models as HM
 from . import sections_db as SDB
+from . import material_map as MM
 from .nonlinear_model import (
     E_KSI_AL, MAT_BASE, RIGID_T, RIGID_R,
     member_kind, strong_I_slot, strong_rot_dof, _dir_vec, beam_params_for, fr_column_ends,
@@ -70,7 +71,7 @@ def rbs_cut_depth(x, b, c):
     return max(0.0, c - (R - math.sqrt(max(R * R - x * x, 0.0))))
 
 
-def _w_reduced(builder, secTag, label, cut, nf_flange, nf_web, residual):
+def _w_reduced(builder, secTag, label, cut, nf_flange, nf_web, residual, Fy=None):
     """Fibre W section (depth along local z, beam orientation) with both flanges trimmed by `cut` at each tip
     (flange width bf - 2 cut). Same fibre layout and residual-stress pattern as FiberSectionBuilder.w_shape."""
     from steltic_ddm.sections_fiber import shape, _f, G_KSI
@@ -99,13 +100,13 @@ def _w_reduced(builder, secTag, label, cut, nf_flange, nf_web, residual):
     dz = bfr / nb
     for i in range(nb):
         zc = -bfr / 2 + (i + 0.5) * dz
-        mt = builder._mat(sig_fl(abs(zc) / (bf / 2)))
+        mt = builder._mat(sig_fl(abs(zc) / (bf / 2)), Fy)
         for j in range(nt):
             for sgn in (+1, -1):
                 yc = sgn * (d / 2 - (j + 0.5) * tf / nt)
                 ops.fiber(zc, yc, dz * tf / nt, mt)
     nwy, nwz = nf_web
-    mt = builder._mat(sig_web)
+    mt = builder._mat(sig_web, Fy)
     dy = hw / nwy; dzw = tw / nwz
     for j in range(nwy):
         yc = -hw / 2 + (j + 0.5) * dy
@@ -141,8 +142,9 @@ def build_fibre(pkg, prm, PG, verbose=True, nseg=4, nip=5, nf_flange=(8, 4), nf_
             ops.uniaxialMaterial(*a)
     ops.uniaxialMaterial("Elastic", 1, RIGID_T)
     ops.uniaxialMaterial("Elastic", 2, RIGID_R)
+    MM.attach(prm, pkg)                                          # B5: grades the HR package records (idempotent)
     mt = (prm.get("material") or {})
-    Fy = float(mt.get("Fy_ksi", 50.0)) * float(mt.get("Ry_expected", 1.0))
+    Fy = float(mt.get("Fy_ksi", 50.0)) * float(mt.get("Ry_expected", 1.0))   # default W fibre Fye; mapped grades per member
     builder = FiberSectionBuilder(ops, Fy=Fy, hardening=0.01, residual=residual, elastic=False, mat_tag0=1000)
     # denser fibre grid than default GMNIA (8,2)/(12,1) — probe "finer mesh for plasticity"
     builder_nf = dict(nf_flange=nf_flange, nf_web=nf_web)
@@ -157,8 +159,10 @@ def build_fibre(pkg, prm, PG, verbose=True, nseg=4, nip=5, nf_flange=(8, 4), nf_
     nseg = max(1, int(nseg))
     pin_count = 0
 
-    def _fibre_sec(sec, kind, Fy_hss=None):
-        key = (str(sec).upper(), kind)
+    def _fibre_sec(sec, kind, Fy_hss=None, Fy_w=None):
+        # B5: a W fibre section of a yield stress other than the builder's (mapped grade) is a separate section
+        Fy_w = None if (Fy_w is None or abs(float(Fy_w) - Fy) < 1e-9) else float(Fy_w)
+        key = (str(sec).upper(), kind) if Fy_w is None else (str(sec).upper(), kind, round(Fy_w, 4))
         if key in sec_cache:
             return sec_cache[key]
         tag = FIB_SEC_BASE + len(sec_cache) + 1
@@ -173,7 +177,7 @@ def build_fibre(pkg, prm, PG, verbose=True, nseg=4, nip=5, nf_flange=(8, 4), nf_
             elif lab.upper().startswith(("HSS", "PIPE")):
                 builder.hss_round(tag, lab, Fy=Fy_hss)
             else:
-                builder.w_shape(tag, lab, axis=axis, nf_flange=nf_flange, nf_web=nf_web, residual=residual)
+                builder.w_shape(tag, lab, axis=axis, nf_flange=nf_flange, nf_web=nf_web, residual=residual, Fy=Fy_w)
         except Exception as ex:
             # fallback elastic properties from element if shape missing
             raise RuntimeError("fibre section %s (%s): %s" % (lab, kind, ex))
@@ -182,29 +186,32 @@ def build_fibre(pkg, prm, PG, verbose=True, nseg=4, nip=5, nf_flange=(8, 4), nf_
         stats["fibre_secs"] += 1
         return tag
 
-    def _fibre_sec_cut(sec, cut):
-        """Beam fibre section with the RBS flange trimmed by `cut` (in) at each tip."""
+    def _fibre_sec_cut(sec, cut, Fy_w=None):
+        """Beam fibre section with the RBS flange trimmed by `cut` (in) at each tip (Fy_w: B5 mapped-grade Fye)."""
         if cut <= 1e-3:
-            return _fibre_sec(sec, "beam")
-        key = (str(sec).upper(), "beam", round(cut, 3))
+            return _fibre_sec(sec, "beam", Fy_w=Fy_w)
+        Fy_w = None if (Fy_w is None or abs(float(Fy_w) - Fy) < 1e-9) else float(Fy_w)
+        key = (str(sec).upper(), "beam", round(cut, 3)) if Fy_w is None else (str(sec).upper(), "beam", round(cut, 3), round(Fy_w, 4))
         if key in sec_cache:
             return sec_cache[key]
         tag = FIB_SEC_BASE + len(sec_cache) + 1
-        _w_reduced(builder, tag, str(sec), cut, nf_flange, nf_web, residual)
+        _w_reduced(builder, tag, str(sec), cut, nf_flange, nf_web, residual, Fy=Fy_w)
         sec_cache[key] = tag
         stats["fibre_secs"] += 1
         return tag
 
     rbs_int_cache = {}
 
-    def _rbs_integration(sec, geo):
+    def _rbs_integration(sec, geo, Fy_w=None):
         """UserDefined Lobatto integration over one RBS segment (length b): the section at each point carries
         the circular-cut flange width there, the narrowest (c) at the centre."""
         key = (str(sec).upper(), round(geo["b_in"], 3), round(geo["c_in"], 3))
+        if Fy_w is not None and abs(float(Fy_w) - Fy) >= 1e-9:          # B5: mapped grade
+            key = key + (round(float(Fy_w), 4),)
         if key in rbs_int_cache:
             return rbs_int_cache[key]
         xs, ws = _lobatto01(nip)
-        secs = [_fibre_sec_cut(sec, rbs_cut_depth((x - 0.5) * geo["b_in"], geo["b_in"], geo["c_in"])) for x in xs]
+        secs = [_fibre_sec_cut(sec, rbs_cut_depth((x - 0.5) * geo["b_in"], geo["b_in"], geo["c_in"]), Fy_w=Fy_w) for x in xs]
         tag = FIB_INT_BASE + len(rbs_int_cache) + 1
         ops.beamIntegration("UserDefined", tag, len(xs), *secs, *xs, *ws)
         rbs_int_cache[key] = tag
@@ -270,17 +277,17 @@ def build_fibre(pkg, prm, PG, verbose=True, nseg=4, nip=5, nf_flange=(8, 4), nf_
         dof = strong_rot_dof(pkg, e, kind)
         binfo = None
         if kind == "col":
-            spec = HM.column_hinge(sec, L, PG.get(e["tag"], 0.0), prm)
+            spec = HM.column_hinge(sec, L, PG.get(e["tag"], 0.0), prm, tag=e["tag"])      # B5: per-member material
         elif ctx["links"].get(e["tag"]) and not ctx["links"][e["tag"]].get("skipped"):
             # NL-03 EBF link: its fibre end regions are monitored with the link FLEXURAL acceptance (Table C2.2 row 1,
             # interpolated per the C2.2 footnote -- ~0 for a shear-controlled link), not the C5.5 FR-beam rows; no RBS cut.
             fr_i = fr_j = False
-            spec = HM.link_specs(sec, L, prm)[1]
+            spec = HM.link_specs(sec, L, prm, tag=e["tag"])[1]
         else:
             fr_i, fr_j = fr_column_ends(pkg, e)
             prm_b, binfo = beam_params_for(pkg, prm, sec, fr=(fr_i or fr_j))
             try:
-                spec = HM.beam_hinge(sec, L, prm_b)
+                spec = HM.beam_hinge(sec, L, prm_b, tag=e["tag"])
             except Exception as ex:                     # no backbone for this section: NOT monitored, said loudly
                 spec = None
                 stats.setdefault("unmonitored", []).append(dict(ele=e["tag"], section=sec, kind=kind, why=str(ex)[:160]))
@@ -318,8 +325,16 @@ def build_fibre(pkg, prm, PG, verbose=True, nseg=4, nip=5, nf_flange=(8, 4), nf_
                 end1 = dup
             else:
                 end2 = dup
-        hm = SDB.hss_material(sec)                       # review D3: HSS / pipe Fye by shape type, never the W-shape Fye
-        secTag = _fibre_sec(sec, kind, Fy_hss=((spec.Fye_ksi if spec is not None else hm["Fye"]) if hm else None))
+        hm = SDB.hss_material(sec, prm=prm, tag=e["tag"])   # review D3 / B5: HSS / pipe / box Fye of its own material
+        Fye_w = None
+        if hm:
+            secTag = _fibre_sec(sec, kind, Fy_hss=(spec.Fye_ksi if spec is not None else hm["Fye"]))
+        else:                                            # B5: W / built-up I of a mapped grade -> its own Fye fibres
+            if spec is not None:
+                Fye_w = spec.Fye_ksi
+            else:
+                _fy, _ry, _s = MM.w_material(prm, sec, e["tag"]); Fye_w = _fy * _ry
+            secTag = _fibre_sec(sec, kind, Fy_w=Fye_w)
         # stations along the member: (s0, s1, "full"|"rbs")
         geo = (binfo or {}).get("rbs")
         rbs_i = rbs_j = False
@@ -357,7 +372,7 @@ def build_fibre(pkg, prm, PG, verbose=True, nseg=4, nip=5, nf_flange=(8, 4), nf_
         seg_tags = []
         for si, (s0, s1, kd) in enumerate(segs):
             etag = e["tag"] if si == 0 else (SEG_ELE_BASE + e["tag"] * 100 + si)
-            integ = secTag if kd == "full" else _rbs_integration(sec, geo)
+            integ = secTag if kd == "full" else _rbs_integration(sec, geo, Fy_w=Fye_w)
             ops.element("forceBeamColumn", etag, chain[si], chain[si + 1], e["transf"], integ, "-iter", 20, 1e-8)
             stats["fibre_eles"].append(etag); seg_tags.append(etag)
         if rbs_i or rbs_j:

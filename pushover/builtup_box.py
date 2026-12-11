@@ -10,14 +10,17 @@ Properties use the toolkit's formulas exactly, so the nonlinear models keep the 
 Geometry is reported as a rectangular hollow shape (kind "rect") flagged built_up: the wall is a plate, so the design
 thickness is t itself (no 0.93 A500 factor) and the flat wall width is the clear distance between plates, b = B - 2t
 (AISC 342-22 Table C3.6 defines h for built-up welded sections as the clear distance between flanges).
-Material: four ASTM A572 Gr. 50 plates (the toolkit's design basis), Ry = 1.1 (AISC 341-22 Table A3.2, plates).
+Material (B5, scope fix 2026-12): per section from the material map (pushover.material_map -- the parameter file's
+material_map by tag / label, then the grade the HR package records for the label, e.g. A588 Fy 42 ksi, with Ry from
+AISC 341-22 Table A3.2 (grounded: plan nlfix-model-b-001 q1)). MATERIAL below is only the FALLBACK when neither records
+one: four ASTM A572 Gr. 50 plates (the toolkit's design basis), Ry = 1.1 (Table A3.2, plates), flagged in the census.
 Column hinges take AISC 342-22 Table C3.6 line 4 ("Rectangular HSS and built-up box shapes") with note [e]: the values
 are multiplied by 0.75 for columns with built-up box shapes (hinge_models._hss_column_hinge)."""
 import math
 import re
 
 _RX = re.compile(r"^BOX(\d+(?:\.\d+)?)X(\d+(?:\.\d+)?)$")
-MATERIAL = dict(Fy=50.0, Ry=1.1, spec="ASTM A572 Gr. 50 plate (welded built-up box), AISC 341-22 Table A3.2")
+MATERIAL = dict(Fy=50.0, Ry=1.1, spec="ASTM A572 Gr. 50 plate (welded built-up box), AISC 341-22 Table A3.2")   # B5: fallback only
 NOTE_E = 0.75                     # AISC 342-22 Table C3.6 note [e]
 
 
