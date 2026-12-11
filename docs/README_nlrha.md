@@ -143,6 +143,20 @@ ordinates to the NSP and the NLRHA.
   each, labelled "per record" and "suite mean". `per_record_unacceptable.apply = false` reports the per-record
   exceedances without counting them.
 
+- **Columns with deformation-controlled flexure: AISC 342-22 C3-9 / C3-10 / C3-11 by ruling 7 (final 2026-12-11,
+  default `force_controlled.column_flexure_interaction = "ruling7"`).**
+  - Strengths: M<sub>Cx</sub> is the smaller of M<sub>pcex</sub> at P<sub>UF</sub> (C3-5 / C3-6) and C3-12 / C3-13 on
+    M<sub>CxLTB</sub> / M<sub>CxLB</sub> where those apply. M<sub>Cy</sub> = M<sub>pcey</sub> at P<sub>UF</sub>.
+    m<sub>x</sub> = m<sub>y</sub> = 1.
+  - Demands: P<sub>UF</sub> is the Eq. 16.4-1 compression (16.4-3 under Exception 2); the moments are the analysed
+    concurrent moments.
+  - Judgement: counted on the suite mean at the acceptance precision.
+  - Per-record values are disclosed, not counted: 16.4.1.1 item 3 names force-controlled actions only.
+  - The non-concurrent H1-1-form envelope is informative only.
+  - Interpretive step: the major-axis strength "at P<sub>UF</sub>" is read as M<sub>pcex</sub>.
+  - Options: `"informative"`, the default of runs at 60c97e20 / c86cb29, which scored C3-9 as informative; `"verdict"`,
+    the H1-1 form.
+
 - **16.4.1.1 items 4 and 6 per record (C1-11, C1-12).** A record whose gravity-beam shear-connection rotation (its
   peak storey drift below the beam level) exceeds `gravity_system.connection_rotation_capacity_rad` is an unacceptable
   response; with no capacity supplied item 4 is reported NOT EVALUATED. For h<sub>n</sub> > 240 ft a record whose
