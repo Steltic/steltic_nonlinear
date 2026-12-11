@@ -71,6 +71,14 @@ def cfg_loads(pkg):
         out["sources"]["roof_levels"] = "cfg.py"
     if out["snow_by_level"]:
         out["sources"]["snow_by_level"] = "cfg.py"
+    # B30 (scope fix 2026-12): occupiable roofs (HR static_model.occupied_roof_levels): their roof-bay live load
+    # (cfg Lr_by_level / Lr) is an occupancy live load L, not a roof live load Lr (ASCE 41-23 7.2.3.2)
+    orl = CV.get(cfg, "occupied_roof_levels")
+    try:
+        out["occupied_roof_levels"] = sorted({int(x) for x in (orl.keys() if isinstance(orl, dict) else orl)}) if orl else []
+    except (TypeError, ValueError, AttributeError):
+        out["occupied_roof_levels"] = []
+    out["Lr_by_level"] = CV.num_map(CV.get(cfg, "Lr_by_level"))
     if cfg is None:
         out["sources"]["cfg"] = why
     if out["L_floor"] is None and getattr(pkg.basis, "L_floor_psf", None) is not None:
@@ -109,14 +117,25 @@ def _hull_area(pts):
     return abs(sum(h[i][0] * h[(i + 1) % len(h)][1] - h[(i + 1) % len(h)][0] * h[i][1] for i in range(len(h)))) / 2.0
 
 
+def gravity_excluded_nodes(pkg):
+    """B4 (scope fix 2026-12): nodes that must never take a gravity share -- the rigid-diaphragm masters and every node
+    whose vertical translation is fixed (the HR centre-of-mass node cmtag(k) and the masters are written with
+    fix(0, 0, 1, 1, 1, 0)): a load there goes straight into its support instead of down the columns."""
+    out = {master for _p, master, _s in pkg.model.diaphragms}
+    out.update(t for t, fl in pkg.model.fixes.items() if len(fl) > 2 and int(fl[2]) == 1)
+    return out
+
+
 def level_bays(pkg):
     """Per diaphragm level: dict(k, z, master, slaves, bays=[dict(corners=(n00, n10, n01, n11), x0, x1, y0, y1, area_in2)],
-    grid_nodes, column_nodes)."""
+    grid_nodes, column_nodes). Z-fixed nodes (centre-of-mass nodes) and masters never become grid nodes (B4)."""
     from pushover import nonlinear_model as NM
     nodes = pkg.model.nodes
     cols = _column_nodes(pkg)
+    excl = gravity_excluded_nodes(pkg)
     out = []
     for k, z, master, slaves in NM.levels(pkg):
+        slaves = [n for n in slaves if n not in excl]
         xy = {}
         for n in slaves:
             xy.setdefault((_k(nodes[n][0]), _k(nodes[n][1])), n)
@@ -172,6 +191,7 @@ def tributary(pkg, live_psf=None, roof_live_psf=None):
         above = [b for lb2 in LB[i + 1:] for b in lb2["bays"]] if not top else []
         roof_level = top or (k in rl)
         node_area, node_L0, node_Lr, node_roof = {}, {}, {}, {}
+        bay_list = []                                            # B3: per-bay records for the member-load distribution
         colset = set(lb["column_nodes"])
         floor_in2 = roof_in2 = 0.0
         if lb["bays"]:
@@ -184,6 +204,8 @@ def tributary(pkg, live_psf=None, roof_live_psf=None):
                 else:
                     floor_in2 += b["area_in2"]
                 tgt = [n for n in b["corners"] if n in colset] or list(b["corners"])
+                bay_list.append(dict(b, area_ft2=a_ft2, roof=bool(roof), L0_psf=(0.0 if roof else Lf), Lr_psf=(Lr if roof else 0.0),
+                                     column_corners=tgt))
                 sh = a_ft2 / len(tgt)
                 for n in tgt:
                     node_area[n] = node_area.get(n, 0.0) + sh
@@ -196,7 +218,7 @@ def tributary(pkg, live_psf=None, roof_live_psf=None):
             method = "convex-hull fallback (no orthogonal bays found)"
             pts = [(nodes[n][0], nodes[n][1]) for n in lb["slaves"]]
             a_in2 = _hull_area(pts)
-            tgt = lb["column_nodes"] or lb["slaves"]
+            tgt = lb["column_nodes"] or lb["slaves"]                  # (Z-fixed / master nodes already excluded, B4)
             if roof_level or not any(lb2["slaves"] for lb2 in LB[i + 1:]):
                 roof_in2 = a_in2
             else:
@@ -211,7 +233,7 @@ def tributary(pkg, live_psf=None, roof_live_psf=None):
         out.append(dict(k=k, z=lb["z"], master=lb["master"], slaves=lb["slaves"], area_ft2=(floor_in2 + roof_in2) / 144.0,
                         floor_ft2=floor_in2 / 144.0, roof_ft2=roof_in2 / 144.0, L0_floor_psf=Lf, Lr_psf=Lr,
                         L0_kip=sum(node_L0.values()), Lr_kip=sum(node_Lr.values()), node_area=node_area, node_L0=node_L0, node_Lr=node_Lr, node_roof_ft2=node_roof,
-                        method=method, bays=len(lb["bays"])))
+                        method=method, bays=len(lb["bays"]), bay_list=bay_list))
     return out, info
 
 

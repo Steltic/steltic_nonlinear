@@ -28,16 +28,10 @@ G_IN = 386.4
 
 
 def _apply_gravity(loads):
+    """Scope fix B3/B4: the same gravity stage as the pushover (pushover.nonlinear_model._apply_gravity): nodal loads plus
+    the beam element loads of the 16.3.2 GravityLoads, ten load steps, an equilibrium step, and the reaction check."""
     ops.wipeAnalysis()
-    ops.timeSeries("Linear", 1); ops.pattern("Plain", 1, 1)
-    for n, pz in loads.items():
-        ops.load(n, 0.0, 0.0, pz, 0.0, 0.0, 0.0)
-    ops.constraints("Transformation"); ops.numberer("RCM"); ops.system("UmfPack")
-    ops.test("NormDispIncr", 1e-8, 50, 0); ops.algorithm("Newton")
-    ops.integrator("LoadControl", 0.1); ops.analysis("Static")
-    ok = ops.analyze(10)
-    ops.loadConst("-time", 0.0)
-    return ok
+    return NM._apply_gravity(loads, nsteps=10)
 
 
 def _edge_nodes(pkg):

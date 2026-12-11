@@ -381,26 +381,124 @@ def com_eigvec(lm, master, mode):
     return ux - rz * (lm["yc"] - lm["ym"]), uy + rz * (lm["xc"] - lm["xm"]), rz
 
 
+GRAVITY_NSP_DEFAULTS = dict(
+    # B30 (scope fix 2026-12): ASCE 41-23 7.2.3 (grounded: plan nlfix-model-a-001 q3r1/q4): for NONLINEAR procedures one
+    # gravity case, Eq. (7-3) QG = QD + QL + QS; the 1.1(..) / 0.9 QD pair of Eqs. (7-1)/(7-2) is for linear procedures.
+    multiplier=1.0,            # on QD + QL + QS; 1.1 reproduces the old (linear-procedure) Eq. 7-1 form -- disclosed
+    live_fraction=0.25,        # 7.2.3.2 (q7r1): 25% of the unreduced live load (not less than the actual live load)
+    roof_live=False,           # 7.2.3.2: roof live load not included (occupiable roofs, cfg occupied_roof_levels, are L)
+    snow_threshold_psf=45.0,   # 7.2.3.3 (q7r2): flat roof snow above 45 psf -> 15% of it; at or below -> permitted zero
+    snow_effective_fraction=0.15,
+    snow_at_or_below_threshold="zero",     # "zero" (permitted) | "include" (15% anyway)
+    distribution="members",    # B3: "members" (beam element loads) | "nodal" (bay corners, the old idealisation)
+)
+
+
+def gravity_settings(prm):
+    """The NSP gravity settings: GRAVITY_NSP_DEFAULTS overridden by the params file's gravity_for_pushover block
+    (job-configurable), then SNL_GRAVITY_DISTRIBUTION for the distribution."""
+    import os
+    g = dict(GRAVITY_NSP_DEFAULTS)
+    blk = (prm or {}).get("gravity_for_pushover") or {}
+    for k in GRAVITY_NSP_DEFAULTS:
+        if k in blk and blk[k] is not None:
+            g[k] = blk[k]
+    if os.environ.get("SNL_GRAVITY_DISTRIBUTION"):
+        g["distribution"] = os.environ["SNL_GRAVITY_DISTRIBUTION"]
+    g["distribution"] = "nodal" if str(g["distribution"]).lower() == "nodal" else "members"
+    return g
+
+
+def gravity_expression(g, snow_note=""):
+    m = float(g["multiplier"])
+    head = "QG = %sQD + QL + QS%s" % ("%.3g*(" % m if m != 1.0 else "", ")" if m != 1.0 else "")
+    return ("%s (ASCE 41-23 Eq. 7-3%s); QD = recorded seismic weight of the level; QL = %.3g x unreduced floor live%s; "
+            "QS = %s; distribution: %s"
+            % (head, "" if m == 1.0 else ", x%.3g multiplier (job setting; Eq. 7-3 has none)" % m, float(g["live_fraction"]),
+               " (roof live load included -- job setting)" if g["roof_live"] else " (roof live load excluded, 7.2.3.2)",
+               snow_note or "%.3g x flat roof snow where it exceeds %g psf, else 0" % (float(g["snow_effective_fraction"]), float(g["snow_threshold_psf"])),
+               "beam element loads (two-way bay tributary)" if g["distribution"] == "members" else "nodal at the bay column corners"))
+
+
 def gravity_loads(pkg, prm, verbose=True):
-    """1.1*(QD + 0.25*QL) per level (ASCE 41 7.2.2 form), QD from the recorded seismic mass (D + cladding),
-    QL from cfg L_floor psf x level footprint area; spread equally over that level's column nodes.
-    Returns {node: Pz_kip (negative = down)}, plus a per-level table for the report."""
-    lv = levels(pkg)
-    Lpsf = pkg.basis.L_floor_psf if pkg.basis.L_floor_psf is not None else 50.0
-    Lroof = 20.0
-    table, loads = [], {}
-    for k, z, master, slaves in lv:
-        m = level_mass(pkg, master, slaves)["m"]          # R2 patch: master + CoM node
-        WD = m * G_IN
-        xs = [pkg.model.nodes[n][0] for n in slaves]; ys = [pkg.model.nodes[n][1] for n in slaves]
-        area_ft2 = (max(xs) - min(xs)) * (max(ys) - min(ys)) / 144.0
-        L = (Lroof if k == len(lv) else Lpsf) * area_ft2 / 1000.0
-        QG = 1.1 * (WD + 0.25 * L)
-        per = QG / len(slaves)
-        for n in slaves:
-            loads[n] = loads.get(n, 0.0) - per
-        table.append(dict(level=k, z_in=z, WD_kip=round(WD, 1), QL25_kip=round(0.25 * L, 1), QG_kip=round(QG, 1),
-                          nodes=len(slaves), area_ft2=round(area_ft2)))
+    """NSP gravity QG per ASCE 41-23 Eq. (7-3) (B30), distributed on the beams of the framed floor plate (B3) and
+    never on the diaphragm masters or the Z-fixed centre-of-mass nodes (B4).
+
+    Per level: QD = the recorded seismic mass x g (D + cladding + the cfg's extra mass, as before); QL = live_fraction x
+    the unreduced floor live load of the framed floor bays (nlrha/gravity.py: cfg L_by_level / L_floor; occupiable roof
+    levels, cfg occupied_roof_levels, at their Lr_by_level / Lr as L); roof live load excluded unless roof_live; QS =
+    snow_effective_fraction x the roof snow on the roof bays where the snow exceeds snow_threshold_psf. QD is spread
+    over the bays in proportion to area. A level with no detectable bays falls back to its column nodes (as the NLRHA).
+    Returns (GravityLoads {node: Pz kip, -ve down} + .members, per-level table). The expression actually used is in
+    prm['gravity_for_pushover']['expr_used'] and in every table row."""
+    from nlrha import gravity as GR
+    from . import member_gravity as MG
+    g = gravity_settings(prm)
+    trib, info = GR.tributary(pkg)
+    occ = set(info.get("occupied_roof_levels") or [])
+    lr_by = info.get("Lr_by_level") or {}
+    mult, fL = float(g["multiplier"]), float(g["live_fraction"])
+    lv_all = levels(pkg)
+    excl = MG.gravity_excluded_nodes(pkg)
+    table, dist_levels, snow_notes = [], [], []
+    for lv in trib:
+        k = lv["k"]
+        slaves = [s for (_k, _z, _m, s) in lv_all if _m == lv["master"]][0]
+        WD = level_mass(pkg, lv["master"], slaves)["m"] * G_IN
+        S_psf = float((info.get("snow_by_level") or {}).get(k, info.get("snow") or 0.0) or 0.0)
+        if S_psf > float(g["snow_threshold_psf"]) or (S_psf > 0 and str(g["snow_at_or_below_threshold"]).lower() == "include"):
+            fS = float(g["snow_effective_fraction"])
+        else:
+            fS = 0.0
+        if S_psf > 0:
+            snow_notes.append("L%d %g psf -> %s" % (k, S_psf, "%.3g x S" % fS if fS else "0 (<= %g psf, permitted zero)" % float(g["snow_threshold_psf"])))
+        bays = lv.get("bay_list") or []
+        A = sum(b["area_ft2"] for b in bays)
+        QL = QS = 0.0
+        out_bays = []
+        for b in bays:
+            if b["roof"]:
+                Lr_k = float(lr_by.get(k, b["Lr_psf"]) or 0.0)
+                live = fL * Lr_k * b["area_ft2"] / 1000.0 if (k in occ or g["roof_live"]) else 0.0
+                snow = fS * S_psf * b["area_ft2"] / 1000.0
+            else:
+                live = fL * b["L0_psf"] * b["area_ft2"] / 1000.0
+                snow = 0.0
+            QL += live; QS += snow
+            out_bays.append(dict(b, W_kip=mult * (WD * b["area_ft2"] / A + live + snow)))
+        nodal = {}
+        if not bays:                                            # no orthogonal bays: column nodes (Z-fixed excluded)
+            tgt = [n for n in lv["node_area"] if n not in excl] or [n for n in slaves if n not in excl]
+            Lk = fL * (lv["L0_kip"] + (lv["Lr_kip"] if (k in occ or g["roof_live"]) else 0.0))
+            Sk = fS * S_psf * lv["roof_ft2"] / 1000.0
+            QL, QS = Lk, Sk
+            for n in tgt:
+                nodal[n] = mult * (WD + Lk + Sk) / len(tgt)
+        QG = mult * (WD + QL + QS)
+        dist_levels.append(dict(k=k, z=lv["z"], bays=out_bays, nodal=nodal))
+        table.append(dict(level=k, z_in=lv["z"], WD_kip=round(WD, 1), QL25_kip=round(QL, 1), QS_kip=round(QS, 1),
+                          QG_kip=round(QG, 1), nodes=len(lv["node_area"]) or len(nodal), area_ft2=round(lv["area_ft2"]),
+                          method=lv["method"]))
+    loads = MG.distribute(pkg, dist_levels, mode=g["distribution"])
+    for row, dl in zip(table, dist_levels):
+        row.update(members_kip=round(dl["members_kip"], 1), nodal_kip=round(dl["nodal_kip"], 1),
+                   edge_nodal_kip=round(dl["edge_nodal_kip"], 1))
+    expr = gravity_expression(g, "; ".join(snow_notes))
+    blk = prm.setdefault("gravity_for_pushover", {}) if isinstance(prm, dict) else {}
+    if blk.get("expr") and "1.1" in str(blk.get("expr")) and float(g["multiplier"]) == 1.0:
+        loads.meta["expr_mismatch"] = ("params gravity_for_pushover.expr %r is display text from an older template; the applied "
+                                       "combination is ASCE 41-23 Eq. 7-3 (set multiplier = 1.1 to reproduce the old form)" % blk["expr"])
+        if verbose:
+            print("[gravity] NOTE: " + loads.meta["expr_mismatch"])
+    blk["expr_used"] = expr
+    loads.meta.update(expr=expr, settings=g, table=table)
+    tot = sum(r["QG_kip"] for r in table)
+    if abs(loads.total_kip() - tot) > 1e-3 * max(tot, 1.0):
+        raise RuntimeError("NSP gravity distribution lost load: %.1f kip distributed vs %.1f kip QG" % (loads.total_kip(), tot))
+    if verbose:
+        print("[gravity] %s" % expr)
+        print("[gravity] QG = %.0f kip: %.0f kip as beam element loads, %.0f kip nodal (%.0f kip of it on bay edges without a beam)"
+              % (tot, loads.member_total_kip(), loads.nodal_total_kip(), sum(r["edge_nodal_kip"] for r in table)))
     return loads, table
 
 
@@ -427,35 +525,72 @@ def build_elastic(pkg):
 
 
 def _equal_dofs(m, stats=None):
-    """NL-R2-36: replay the recorded equalDOF ties (pushover.constraints) after the rigid diaphragms."""
+    """NL-R2-36: replay the recorded equalDOF ties (pushover.constraints) after the rigid diaphragms.
+    B10 (scope fix 2026-12): then the recorded rigidLink constraints (a link whose constrained node is already
+    constrained becomes a stiff element, reported), and every model command of model_opensees.py that no rebuild
+    replays is reported as an ERROR in the model warnings (package_reader.unreplayed_errors)."""
     from . import constraints as CN
+    from . import package_reader as PR
     rd = [s for _, _, sl in m.diaphragms for s in sl]
     n, skipped = CN.apply(ops, getattr(m, "equal_dofs", None), rd)
+    cons = set(rd) | {slv for _mst, slv, _d in CN.normalise(getattr(m, "equal_dofs", None))}
+    n_rl, n_conv, rl_msgs = CN.apply_rigid_links(ops, getattr(m, "rigid_links", None), cons, {mst for _, mst, _ in m.diaphragms})
+    errs = PR.unreplayed_errors(m)
     if stats is not None:
         stats["equal_dofs"] = n
-        if skipped:
-            stats.setdefault("model_warnings", []).extend(skipped)
+        stats["rigid_links"] = dict(constraints=n_rl, converted=n_conv)
+        if skipped or rl_msgs or errs:
+            stats.setdefault("model_warnings", []).extend(list(skipped) + list(rl_msgs) + errs)
+    elif errs or rl_msgs:
+        for w in errs + rl_msgs:
+            print("  !! " + w)
     return n, skipped
 
 
 def _apply_gravity(loads, nsteps=10):
+    """Gravity stage (NSP and, through nlrha.run, NLRHA): nodal loads plus the beam element loads of a GravityLoads
+    (B3, pushover.member_gravity), then one zero-increment equilibrium step when element loads are present (a
+    forceBeamColumn's element loads are not in the first-iteration residual). The applied-vs-support reaction check
+    (B4) is recorded in loads.meta['checks']."""
+    from . import member_gravity as MG
     ops.timeSeries("Linear", 1); ops.pattern("Plain", 1, 1)
     for n, pz in loads.items():
         ops.load(n, 0.0, 0.0, pz, 0.0, 0.0, 0.0)
+    mrep = MG.apply_member_loads(ops, loads)
     ops.constraints("Transformation"); ops.numberer("RCM"); ops.system("UmfPack")
     ops.test("NormDispIncr", 1e-8, 50); ops.algorithm("Newton")
     ops.integrator("LoadControl", 1.0 / nsteps); ops.analysis("Static")
     ok = ops.analyze(nsteps)
+    if ok == 0 and getattr(loads, "members", None):
+        ops.integrator("LoadControl", 0.0)
+        ok = ops.analyze(1)
     ops.loadConst("-time", 0.0)
+    if isinstance(loads, MG.GravityLoads) and ok == 0:
+        chk = MG.check_reactions(ops, loads)
+        chk.update(member_elements=mrep["elements"], unmapped_beams=mrep["unmapped"], fallback_nodal_kip=round(mrep["fallback_nodal_kip"], 3))
+        loads.meta.setdefault("checks", []).append(chk)
+        if not chk["ok"] or mrep["unmapped"]:
+            print("  !! gravity check: applied %.1f kip, supports %.1f kip (%.2f%% not at the supports)%s"
+                  % (chk["applied_kip"], chk["support_kip"], chk["lost_pct"],
+                     ("; %d beam(s) not found in the model, loaded at their end nodes" % len(mrep["unmapped"])) if mrep["unmapped"] else ""))
     return ok
 
 
 def column_gravity_axials(pkg, loads):
     """PG (compression positive, kip) for every column element under the pushover gravity load."""
+    from . import member_gravity as MG
     build_elastic(pkg)
     ok = _apply_gravity(loads)
     if ok != 0:
         raise RuntimeError("elastic gravity analysis failed (%d)" % ok)
+    # B4: every kip of gravity must reach the real supports (not a diaphragm master / Z-fixed centre-of-mass node)
+    chk = MG.check_reactions(ops, loads, MG.support_nodes(pkg))
+    if hasattr(loads, "meta"):
+        loads.meta["reaction_check"] = chk
+    if not chk["ok"]:
+        raise RuntimeError("gravity equilibrium check failed: %.1f kip applied, %.1f kip at the supports (%.2f%% lost; reactions "
+                           "at other fixed nodes: %s) -- a load share is going into a non-foundation support"
+                           % (chk["applied_kip"], chk["support_kip"], chk["lost_pct"], dict(list(chk["other_supports"].items())[:6])))
     PG = {}
     for e in pkg.model.elements:
         if "etype" in e or member_kind(pkg, e) != "col":

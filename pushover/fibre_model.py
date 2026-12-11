@@ -219,7 +219,29 @@ def build_fibre(pkg, prm, PG, verbose=True, nseg=4, nip=5, nf_flange=(8, 4), nf_
         ops.element("zeroLength", zl, grid, dup, "-mat", *mats, "-dir", *dirs)
         return zl
 
+    def _pin_local(e, grid, dup, released_slots):
+        """B10 (scope fix 2026-12): a pin oriented on the member's local axes (geomTransf vecxz), releasing the bending
+        rotation about each axis in `released_slots` ("Iy" -> local y = zeroLength dir 5, "Iz" -> local z = dir 6), so a
+        MINOR-axis end release of the package (elasticBeamColumn -releasey / -releasez on the minor slot) is honoured
+        on the fibre path as the native release is on the IMK path."""
+        nonlocal pin_count
+        pin_count += 1
+        p1, p2 = m.nodes[e["n1"]], m.nodes[e["n2"]]
+        L = math.dist(p1, p2)
+        x = [(p2[k] - p1[k]) / L for k in range(3)]
+        v = m.transfs[e["transf"]][1:4]
+        y = [v[1] * x[2] - v[2] * x[1], v[2] * x[0] - v[0] * x[2], v[0] * x[1] - v[1] * x[0]]     # vecxz x local x
+        ny = math.sqrt(sum(c * c for c in y)) or 1.0
+        y = [c / ny for c in y]
+        rel_dofs = {5 if sl == "Iy" else 6 for sl in released_slots}
+        dirs = [d for d in range(1, 7) if d not in rel_dofs]
+        mats = [1 if d <= 3 else 2 for d in dirs]
+        zl = FIB_PIN_ELE + pin_count
+        ops.element("zeroLength", zl, grid, dup, "-mat", *mats, "-dir", *dirs, "-orient", *x, *y)
+        return zl
+
     ctx = element_context(pkg, prm)
+    stats["minor_released_ends"] = 0
     for e in m.elements:
         if "etype" in e:
             kind = member_kind(pkg, e); sec = pkg.schedule.get(e["tag"], {}).get("section")
@@ -275,13 +297,27 @@ def build_fibre(pkg, prm, PG, verbose=True, nseg=4, nip=5, nf_flange=(8, 4), nf_
             link_node = end1
         else:
             link_node = None
-        # major-axis releases -> pin (no rotational continuity); unreleased -> continuous fibre
-        if not hinge_i:
-            end1 = FIB_PIN_NODE + e["tag"] * 10 + 1; ops.node(end1, *p1); ops.mass(end1, *([tiny] * 6))
-            _pin(e["n1"], end1, {dof}); stats["released_ends"] += 1
-        if not hinge_j:
-            end2 = FIB_PIN_NODE + e["tag"] * 10 + 2; ops.node(end2, *p2); ops.mass(end2, *([tiny] * 6))
-            _pin(e["n2"], end2, {dof}); stats["released_ends"] += 1
+        # major-axis releases -> pin (no rotational continuity); unreleased -> continuous fibre.
+        # B10: minor-axis releases (the other I slot's -release flag) -> a locally oriented pin releasing that axis too
+        mslot = "Iz" if slot == "Iy" else "Iy"
+        mflag = "-releasey" if mslot == "Iy" else "-releasez"
+        relm = int(rel[rel.index(mflag) + 1]) if mflag in rel else 0
+        minor_i, minor_j = relm in (1, 3), relm in (2, 3)
+        for end, maj_rel, mn_rel, grid, pxyz in ((1, not hinge_i, minor_i, e["n1"], p1), (2, not hinge_j, minor_j, e["n2"], p2)):
+            if not (maj_rel or mn_rel):
+                continue
+            dup = FIB_PIN_NODE + e["tag"] * 10 + end; ops.node(dup, *pxyz); ops.mass(dup, *([tiny] * 6))
+            if mn_rel:
+                _pin_local(e, grid, dup, ({slot} if maj_rel else set()) | {mslot})
+                stats["minor_released_ends"] += 1
+            else:
+                _pin(grid, dup, {dof})
+            if maj_rel:
+                stats["released_ends"] += 1
+            if end == 1:
+                end1 = dup
+            else:
+                end2 = dup
         hm = SDB.hss_material(sec)                       # review D3: HSS / pipe Fye by shape type, never the W-shape Fye
         secTag = _fibre_sec(sec, kind, Fy_hss=((spec.Fye_ksi if spec is not None else hm["Fye"]) if hm else None))
         # stations along the member: (s0, s1, "full"|"rbs")

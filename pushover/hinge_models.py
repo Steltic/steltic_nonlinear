@@ -151,7 +151,7 @@ def beam_hinge(section: str, L_in: float, prm: dict) -> HingeSpec:
         flags.append("h/tw approximated as (d-2tf)/tw")
     if bp.get("mode") == "fr_connection":
         # AISC 342 Table C5.5 form: a = X(section, span, bracing) <= a_max (rad), b and c absolute; IO/LS/CP as fractions of a / b.
-        # The hinge represents the FR connection + beam end (RBS: plastic section Z_RBS = Zx - 2 c tf (d - tf), AISC 358 Eq. 5.8-4).
+        # The hinge represents the FR connection + beam end (RBS: plastic section Z_RBS = Zx - 2 c tf (d - tf), AISC 358-22 Eq. 5.7-4).
         c_rbs = float(bp.get("rbs_c_in", 0.0)) or float(bp.get("rbs_c_frac_bf", 0.0)) * p["bf"]      # RBS flange cut depth c
         Z = p["Zx"] - 2.0 * c_rbs * p["tf"] * (p["d"] - p["tf"]) if c_rbs > 0 else p["Zx"]
         Lb = L_in / bp["Lb_divisor"] if bp.get("Lb_divisor") else min(L_in, bp["Lb_over_ry"] * p["ry"])
@@ -458,8 +458,18 @@ def modimk_args(h: HingeSpec, K0: float, post_cap_ratio: float = 0.15) -> list:
     drop = h.Mc_over_My - h.c_res
     theta_pc = max(post_cap_ratio * h.a_pl * h.Mc_over_My / max(drop, 1e-3), 1e-3)
     lam = float(getattr(h, "Lambda", 0.0) or 0.0); c = float(getattr(h, "c_det", 1.0) or 1.0)
+    theta_u = imk_theta_u(h, K0)
     return [K0, a_s, a_s, My, -My, lam, lam, lam, lam, c, c, c, c,
-            h.a_pl, h.a_pl, theta_pc, theta_pc, h.c_res, h.c_res, h.b_pl, h.b_pl, 1.0, 1.0]
+            h.a_pl, h.a_pl, theta_pc, theta_pc, h.c_res, h.c_res, theta_u, theta_u, 1.0, 1.0]
+
+
+def imk_theta_u(h: HingeSpec, K0: float) -> float:
+    """B2 (scope fix 2026-12): the ultimate-rotation argument of (Mod)IMKPeakOriented is a TOTAL spring rotation
+    (single-spring probe, jobs/nl-method-summary/fix/evidence/model-a/B2: strength falls to zero at theta_u itself,
+    not at theta_y + theta_u; the OpenSees manual pages, plan nlfix-model-a-001 q1, do not say which). The ASCE 41 /
+    AISC 342 b is a PLASTIC rotation measured from yield, and the monitors read plastic deformation as d - M/K0, so
+    the spring must lose its strength at b + My/K0. Passing b alone (as before) dropped the hinge My/K0 early."""
+    return float(h.b_pl) + float(h.Mpe_kipin) / float(K0)
 
 
 def make_imk_material(tag: int, h: HingeSpec, K0: float, post_cap_ratio: float = 0.15):

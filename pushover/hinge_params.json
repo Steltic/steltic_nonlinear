@@ -240,8 +240,15 @@
     ]
   },
   "gravity_for_pushover": {
-    "expr": "1.1*(QD + 0.25*QL)",
-    "note": "ASCE 41 Sec. 7.2.2 Eq. 7-1 form; QL = 25% of the unreduced design live load. Prototype distributes each level's weight equally to that level's column nodes. Verify clause and factors."
+    "expr": "QG = QD + QL + QS",
+    "multiplier": 1.0,
+    "live_fraction": 0.25,
+    "roof_live": false,
+    "snow_threshold_psf": 45.0,
+    "snow_effective_fraction": 0.15,
+    "snow_at_or_below_threshold": "zero",
+    "distribution": "members",
+    "note": "ASCE 41-23 Sec. 7.2.3 Eq. 7-3 (nonlinear procedures; the 1.1(QD+QL+QS) / 0.9QD pair of Eqs. 7-1/7-2 is for linear procedures); QL = 25% of the unreduced live load, roof live load excluded except occupiable roofs (7.2.3.2); QS = 15% of the flat roof snow where it exceeds 45 psf, else permitted zero (7.2.3.3). Grounded 2026-12-11 (plan nlfix-model-a-001, pdf 108 / printed 61). QD = the level's recorded seismic weight. distribution 'members' = each framed bay on its edge beams (two-way tributary) as element loads; 'nodal' = each bay at its column corners. multiplier 1.1 + roof_live true reproduces the pre-2026-12 linear-procedure form. Diaphragm masters and Z-fixed centre-of-mass nodes never carry a share. The applied expression is printed and reported (expr_used)."
   },
   "nsp": {
     "load_pattern": "first mode shape x mass (ASCE 41 Sec. 7.4.3.2.3)",
