@@ -43,3 +43,31 @@ Owner: Steltic Nonlinear · nlfix-ground. Grounding plan: nlfix-ground-001 (Quer
 - Consoles print computed and judged values; the pushover, NLRHA and DDM reports state the setting when used;
   `nlrha_package.json` verdict carries `acceptance_rounding`, `worst_DC_CP`, `worst_DC_valid`; DDM results
   carry `acceptance_rounding` per combination. A practice setting (option, default OFF), not a spec rule.
+
+### Collect extension for the nsp group (B35, Collect side)
+
+- `snl collect` also reads the `nsp` keys the engine uses: `C1_site_factor_a.{A..F}` (ASCE 41-23 Eq. 7-30
+  where-list) and `Cm_1_2_stories`, `Cm_steel_MF_3plus_stories`, `Cm_steel_CBF_3plus_stories`,
+  `Cm_steel_EBF_3plus_stories`, `Cm_other_3plus_stories` (ASCE 41-23 Table 7-4). Grounded: plan
+  nlfix-ground-001 q3 (Table 7-4 by id; the first hit of an exact lookup can be Table 17-4, refused by B34)
+  and q4 (Eq. 7-30, Sec. 7.4.3.3.2). QFM PDF check: the where-list prints a for A/B, C and D/E/F only (no BC,
+  CD, DE values in Eq. 7-30).
+- The group is EXTENDED: it is kept only when every field passes the quote checks and validation; otherwise the
+  template values stay (the run-time provenance check, area nsp, names them) and it never closes Run analyses.
+  `collect_evidence.json` records `extended.nsp`. The fields not read (hazard levels, Ke fraction, push extent,
+  load pattern, default site class) stay in `unverified`.
+- Not extended: `gravity_for_pushover` (ASCE 41-23 gravity is Sec. 7.2.3 / Eq. 7-3, not 7.2.2 -- QFM
+  correction on nlfix-ground-001 q7; the engine-read keys are being changed by area model-a), BPON Table 2-5
+  (hard-coded in `pushover/performance.py`, not a params key; QFM confirms the structural levels match), and
+  `fema_p695` (FEMA P-695 is not in the local corpus).
+- Effect on results: none when the corpus cells equal the template values (Cm 0.9 / 1.0 and a = 130 / 90 / 60
+  per the PDF check); a different reading would change Cm or C1 and so the NSP target displacement.
+
+### Wording (A23, A24)
+
+- README.md (command list and a new "Grounding" paragraph), skills/Skill_SNL_PACKAGED.md (step 2a),
+  docs/PRODUCT_DEFAULTS.md (grounding and acceptance defaults): `snl collect`, `--no-collect`,
+  `hinge_params_collected.json`, `collect_evidence.json`, `snl revise`, the verified / grounded / unverified
+  states, exactly which groups Collect covers, the agent route as the manual equivalent, the agent-transcription
+  input and `--acceptance-decimals`.
+- A24: `snl review --max-searches` default documented as 0 (no cap), matching `snl/cli.py`.

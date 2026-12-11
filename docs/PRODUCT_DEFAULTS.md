@@ -30,6 +30,24 @@ python -m nlrha run JOB             # ModIMK (imk); early abort OFF (full suite)
 python -m steltic_ddm run JOB       # HR: rigid offsets on; CFS portal: Tier-2 gate
 ```
 
+## Grounding and acceptance defaults (scope fix 2026-12, area ground)
+
+| Setting | Default | Notes |
+|---|---|---|
+| `snl collect` | the hub's pre-run grounding step; covers `material`, `beam_flexure`, `column_flexure`, `brace_axial`; tries `nsp` Cm (ASCE 41-23 Table 7-4) and C1 site factor a (Eq. 7-30) without gating | Everything else is a template value or hard-coded; no run-time comparison with the standard. A passage is used only when its returned id equals the request. |
+| Collect without a model (MOCK) | warns; writes only `hinge_params_collected.partial.json`, `verified: false` | Never a verified file from the Ex22 example values. |
+| `snl collect --transcription / --passages / --print-plan` | off | Agent transcription from a QFM out-file: no model call, same `check_field` and `validate`. |
+| `retrieval_log.md` | Collect appends a dated section | Never overwritten. |
+| `snl run --no-collect` | off | Runs on the placeholders on purpose; the reports say so. |
+| `snl review --max-searches` | 0 = no cap | |
+| `--acceptance-decimals N` | unset = unrounded | Practice setting (half-up at N decimals) for the pushover level verdict, the NLRHA 16.4 suite checks and the DDM φ<sub>s</sub>λ<sub>u</sub> check; disclosed in the reports. |
+
+```bash
+python -m snl collect JOB --print-plan PLAN_ID          # agent route: plan + transcription template
+python -m snl collect JOB --passages engineering_rag/queue/out/PLAN_ID.json --transcription JOB/agent_transcription.json
+python -m snl run JOB --params JOB/hinge_params_collected.json [--acceptance-decimals 2]
+```
+
 ## Explicitly not product defaults
 
 - ConcentratedPlasticity FBC auto-ladder (L1/L2/L3 PERFORM-like climb)
