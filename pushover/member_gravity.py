@@ -32,6 +32,15 @@ happen) gets its load as simple-span reactions at its end nodes, reported. After
 step restores equilibrium: forceBeamColumn element loads are not in the first-iteration residual, so a displacement-
 increment test can otherwise report convergence before the element loads have acted.
 
+RF-20 (Ex8 loop 1, 2026-12-12): OpenSees 3.8.0's elasticBeamColumn with a NATIVE end release (-releasey / -releasez)
+condenses a plain full-length -beamUniform element load, but not a -beamPoint load (nor a partial -beamUniform a/b):
+the released end keeps the full fixed-end moment, which goes into the joint. On the IMK path every pinned gravity beam
+therefore pushed its fixed-end moments into its columns (Ex8 ele 47: 1137 kip-in minor-axis gravity moment at 38 kip;
+0.3 kip-in on the fibre path, which models the pin as a zeroLength). The builders now register every element they
+create with a native release (note_native_release); on such an element the point-load part of the profile is applied
+as the statically equivalent nodal loads of the RELEASED element (fixed-end forces condensed on the released
+rotations), exact for the joint and for any hinge at the other end. The uniform part stays a -beamUniform load.
+
 check_reactions: the vertical reactions at the real supports (fixed nodes that are not diaphragm masters / slaves)
 must equal the applied gravity within 1% (B4) -- column_gravity_axials raises otherwise.
 """
@@ -42,6 +51,90 @@ TOL = 1.0                  # in: geometric tolerance (a node on a beam line / at
 NSLICE = 16                # slices per bay edge for the tributary profile
 NPT_ELASTIC = 8            # slices per element for the non-uniform part of a profile (point loads)
 REACTION_TOL = 0.01        # 1% of the applied gravity
+
+
+# RF-20: elements built with a native moment release, {domain tag: (n1, n2, {"y": code, "z": code})}; cleared by every
+# model build (clear_native_releases) and checked against the element's current end nodes before use.
+NATIVE_RELEASES = {}
+
+
+def clear_native_releases():
+    NATIVE_RELEASES.clear()
+
+
+def note_native_release(tag, n1, n2, rel):
+    """Register an elasticBeamColumn built with `rel` (OpenSees -releasey / -releasez flags, code 1 = I, 2 = J, 3 = both)."""
+    codes = {}
+    rel = list(rel or [])
+    for flag, ax in (("-releasey", "y"), ("-releasez", "z")):
+        if flag in rel:
+            try:
+                c = int(rel[rel.index(flag) + 1])
+            except (ValueError, IndexError):
+                c = 0
+            if c in (1, 2, 3):
+                codes[ax] = c
+    if codes:
+        NATIVE_RELEASES[int(tag)] = (int(n1), int(n2), codes)
+    else:
+        NATIVE_RELEASES.pop(int(tag), None)
+
+
+def native_release(ops, t):
+    """The release codes of domain element t if it was built with a native release and still has those end nodes."""
+    r = NATIVE_RELEASES.get(int(t))
+    if not r:
+        return None
+    try:
+        nodes = list(ops.eleNodes(t))
+    except Exception:                                            # noqa: BLE001
+        return None
+    return r[2] if nodes[:2] == [r[0], r[1]] else None
+
+
+def _condensed_fixed_end(Q, a, L, code):
+    """Fixed-end forces (on the element, in the (v, theta) convention of a load Q in +v at a from end i) of a prismatic
+    Euler-Bernoulli member, condensed on the released end rotations (code 1 = i, 2 = j, 3 = both; 0 = none).
+    Returns [V_i, M_i, V_j, M_j]."""
+    b = L - a
+    q = [-Q * b * b * (3 * a + b) / L ** 3, -Q * a * b * b / L ** 2, -Q * a * a * (a + 3 * b) / L ** 3, Q * a * a * b / L ** 2]
+    K = [[12.0, 6 * L, -12.0, 6 * L], [6 * L, 4 * L * L, -6 * L, 2 * L * L], [-12.0, -6 * L, 12.0, -6 * L], [6 * L, 2 * L * L, -6 * L, 4 * L * L]]
+    r = {1: [1], 2: [3], 3: [1, 3]}.get(code, [])
+    if not r:
+        return q
+    if len(r) == 1:
+        k = r[0]
+        f = q[k] / K[k][k]
+        return [q[m] - K[m][k] * f for m in range(4)]
+    # both rotations released: solve the 2x2 system K_rr x = q_r
+    a11, a12, a21, a22 = K[1][1], K[1][3], K[3][1], K[3][3]
+    det = a11 * a22 - a12 * a21
+    x1 = (a22 * q[1] - a12 * q[3]) / det
+    x3 = (-a21 * q[1] + a11 * q[3]) / det
+    return [q[m] - K[m][1] * x1 - K[m][3] * x3 for m in range(4)]
+
+
+def released_point_nodal(ops, t, Qx, Qy, Qz, xL, codes, xa, ya, za):
+    """RF-20: a point load (local components Qx, Qy, Qz at xL of element t) on an element with native releases, applied
+    as the statically equivalent nodal loads of the released element (ops.load at its two end nodes, global axes)."""
+    n1, n2 = list(ops.eleNodes(t))[:2]
+    c1, c2 = ops.nodeCoord(n1), ops.nodeCoord(n2)
+    L = math.dist(c1, c2)
+    a = min(max(xL, 0.0), 1.0) * L
+    F = {n1: [0.0] * 6, n2: [0.0] * 6}
+    def add(node, vec, val, off):
+        for i in range(3):
+            F[node][off + i] -= val * vec[i]                     # nodal load = - fixed-end force
+    # local y load: bending about local z (release code "z"); (v, theta_z) convention
+    qy = _condensed_fixed_end(Qy, a, L, codes.get("z", 0))
+    add(n1, ya, qy[0], 0); add(n1, za, qy[1], 3); add(n2, ya, qy[2], 0); add(n2, za, qy[3], 3)
+    # local z load: bending about local y (release code "y"); theta_y = -dw/dx, so M_y = -M' of the (w, theta') convention
+    qz = _condensed_fixed_end(Qz, a, L, codes.get("y", 0))
+    add(n1, za, qz[0], 0); add(n1, ya, -qz[1], 3); add(n2, za, qz[2], 0); add(n2, ya, -qz[3], 3)
+    # axial component: lever rule (axial is never released)
+    add(n1, xa, -Qx * (L - a) / L, 0); add(n2, xa, -Qx * a / L, 0)
+    for n, f in F.items():
+        ops.load(n, *f)
 
 
 class GravityLoads(dict):
@@ -241,7 +334,7 @@ def _profile_int(pcs, a, b):
 def apply_member_loads(ops, loads):
     """Apply loads.members as eleLoad on the current domain (call inside an active load pattern). Returns a dict
     (applied_kip, elements, unmapped [tags], fallback_nodal_kip)."""
-    rep = dict(applied_kip=0.0, elements=0, unmapped=[], fallback_nodal_kip=0.0)
+    rep = dict(applied_kip=0.0, elements=0, unmapped=[], fallback_nodal_kip=0.0, released_point_nodal=0)
     if not getattr(loads, "members", None):
         return rep
     idx = _domain_index(ops)
@@ -271,6 +364,14 @@ def apply_member_loads(ops, loads):
             if not (xa and ya and za):
                 raise RuntimeError("element %s (%s): no local axes from eleResponse -- cannot place member gravity" % (t, et))
             fwd = abs(si - a) <= 1e-6                     # element node i at the low-s end
+            rcodes = native_release(ops, t)                # RF-20: native release -> point loads as condensed nodal loads
+
+            def point(P, xL):
+                if rcodes:
+                    released_point_nodal(ops, t, -P * xa[2], -P * ya[2], -P * za[2], xL, rcodes, xa, ya, za)
+                    rep["released_point_nodal"] += 1
+                else:
+                    ops.eleLoad("-ele", t, "-type", "-beamPoint", -P * ya[2], -P * za[2], xL, -P * xa[2])
             W = _profile_int(pcs, a, b)
             if W > 0.0:
                 # uniform part (the lowest slice intensity) as beamUniform -- exact in every element formulation --
@@ -286,7 +387,7 @@ def apply_member_loads(ops, loads):
                         continue
                     xL = (j + 0.5) / NPT_ELASTIC
                     xL = xL if fwd else 1.0 - xL
-                    ops.eleLoad("-ele", t, "-type", "-beamPoint", -P * ya[2], -P * za[2], xL, -P * xa[2])
+                    point(P, xL)
                 rep["applied_kip"] += W
             for pc in pcs:
                 if pc[0] != "pt":
@@ -296,7 +397,7 @@ def apply_member_loads(ops, loads):
                 if a - 1e-9 <= s < b - 1e-9 or (last and abs(s - b) <= 1e-9):
                     xL = (s - a) / le if fwd else (b - s) / le
                     P = pc[2]
-                    ops.eleLoad("-ele", t, "-type", "-beamPoint", -P * ya[2], -P * za[2], min(max(xL, 0.0), 1.0), -P * xa[2])
+                    point(P, min(max(xL, 0.0), 1.0))
                     rep["applied_kip"] += P
             rep["elements"] += 1
     return rep
