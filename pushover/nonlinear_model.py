@@ -44,6 +44,7 @@ from . import hinge_models as HM
 from . import sections_db as SDB
 from . import rbs_remesh as RBS
 from . import fbc_concentrated as FBC
+from . import member_gravity as MG                            # RF-20: native-release registry
 
 G_IN = 386.4
 N_STIFF = 10.0
@@ -519,6 +520,7 @@ def build_elastic(pkg):
     """Replay the recorded elastic model 1:1 (used to get gravity column axials PG)."""
     m = pkg.model
     ops.wipe(); ops.model("basic", "-ndm", m.ndm, "-ndf", m.ndf)
+    MG.clear_native_releases()                                 # RF-20
     for t, xyz in m.nodes.items():
         ops.node(t, *xyz)
     for t, fl in m.fixes.items():
@@ -532,6 +534,7 @@ def build_elastic(pkg):
             ops.element(*e["raw"]); continue
         args = [e["A"], e["E"], e["G"], e["J"], e["Iy"], e["Iz"], e["transf"]] + (e["release"] or [])
         ops.element("elasticBeamColumn", e["tag"], e["n1"], e["n2"], *args)
+        MG.note_native_release(e["tag"], e["n1"], e["n2"], e["release"])     # RF-20
     for perp, master, slaves in m.diaphragms:
         ops.rigidDiaphragm(perp, master, *slaves)
     _equal_dofs(m)                                             # NL-R2-36: the model's own equalDOF ties
@@ -1481,6 +1484,7 @@ def build_nonlinear(pkg, prm, PG, verbose=True, member_nseg=None, plasticity=Non
         return hinges, stats
     m = pkg.model
     ops.wipe(); ops.model("basic", "-ndm", m.ndm, "-ndf", m.ndf)
+    MG.clear_native_releases()                                 # RF-20
     for t, xyz in m.nodes.items():
         ops.node(t, *xyz)
     for t, fl in m.fixes.items():
@@ -1539,6 +1543,7 @@ def build_nonlinear(pkg, prm, PG, verbose=True, member_nseg=None, plasticity=Non
         if sec is None or kind not in ("col", "beam"):
             args = [e["A"], e["E"], e["G"], e["J"], e["Iy"], e["Iz"], e["transf"]] + (e["release"] or [])
             ops.element("elasticBeamColumn", e["tag"], e["n1"], e["n2"], *args); stats["brace"] += 1
+            MG.note_native_release(e["tag"], e["n1"], e["n2"], e["release"])     # RF-20
             continue
         slot = strong_I_slot(pkg, e, kind); dof = strong_rot_dof(pkg, e, kind)
         I = e[slot]
@@ -1601,6 +1606,7 @@ def build_nonlinear(pkg, prm, PG, verbose=True, member_nseg=None, plasticity=Non
             args[mslot] = e[mslot] * (N_STIFF + 1.0) / N_STIFF
         ops.element("elasticBeamColumn", e["tag"], ni, nj, args["A"], args["E"], args["G"], args["J"],
                     args["Iy"], args["Iz"], e["transf"], *rel)
+        MG.note_native_release(e["tag"], ni, nj, rel)                       # RF-20: pinned gravity beams etc.
         stats.setdefault("elastic_ele_tags", []).append(e["tag"])
         K0 = N_STIFF * 6.0 * e["E"] * I / L
         K0m = N_STIFF * 6.0 * e["E"] * e[mslot] / L if mslot else None

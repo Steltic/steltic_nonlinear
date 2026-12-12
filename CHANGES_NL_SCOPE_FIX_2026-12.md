@@ -1212,3 +1212,44 @@ resume key, so the saved records could no longer be used (the Ex8 loop-0 records
     pushover package is not shown, and `snl report` keeps the decision.
   - **Otherwise:** the default order, with RF-5 unchanged.
 - Tests: `tests/test_rf11_rf12.py` (order and skip rules, the `snl run` flows, pre-check = push ratio on a portal).
+
+## RF-20 member gravity on natively released beams (Ex8 loop 1, 2026-12-12)
+
+Finding: in the Ex8 loop 1 NLRHA (ModIMK, nseg 1), the W14X53 roof gravity column (ele 47) carried 1137 kip-in of
+minor-axis moment in the gravity state at P = 38 kip. HR's elastic model gives at most 96 kip-in for the same member,
+and the fibre build of the same model gives 0.3 kip-in. The "pinned" (-releasey 3) Y-direction gravity beams at its
+top node carried their full fixed-end moments: ±1141 kip-in on the W21X50, which is its wL²/12.
+
+Cause: OpenSees 3.8.0 elasticBeamColumn3d with -releasey / -releasez behaves as follows.
+- It condenses a full-length -beamUniform element load.
+- It does NOT condense a -beamPoint load, or a partial -beamUniform (a, b) load.
+- The released end therefore passes the fixed-end moment into the joint. A micro test gives P L / 8 for a both-ends-released beam.
+
+pushover/member_gravity.apply_member_loads (B3) applies the non-uniform part of every beam's tributary profile as
+-beamPoint loads. So on every path that uses native releases, each pinned gravity beam pushed its fixed-end moments into
+its columns. These paths are the IMK interior element, the elastic replay, and the elastic members of the fibre model.
+The effects were:
+- a spurious gravity-state moment (Qns) and record column moments;
+- 16.4.2.1 C3-9 minor-axis terms of the upper gravity/lateral columns;
+- 16.4.2.3 gravity-column checks.
+
+Fix:
+- The builders register every elasticBeamColumn created with a native release (member_gravity.note_native_release). The registry is cleared on every model build and checked against the element's current end nodes.
+- On such an element, the point-load part of the profile is applied as the statically equivalent nodal loads of the released element: the Euler-Bernoulli fixed-end forces condensed on the released rotations (released_point_nodal). This is exact for the joints.
+- The uniform part stays a -beamUniform load, which OpenSees condenses correctly.
+- apply_member_loads reports the count as released_point_nodal.
+
+Not affected:
+- The fibre and ConcentratedPlasticity members: their pins are zeroLength elements.
+- The DDM (model_gmnia): its pins are zeroLength elements; its only native releases are on column-brace struts, which carry no element loads.
+- Nodal gravity, masses and lateral loads.
+
+Tests: tests/test_rf20_released_point_loads.py.
+- A frame with released Y and X beams (codes 3/3, 1/2, 2/1, 3/1) matches a zeroLength-pin reference to 1e-5 in column forces and joint displacements.
+- With fully pinned beams, the column carries no gravity moment.
+- An unreleased beam keeps element point loads.
+- A registry entry is ignored when the element's end nodes changed.
+- A guard test documents the upstream behaviour, and skips if a later OpenSees condenses -beamPoint.
+
+Ex8: per Admin, the loop 1 upper-column C3-9 and 16.4.2.3 results are invalidated and superseded. Loop 1 stays NOT
+ACCEPTABLE on item 2 (links). Loop 2 runs on the post-RF-20 main.

@@ -126,6 +126,8 @@ def build_fibre(pkg, prm, PG, verbose=True, nseg=4, nip=5, nf_flange=(8, 4), nf_
     from steltic_ddm import sections_fiber as SFB
     m = pkg.model
     ops.wipe(); ops.model("basic", "-ndm", m.ndm, "-ndf", m.ndf)
+    from . import member_gravity as _MG
+    _MG.clear_native_releases()                                # RF-20: pins here are zeroLength elements
     for t, xyz in m.nodes.items():
         ops.node(t, *xyz)
     for t, fl in m.fixes.items():
@@ -268,6 +270,7 @@ def build_fibre(pkg, prm, PG, verbose=True, nseg=4, nip=5, nf_flange=(8, 4), nf_
         if sec is None or kind not in ("col", "beam"):
             args = [e["A"], e["E"], e["G"], e["J"], e["Iy"], e["Iz"], e["transf"]] + (e["release"] or [])
             ops.element("elasticBeamColumn", e["tag"], e["n1"], e["n2"], *args); stats["brace"] += 1
+            _MG.note_native_release(e["tag"], e["n1"], e["n2"], e["release"])     # RF-20
             continue
         slot = strong_I_slot(pkg, e, kind)
         rel = e["release"] or []
