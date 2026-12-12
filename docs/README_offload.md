@@ -144,6 +144,19 @@ their session folders.
     `snl report` (a render, no analysis). This is recorded as `sheet_rebuilt_locally`. If it fails, the run warns
     you to run `snl report <job>`.
 
+**NLRHA first (RF-21, the RF-12 order on offload).** When the steps include both the pushover and the NLRHA, tier 2
+first runs the RF-12 NSP higher-mode pre-check on this computer, with no push and no change to `snl_run.json`:
+`snl run --only pushover nlrha <pass-through> --rf12-precheck-only colab_offload/rf12_precheck.json`.
+- **Higher modes significant:** the `po` VM is **not** started next to the shards. The NLRHA shards and their
+  aggregation run first. After the merged NLRHA verdict:
+  - **NOT ACCEPTABLE:** the NSP is not run ("not run, superseded by the NLRHA failure", rule RF-12, in the job's
+    `snl_run.json`). With no other step, no `po` VM is allocated; with the DDM, `po` runs the DDM only. The comparison
+    sheet is rebuilt on this computer (`snl report`).
+  - **Otherwise** (ACCEPTABLE, or the NLRHA did not finish cleanly): `po` then runs its steps, as `snl run` does.
+- **Not significant, or the pre-check cannot be evaluated:** the flow above (`po` next to the shards).
+- The run record holds the pre-check, the decision, the `po` steps and whether `po` was allocated under `rf12`.
+- Tier 1 needs none of this: the single VM's `snl run` applies RF-12 itself.
+
 **Status.** A run in which any VM errored or was stopped before it returned results is `incomplete` (exit 6), never
 `complete`. The steps that did finish on other VMs are still merged, and they carry the offload disclosure.
 

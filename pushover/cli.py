@@ -255,10 +255,13 @@ def _print_direction(pkg, d, run, R):
         cf = a.get("column_fc")                                     # B7
         if cf and cf.get("worst"):
             w = cf["worst"]; g = cf["governing"]
-            print("  [%s %s] column C3-9/C3-10/C3-11 (%s, %d columns in compression, %s): worst D/C %.2f -- C3-9 %.2f (without the 0.15 "
-                  "permission %.2f / with %.2f), C3-10 %.2f, C3-11 %.2f; governing %s col %s end %s (%s)"
-                  % (d, lvl, cf["perf"], cf["n"], cf["mode"].upper(), w["DC"], w["C3_9"], w["C3_9_without_permission"],
-                     w["C3_9_with_permission"], w["C3_10"], w["C3_11"], g["section"], g["tag"], g["end"], g["combo"]))
+            f2 = lambda v: "n/a" if v is None else "%.2f" % v                              # RF-18: C3-9 None at an axial failure
+            print("  [%s %s] column C3-9/C3-10/C3-11 (%s, %d columns in compression, %s): worst D/C %.2f -- C3-9 %s (without the 0.15 "
+                  "permission %s / with %s), C3-10 %.2f, C3-11 %.2f; governing %s col %s end %s (%s)%s"
+                  % (d, lvl, cf["perf"], cf["n"], cf["mode"].upper(), w["DC"], f2(w["C3_9"]), f2(w["C3_9_without_permission"]),
+                     f2(w["C3_9_with_permission"]), w["C3_10"], w["C3_11"], g["section"], g["tag"], g["end"], g["combo"],
+                     (" -- AXIAL FAILURE at %d column(s) (%s): C3-9 not evaluable, D/C from the axial term (RF-18)"
+                      % (w["n_axial_failure"], ", ".join(w["axial_failure_columns"]))) if w.get("n_axial_failure") else ""))
         elif cf and cf.get("error"):
             print("  !! [%s %s] column C3-9 check NOT EVALUATED: %s" % (d, lvl, cf["error"]))
         if a.get("ebf_brace_fc"):                                   # NL-R2-22

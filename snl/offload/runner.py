@@ -556,6 +556,50 @@ def _merge_snl_run(job: pathlib.Path, parts: list[pathlib.Path]) -> None:
 
 
 # ----------------------------------------------------------------------------------------------------- run --------
+# RF-21 (Ex8): tier 2 ran the NSP ("po" VM) next to the NLRHA shards, so the RF-12 order (NLRHA first when higher modes
+# are significant, NSP not run when that NLRHA is NOT ACCEPTABLE) did not hold on offload. Tier 1 runs `snl run` on one
+# VM, which applies RF-12 itself.
+RF21_PRECHECK_TIMEOUT_S = 3600
+
+
+def local_rf12_precheck(job: pathlib.Path, plan: dict, echo=print) -> dict:
+    """RF-21: the RF-12 NSP higher-mode pre-check on THIS computer (`snl run --only pushover nlrha <pass-through>
+    --rf12-precheck-only <json>`: model, gravity and modal analysis only, no push, snl_run.json untouched). Any failure
+    returns status not_evaluated with nlrha_first False (the default order, disclosed), never a reason to stop."""
+    import subprocess
+    import sys
+    od = S.offload_dir(job)
+    out = od / "rf12_precheck.json"
+    if out.exists():
+        out.unlink()
+    cmd = [sys.executable, "-m", "snl", "run", str(job), "--only", "pushover", "nlrha", *list(plan.get("passthrough") or []),
+           "--rf12-precheck-only", str(out)]
+    echo("[offload] RF-21: NSP higher-mode pre-check on this computer (no push) to order the tier-2 VMs")
+    try:
+        cp = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=RF21_PRECHECK_TIMEOUT_S,
+                            stdin=subprocess.DEVNULL)
+        (od / "rf12_precheck.log").write_text((cp.stdout or "") + (cp.stderr or ""), encoding="utf-8")
+        rc = cp.returncode
+    except (OSError, subprocess.TimeoutExpired) as ex:
+        return dict(status="not_evaluated", nlrha_first=False, reason="local pre-check did not run: %s" % str(ex)[:200], where="local")
+    pre = S.read_json(out, None)
+    if not pre:
+        return dict(status="not_evaluated", nlrha_first=False, where="local", returncode=rc,
+                    reason="local pre-check wrote no result (rc %s; colab_offload/rf12_precheck.log): default order" % rc)
+    return dict(pre, where="local", returncode=rc)
+
+
+def _rf12_supersede(job: pathlib.Path, pre: dict, decision: dict) -> None:
+    """RF-21: record the NSP as superseded (rule RF-12) in the job's snl_run.json, as `snl run` does."""
+    p = job / "snl_run.json"
+    d = S.read_json(p, {}) or {}
+    d.setdefault("steps", {})["pushover"] = dict(returncode=None, seconds=0, skipped=decision["text"],
+                                                  superseded=dict(text=decision["text"], why=decision["why"], rule="RF-12"))
+    d["nsp_precheck_rf12"] = pre
+    d.setdefault("rf12", {})["decision"] = decision
+    S.write_json(p, d)
+
+
 def run(job, opts, client_factory=None, echo=print) -> int:
     job = pathlib.Path(job).resolve()
     plan = B.build_plan(job, steps=opts.only, passthrough=opts.passthrough, overlays=opts.include_overlay,
@@ -594,6 +638,7 @@ def run(job, opts, client_factory=None, echo=print) -> int:
                  % (free0, slots_info["limit"]))
     slots_info["tier_reason"] = tier_reason
     resume = not opts.no_resume
+    rf12 = {"applies": "tier 2: local pre-check (RF-21)" if tier == "2" else "tier 1: the remote `snl run` applies RF-12 itself"}
     t0 = time.time()
     slices, status, warnings = ctx.reports, "complete", []
     rc = RC_OK
@@ -623,7 +668,13 @@ def run(job, opts, client_factory=None, echo=print) -> int:
             shards = [("n1", ",".join(map(str, range(1, half + 1)))), ("n2", ",".join(map(str, range(half + 1, n + 1))))]
             jobs = []
             other = [s for s in steps if s != "nlrha"]
-            if other:
+            if "pushover" in steps and "nlrha" in steps:            # RF-21: the RF-12 order on offload
+                rf12["precheck"] = local_rf12_precheck(job, plan, echo)
+                rf12["nlrha_first"] = bool(rf12["precheck"].get("nlrha_first"))
+                echo("[offload] RF-21: higher modes %s -> %s" % (rf12["precheck"].get("status"),
+                     "the NLRHA shards run first; the po VM (%s) is allocated only after the NLRHA verdict" % " ".join(other)
+                     if rf12["nlrha_first"] else "default order (po VM next to the NLRHA shards)"))
+            if other and not rf12.get("nlrha_first"):
                 jobs.append(("po", "snl-%s-po-%s" % (slug, run_id[-4:]), _snl_argv(plan, other, resume), dict(VM_ENV)))
             for role, recs in shards:
                 if recs:
@@ -701,6 +752,28 @@ def run(job, opts, client_factory=None, echo=print) -> int:
                             f.result()                           # the report is in ctx.reports either way
                         except Exception:                        # noqa: BLE001
                             pass
+                    if rf12.get("nlrha_first") and other:        # RF-21: the NSP (po VM) only after the NLRHA verdict
+                        agg_done = bool(agg and not agg.get("error") and agg.get("remote_returncode") == 0 and agg.get("merged") is not None)
+                        nl_step = None
+                        if agg_done:
+                            nl_step = ((S.read_json(pathlib.Path(agg["sdir"]) / "results" / "snl_run.json", {}) or {}).get("steps") or {}).get("nlrha")
+                        from .. import workflow as WF
+                        dec = WF.rf12_skip(str(job), rf12["precheck"], nl_step)
+                        rf12["decision"] = dec
+                        po_steps = [s for s in other if not (s == "pushover" and dec.get("skip"))]
+                        rf12["po_steps"] = po_steps
+                        rf12["po_allocated"] = bool(po_steps)
+                        if dec.get("skip"):
+                            echo("[offload] RF-21/RF-12: the NLRHA is NOT ACCEPTABLE -> NSP %s%s" % (dec["text"],
+                                 ("; the po VM runs %s" % " ".join(po_steps)) if po_steps else "; no po VM is allocated"))
+                        else:
+                            echo("[offload] RF-21: %s -> the po VM runs %s" % (dec.get("why"), " ".join(po_steps)))
+                        if po_steps:
+                            try:
+                                run_slice(ctx, "po", "snl-%s-po-%s" % (slug, run_id[-4:]), tar_path, uploaded,
+                                          _snl_argv(plan, po_steps, resume), dict(VM_ENV), run_id)
+                            except Exception:                    # noqa: BLE001 -- recorded in ctx.reports (error -> incomplete)
+                                pass
                 except KeyboardInterrupt:
                     ctx.cancel.set()
                     raise
@@ -716,7 +789,13 @@ def run(job, opts, client_factory=None, echo=print) -> int:
             if agg_ok:
                 parts = ([pathlib.Path(po["sdir"]) / "results"] if po and not po.get("error") else []) + [pathlib.Path(agg["sdir"]) / "results"]
                 _merge_snl_run(job, parts)
-                if not agg.get("po_outputs_included") and po and not po.get("error"):
+                if (rf12.get("decision") or {}).get("skip"):        # RF-21: the run record and the sheet show the NSP superseded
+                    _rf12_supersede(job, rf12["precheck"], rf12["decision"])
+                    rf12["sheet_rebuilt_locally"] = rebuild_sheet(job, echo)
+                    if not rf12["sheet_rebuilt_locally"].get("ok"):
+                        warnings.append("RF-21: the comparison sheet could not be rebuilt with the NSP superseded (%s): run `snl report %s`"
+                                        % (rf12["sheet_rebuilt_locally"].get("detail"), job))
+                if not agg.get("po_outputs_included") and po and not po.get("error") and "sheet_rebuilt_locally" not in rf12:
                     agg["sheet_rebuilt_locally"] = rebuild_sheet(job, echo)
                     if not agg["sheet_rebuilt_locally"].get("ok"):
                         warnings.append("the comparison sheet could not be rebuilt with the pushover/DDM outputs (%s): run `snl report %s`"
@@ -761,7 +840,7 @@ def run(job, opts, client_factory=None, echo=print) -> int:
             "remote_args": plan["remote_args"], "wall_s": round(time.time() - t0, 1),
             "usage_before": C.parse_usage(usage_before), "usage_after": C.parse_usage(usage_after),
             "slices": [{k: v for k, v in s.items() if k not in ("returned_files", "merged")} | {"n_returned": len(s.get("returned_files") or []), "n_merged": len(s.get("merged") or [])} for s in slices],
-            "stop_confirmed_all": bool(stop_all), "warnings": warnings,
+            "stop_confirmed_all": bool(stop_all), "warnings": warnings, "rf12": rf12,
         }
         remote_rcs = [s.get("remote_returncode") for s in slices if "remote_returncode" in s]
         if rc == RC_OK and any(r not in (0, None) for r in remote_rcs):

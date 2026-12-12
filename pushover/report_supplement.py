@@ -13,6 +13,11 @@ import matplotlib.pyplot as plt
 from . import params_schema as _PS, performance as _PF, postprocess as _PP
 from . import acceptance_rounding as _AR
 
+
+def _AXF_TEXT():
+    from . import column_fc as _CFC                                 # RF-18 (lazy: column_fc imports the hinge model)
+    return _CFC.AXIAL_FAILURE_TEXT
+
 CSS = """
 body{font-family:Georgia,'Times New Roman',serif;max-width:1050px;margin:32px auto;padding:0 20px;color:#1b1b1b;line-height:1.45}
 h1{font-size:26px;margin-bottom:2px} h2{font-size:19px;border-bottom:2px solid #333;padding-bottom:3px;margin-top:34px}
@@ -519,18 +524,23 @@ def _column_fc_html(cf, lvl):
     if not cf.get("worst"):
         return '<p class="note">Columns, AISC 342-22 C3-9/C3-10/C3-11 at %s: %s.</p>' % (lvl, cf.get("note", "no column in compression"))
     w = cf["worst"]
-    rows = "".join("<tr><td>%s</td><td>%s</td><td>%.0f</td><td>%s</td><td>%.0f</td><td>%.0f · %.0f</td><td>%.0f · %.0f</td><td>%.2f</td><td>%.2f / %.2f</td><td>%.2f</td><td>%.2f</td><td><b>%.2f</b></td><td>%s</td></tr>"
+    f2 = lambda v: "—" if v is None else "%.2f" % v                     # RF-18: C3-9 not evaluable at an axial failure
+    c39 = lambda r: ("AXIAL FAILURE (C3-9 not evaluable)" if r.get("axial_failure")
+                     else "%s / %s" % (f2(r["C3_9_without_permission"]), f2(r["C3_9_with_permission"])))
+    rows = "".join("<tr><td>%s</td><td>%s</td><td>%.0f</td><td>%s</td><td>%.0f</td><td>%.0f · %.0f</td><td>%.0f · %.0f</td><td>%.2f</td><td>%s</td><td>%.2f</td><td>%.2f</td><td><b>%.2f</b></td><td>%s</td></tr>"
                    % (r["tag"], r["section"], r["z_in"], r["end"], r["PUF"], r["Mmaj"], r["Mmin"], r["MCx"], r["MCy"], r["gamma_chi"],
-                      r["C3_9_without_permission"], r["C3_9_with_permission"], r["C3_10"], r["C3_11"], r["DC"], r["combo"])
+                      c39(r), r["C3_10"], r["C3_11"], r["DC"], r["combo"])
                    for r in cf["rows"][:12])
-    return ("<p><b>Columns in compression — AISC 342-22 C3.4a.2.b at %s (%s, %s): worst %s</b> (C3-9 %.2f, C3-10 %.2f, C3-11 %.2f; "
-            "%d columns, %d in tension not checked). %s. %s.%s</p>"
+    axf = (" <b>Axial failure at %d column(s) (%s)</b>: %s (RF-18)." % (w["n_axial_failure"], ", ".join(w.get("axial_failure_columns") or []),
+                                                                       _AXF_TEXT()) if w.get("n_axial_failure") else "")
+    return ("<p><b>Columns in compression — AISC 342-22 C3.4a.2.b at %s (%s, %s): worst %s</b> (C3-9 %s, C3-10 %.2f, C3-11 %.2f; "
+            "%d columns, %d in tension not checked). %s. %s.%s%s</p>"
             "<table><tr><th>col</th><th>section</th><th>z (in)</th><th>end</th><th>P<sub>UF</sub> (kip)</th><th>M<sub>Ux</sub> · M<sub>Uy</sub> (k-in)</th>"
             "<th>M<sub>Cx</sub> · M<sub>Cy</sub> (k-in)</th><th>γχ</th><th>C3-9 without / with 0.15 permission</th><th>C3-10</th><th>C3-11</th><th>D/C</th><th>demand</th></tr>%s</table>"
             % (lvl, cf["perf"], "in the verdict, counted (ruling 7)" if cf["mode"] == "verdict" else "INFORMATIVE (nsp.column_fc_check)",
-               _tag(_AR.dc_ok(w["DC"]), "%.2f" % w["DC"], "%.2f — NG" % w["DC"]), w["C3_9"], w["C3_10"], w["C3_11"], cf["n"], cf.get("n_tension", 0),
+               _tag(_AR.dc_ok(w["DC"]), "%.2f" % w["DC"], "%.2f — NG" % w["DC"]), f2(w["C3_9"]), w["C3_10"], w["C3_11"], cf["n"], cf.get("n_tension", 0),
                cf["basis"], cf["permission"],
-               (" Orthogonal 30%% forces added (7.2.6.1): %s." % ", ".join(cf["companions"])) if cf.get("companions") else "", rows))
+               (" Orthogonal 30%% forces added (7.2.6.1): %s." % ", ".join(cf["companions"])) if cf.get("companions") else "", axf, rows))
 
 
 def _column_fc_item(results):

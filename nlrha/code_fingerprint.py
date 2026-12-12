@@ -27,15 +27,18 @@ import hashlib
 import os
 
 _CACHE: dict[str, str] = {}
-SCOPE = "analysis/1"                                              # RF-11: recorded in the record key next to the hash
+SCOPE = "analysis/2"                                              # RF-11: recorded in the record key next to the hash
+# analysis/2 (RF-18): pushover/column_fc.py moved to POST_ONLY -- the record worker never imports it (the NSP push
+# imports it lazily for its own recorder; the NLRHA reads it only in the 16.4 acceptance).
 # RF-11: modules that never change a record result (they run after the record is saved, only orchestrate, or are
 # NSP-only).
 # Checked by tests/test_rf11_rf12.py: none of them is imported by the record worker (nlrha.run) at import time.
 POST_ONLY = {
     "nlrha": {"__main__.py", "cli.py", "code_fingerprint.py", "acceptance.py", "redesign.py", "streaming.py", "report.py",
-              "viewer3d.py", "viewer_core.py", "design_criteria.py", "docx_writer.py"},
+              "viewer3d.py", "viewer_core.py", "design_criteria.py", "docx_writer.py",
+              "gravity_connections.py"},
     "pushover": {"__main__.py", "cli.py", "acceptance_rounding.py", "report_supplement.py", "viewer3d.py", "viewer_core.py",
-                 "postprocess.py", "performance.py", "nsp_precheck.py"},
+                 "postprocess.py", "performance.py", "nsp_precheck.py", "column_fc.py"},
 }
 
 

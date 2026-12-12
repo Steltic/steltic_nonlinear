@@ -301,18 +301,24 @@ def _ruling7(Puf, Mux, Muy, cap, flex):
     if r7 is None or Mux is None or Muy is None or not (Puf > 0.0):
         return None
     from pushover import column_fc as CFC
-    MCxE, MCyE, bE = CFC.member_strengths(dict(r7, force_controlled_flexure=False), Puf, 1.0)
+    MCxE, MCyE, bE = CFC.member_strengths_raw(dict(r7, force_controlled_flexure=False), Puf, 1.0)   # RF-18: no 1e-9 floor
     if "force" in (flex.get("major"), flex.get("minor")):
-        MCxL, MCyL, bL = CFC.member_strengths(dict(r7, force_controlled_flexure=True), Puf, 1.0)
+        MCxL, MCyL, bL = CFC.member_strengths_raw(dict(r7, force_controlled_flexure=True), Puf, 1.0)
     else:
         MCxL, MCyL, bL = MCxE, MCyE, bE
     MCx, bx = (MCxE, bE[0]) if flex.get("major") == "deformation" else (MCxL, bL[0] + " (lower bound, force-controlled)")
     MCy, by = (MCyE, bE[1]) if flex.get("minor") == "deformation" else (MCyL, bL[1] + " (lower bound, force-controlled)")
-    c39 = abs(Mux) / MCx + abs(Muy) / MCy
     c310 = Puf / (0.75 * r7["Pye"]) if r7.get("Pye") else None
     c311 = Puf / r7["PCL"] if r7.get("PCL") else None
+    if CFC.axial_failure(MCx, MCy):                                 # RF-18: axial failure, C3-9 not evaluable
+        fl = dict(r7, force_controlled_flexure=("force" in (flex.get("major"), flex.get("minor"))))
+        ax = max(CFC.axial_failure_ratio(dict(r7, force_controlled_flexure=False), Puf), CFC.axial_failure_ratio(fl, Puf))
+        return dict(PUF=Puf, Mux=abs(Mux), Muy=abs(Muy), MCx=max(MCx, 0.0), MCy=max(MCy, 0.0), basis=[bx, by], C3_9=None,
+                    C3_10=c310, C3_11=c311, axial_failure=True, DC_axial_failure=ax, axial_failure_text=CFC.AXIAL_FAILURE_TEXT,
+                    DC=max(v for v in (ax, c310, c311) if v is not None))
+    c39 = abs(Mux) / MCx + abs(Muy) / MCy
     return dict(PUF=Puf, Mux=abs(Mux), Muy=abs(Muy), MCx=MCx, MCy=MCy, basis=[bx, by], C3_9=c39, C3_10=c310, C3_11=c311,
-                DC=max(v for v in (c39, c310, c311) if v is not None))
+                axial_failure=False, DC=max(v for v in (c39, c310, c311) if v is not None))
 
 
 def _fc_column_check(Q, Qns, cap, flex, frac_D, SMS, Ie, gamma, mode="informative"):     # callers pass interaction_mode(ch16) (default ruling7)
@@ -398,7 +404,8 @@ def _fc_column_check(Q, Qns, cap, flex, frac_D, SMS, Ie, gamma, mode="informativ
             cands.append((dc_c, "H1-1 compression (force-controlled axis), Eq. (1.2+0.12SMS)D+0.5L+1.3Ie(Qu-Qns)"))
         if r7:
             cands += [(r7["C3_9"], "AISC 342 C3-9 ruling 7 (%s; %s) at PUF = Eq. (16.4-1) compression" % tuple(r7["basis"])),
-                      (r7["C3_10"], "AISC 342 C3-10 |PUF|/Pye <= 0.75"), (r7["C3_11"], "AISC 342 C3-11 |PUF|/PCL <= 1")]
+                      (r7["C3_10"], "AISC 342 C3-10 |PUF|/Pye <= 0.75"), (r7["C3_11"], "AISC 342 C3-11 |PUF|/PCL <= 1"),
+                      (r7.get("DC_axial_failure"), r7.get("axial_failure_text"))]
         cands = [c for c in cands if c[0] is not None]
         rec_m = mx1 is not None and my1 is not None
         if cands and rec_m:
@@ -411,7 +418,8 @@ def _fc_column_check(Q, Qns, cap, flex, frac_D, SMS, Ie, gamma, mode="informativ
                     governing=gov, moments_recorded=rec_m, moments_needed=True, flags=flags,
                     DC_C3_9_info=None, DC_C3_10_info=None, DC_H1_info=(dc_c if not force_axis else None),
                     DC_H1_info_label="H1-1 form (MCx = MCEx with an axial term, ruling B) -- informative only, not counted",
-                    interaction=mode, C3_9_in_verdict=True)
+                    interaction=mode, C3_9_in_verdict=True, axial_failure=bool((r7 or {}).get("axial_failure")),
+                    DC_axial_failure=(r7 or {}).get("DC_axial_failure"))
     if axial_only:
         dc_ta = (-Pr2 / cap["phiTn"]) if Pr2 < 0 else None
         cands = [(dc_axial, "axial compression, Eq. (1.2+0.12SMS)D+0.5L+1.3Ie(Qu-Qns) <= phi Pn (flexure deformation-controlled: 16.4.2.2)"),
@@ -460,7 +468,7 @@ def _record_column_dcs(ev, Qns, cap, flex, frac_D, SMS, Ie, gamma, mode="informa
         return dict(DC=(max(vals) if vals else None), C3_9=(max(c39) if c39 else None), C3_10=(max(c310) if c310 else None),
                     C3_11=(max(c311) if c311 else None), H1_info=(max(h1) if h1 else None),
                     screen_DC=max([v for v in (c3["DC_axial"], c3["DC_H1_tens"]) if v is not None] or [0.0]),
-                    governing=(w["governing"] if w else None))
+                    governing=(w["governing"] if w else None), axial_failure=any(c.get("axial_failure") for c in cks))
     c1 = _fc_column_check(dict(Pc=cc[0], Pt=None, Mmaj=cc[1], Mmin=cc[2]), Qns, cap, flex, frac_D, SMS, Ie, gamma, mode)
     c3 = _fc_column_check(dict(Pc=ev.get("Pc"), Pt=ev.get("Pt"), Mmaj=0.0, Mmin=0.0), Qns, cap, flex, frac_D, SMS, Ie, gamma, mode)
     if deform and mode != "verdict":
@@ -798,6 +806,7 @@ def _exc2_column_check(Emc_c, Emc_t, Qns, cap, frac_D, SMS, S_kip=0.0, moments=N
     dc310 = max(Pr3, 0.0) / (0.75 * cap["Pye"])
     dc39, per_rec, Mx, My = None, None, None, None
     dc311, h1_info = None, None
+    axf = None                                                       # RF-18: axial-failure D/C (C3-9 not evaluable)
     if mode == "ruling7":
         r7c = (cap or {}).get("r7") or {}
         dc311 = (max(Pr3, 0.0) / r7c["PCL"]) if r7c.get("PCL") else None
@@ -808,6 +817,9 @@ def _exc2_column_check(Emc_c, Emc_t, Qns, cap, frac_D, SMS, S_kip=0.0, moments=N
                 rr = [(_ruling7(max(Pr3, 0.0), tr[1], tr[2], cap, flex_d), tr) for tr in trips]
                 rr = [(r, tr) for r, tr in rr if r is not None]
                 if not rr:
+                    continue
+                if any(r.get("axial_failure") for r, tr in rr):    # RF-18: the record's C3-9 is not evaluable
+                    axf = max([axf or 0.0] + [r["DC_axial_failure"] for r, tr in rr if r.get("axial_failure")])
                     continue
                 r, tr = max(rr, key=lambda x: x[0]["C3_9"])
                 per_rec.append((r["C3_9"], tr[1], tr[2]))
@@ -822,9 +834,14 @@ def _exc2_column_check(Emc_c, Emc_t, Qns, cap, frac_D, SMS, S_kip=0.0, moments=N
                  (dc4, "16.4.2.1 Exception 2, Eq. (16.4-4) (0.9-0.12SMS)D+Emc (net tension) <= phi B Tn"),
                  (dc310, "AISC 342 C3-10 |P|/Pye <= 0.75 on the Eq. (16.4-3) compression"),
                  (dc311, "AISC 342 C3-11 |P|/PCL <= 1 on the Eq. (16.4-3) compression")]
+        if axf is not None:
+            from pushover import column_fc as CFC
+            cands.append((axf, "on the Eq. (16.4-3) compression: " + CFC.AXIAL_FAILURE_TEXT))
+            dc39, per_rec, Mx, My = None, None, None, None             # not evaluable: no C3-9 statistic over the suite
         DC, gov = max([c for c in cands if c[0] is not None], key=lambda c: c[0])
         return dict(Pr_16_4_3=Pr3, Tr_16_4_4=(-Pr4 if Pr4 < 0 else 0.0), DC_16_4_3=dc3, DC_16_4_4=dc4, DC_C3_10=dc310, DC_C3_11=dc311,
-                    DC_C3_9=dc39, DC_H1_info=h1_info, Mu_maj_C3_9=Mx, Mu_min_C3_9=My, moments_recorded=dc39 is not None,
+                    axial_failure=axf is not None, DC_axial_failure=axf,
+                    DC_C3_9=dc39, DC_H1_info=h1_info, Mu_maj_C3_9=Mx, Mu_min_C3_9=My, moments_recorded=(dc39 is not None or axf is not None),
                     C3_9_in_verdict=True, interaction=mode, DC=DC, governing=gov, Emc_c=Emc_c, Emc_t=Emc_t, S_kip=S_kip or 0.0)
     if moments is not None and all(m for m in moments):
         per_rec = []
@@ -1070,7 +1087,8 @@ def gravity_system_check(results, pkg, ch16, prm, acc):
         open_items.append("16.4.2.3: %d gravity-system column element(s) found but no acceptable record recorded their forces" % len(gcols))
     # gravity beams: mean peak storey drift (acceptable records) of the storey below the beam's level
     beams = gravity_system_beams(pkg); brows = []
-    cap_rot = gs.get("connection_rotation_capacity_rad")
+    from . import gravity_connections as GC                        # RF-19: Table C5.7 capacities by default
+    bcaps = GC.beam_capacities(pkg, beams, ch16) if beams else {}
     if beams and runs:
         dr = np.mean([np.asarray(r["peak_story_drift"], float) for r in runs if r.get("peak_story_drift") is not None], axis=0)
         hs = next((r.get("heights") for r in runs if r.get("heights")), None)
@@ -1079,27 +1097,35 @@ def gravity_system_check(results, pkg, ch16, prm, acc):
         else:
             from pushover import nonlinear_model as NM
             zs = [z for k, z, m, sl in NM.levels(pkg)]
-        by_lvl = {}
-        for t, z in beams.items():
-            i = min(range(len(zs)), key=lambda j: abs(zs[j] - z))
-            by_lvl.setdefault(i, []).append(t)
-        for i, ts in sorted(by_lvl.items()):
+        scap = GC.storey_capacities(bcaps, beams, zs)
+        for i, sc in sorted(scap.items()):
             dem = float(np.max(dr[i])) if i < len(dr) else None
-            brows.append(dict(story=i + 1, z_in=zs[i], n_beams=len(ts), rotation_demand_rad=_f(dem), capacity_rad=cap_rot,
+            cap_rot = sc["cap"]
+            brows.append(dict(story=i + 1, z_in=zs[i], n_beams=sc["n_beams"], rotation_demand_rad=_f(dem), capacity_rad=_f(cap_rot) if cap_rot is not None else None,
+                              capacity_source=sc["sources"], capacity_basis=sc["governing"], default_geometry=sc["default_used"],
+                              n_not_evaluable=sc["n_not_evaluable"],
                               DC=(_f(dem / float(cap_rot)) if (cap_rot and dem is not None) else None),
-                              ok=(bool(_AR.ratio_ok(dem, float(cap_rot))) if (cap_rot and dem is not None) else None)))   # B29 basis
-        if not cap_rot:
-            open_items.append("16.4.2.3: %d gravity beam(s) with shear connections -- mean storey drift up to %.2f%% reported as the connection rotation demand; "
-                              "no connection rotation capacity supplied (gravity_system.connection_rotation_capacity_rad) -- engineer to confirm (USER DECISION)"
-                              % (len(beams), 100 * max((b["rotation_demand_rad"] or 0.0) for b in brows) if brows else 0.0))
+                              ok=(_rot_ok(dem, float(cap_rot)) if (cap_rot is not None and dem is not None) else None)))   # B29 basis
+        if any(b["capacity_rad"] is None for b in brows):
+            open_items.append("16.4.2.3: gravity-beam storey(s) %s without a connection rotation capacity (%s)"
+                              % (", ".join(str(b["story"]) for b in brows if b["capacity_rad"] is None),
+                                 "; ".join(sorted({c["basis"] for c in bcaps.values() if c.get("cap") is None}))[:300]))
+        if any(c.get("default_used") for c in bcaps.values()):
+            open_items.append("16.4.2.3 / 16.4.1.1 item 4: " + GC.DEFAULT_TEXT + " for %d of %d gravity beam(s) -- HR export pending (RF-19)"
+                              % (sum(1 for c in bcaps.values() if c.get("default_used")), len(bcaps)))
+        if any(b["n_not_evaluable"] for b in brows):
+            open_items.append("16.4.2.3: %d gravity beam(s) not evaluable (connection type or geometry) -- listed by storey"
+                              % sum(b["n_not_evaluable"] for b in brows))
     oks = [r["ok"] for r in rows] + [b["ok"] for b in brows if b["ok"] is not None]
     ok = (all(oks) if oks else None)
     return dict(ok=ok, clause="ASCE 7-22 16.4.2.3", grounded="plan nlfix-nlrha-001 q2", phi=phi, B=1.0,
                 n_gravity_columns=len(gcols), n_records=len(runs), columns=rows, worst_DC=_f(max((r["DC"] for r in rows), default=0.0)) if rows else None,
                 beams=brows, open_items=open_items,
+                connection_capacity_basis=GC.GROUNDED + "; CP value, demand = storey drift ratio (total rotation, conservative)",
                 note=("gravity-system columns (no FR beam end and no brace on their column line): mean over the acceptable records of the "
                       "record-peak concurrent compression state (gravity axial + imposed moments), AISC 360-22 H1-1 with phi %.2f, B = 1; "
-                      "gravity beams: mean storey drift as connection rotation demand" % phi))
+                      "gravity beams: mean storey drift as connection rotation demand against the AISC 342-22 Table C5.7 shear-connection "
+                      "CP rotation (RF-19; a user value overrides)" % phi))
 
 
 def _evaluate_core(results, pkg, ch16, PG16, grav_split, SMS, Ie=1.0, phi_col=None, B=None, rc="I_II", prm=None, planned=None, suite_size=None,
@@ -1333,6 +1359,11 @@ def _evaluate_core(results, pkg, ch16, PG16, grav_split, SMS, Ie=1.0, phi_col=No
                 if all(v.get("H1_info") is not None for v in rd):
                     chk["DC_H1_info"] = _f(suite_stat(np.array([v["H1_info"] for v in rd])))
                 chk["C3_9_per_record"] = [(_f(v["C3_9"]) if v.get("C3_9") is not None else None) for v in rd]   # disclosed, not counted
+                n_axf = sum(1 for v in rd if v.get("axial_failure"))
+                if n_axf:                                         # RF-18: disclosed; the record D/C carries the axial term
+                    from pushover import column_fc as CFC
+                    chk.update(axial_failure=True, n_records_axial_failure=n_axf,
+                               axial_failure_note="%d of %d record(s): %s" % (n_axf, len(rd), CFC.AXIAL_FAILURE_TEXT))
                 chk["envelope_counted"] = False
             else:
                 if all(v["C3_9"] is not None for v in rd):           # informative C3-9 at the concurrent instants
@@ -1376,7 +1407,8 @@ def _evaluate_core(results, pkg, ch16, PG16, grav_split, SMS, Ie=1.0, phi_col=No
                     chk = dict(chk, DC=x["DC"], governing=x["governing"] + " [default 16.4-1/16.4-2: %.2f]" % chk["DC_default"],
                                fc_basis="16.4.2.1 Exception 2, Eqs. (16.4-3)/(16.4-4)" + ((" with AISC 342 C3-9/C3-10/C3-11 (ruling 7)" if mode == "ruling7" else " with AISC 342 C3-9/C3-10") if need_m else " axial"))
                     if mode == "ruling7":                         # counted terms of the basis used (E_mc pairing)
-                        chk.update(DC_C3_9=x.get("DC_C3_9"), DC_C3_10=x.get("DC_C3_10"), DC_C3_11=x.get("DC_C3_11"))
+                        chk.update(DC_C3_9=x.get("DC_C3_9"), DC_C3_10=x.get("DC_C3_10"), DC_C3_11=x.get("DC_C3_11"),
+                                   axial_failure=bool(x.get("axial_failure")), DC_axial_failure=x.get("DC_axial_failure"))   # RF-18
                     else:
                         if x.get("DC_C3_9") is not None:          # informative C3-9 of the basis used (E_mc pairing)
                             chk["DC_C3_9_info"] = x["DC_C3_9"]
@@ -1503,6 +1535,7 @@ def _evaluate_core(results, pkg, ch16, PG16, grav_split, SMS, Ie=1.0, phi_col=No
         worst_C3_9=(max((r.get("DC_C3_9_group_max") for r in col_table if r.get("DC_C3_9_group_max") is not None), default=None)),
         worst_C3_9_column=(lambda rr: ("%s @ z %.0f in" % (rr["section"], rr["z_in"])) if rr else None)(
             max((r for r in col_table if r.get("DC_C3_9_group_max") is not None), key=lambda r: r["DC_C3_9_group_max"], default=None)),
+        columns_axial_failure=sorted({"%s @ z %.0f in" % (r["section"], r["z_in"]) for r in col_rows if r.get("axial_failure")}),   # RF-18
         worst_H1_info=(max((r.get("DC_H1_info_group_max") for r in col_table if r.get("DC_H1_info_group_max") is not None), default=None)),
         worst_C3_9_info=(max((r.get("DC_C3_9_info_group_max") for r in col_table if r.get("DC_C3_9_info_group_max") is not None), default=None)),
         worst_C3_9_info_column=(lambda rr: ("%s @ z %.0f in" % (rr["section"], rr["z_in"])) if rr else None)(
@@ -1539,44 +1572,67 @@ def _evaluate_core(results, pkg, ch16, PG16, grav_split, SMS, Ie=1.0, phi_col=No
 
 # --------------------------------------------------------------------------- C1-11 / C1-12: 16.4.1.1 items 4 and 6 per record
 def _item4_setup(pkg, ch16, heights):
-    """C1-11 -- ASCE 7-22 16.4.1.1 item 4 (grounded: plan c1-SNL-001a q14): a record is an unacceptable response where an
-    element that is not explicitly modelled deforms beyond the limit at which it can no longer carry its gravity load.
-    In this tool those elements are the shear (simple) connections of the gravity beams (released at both ends, B20):
-    their rotation demand in a record is the record's peak storey drift of the storey below the beam level -- the same
-    measure as the B20 mean check -- against gravity_system.connection_rotation_capacity_rad. Where that capacity is
-    not supplied (USER DECISION, as in B20) item 4 is listed as NOT EVALUATED and counts nothing.
-    ch16 unacceptable_response.item4_gravity_connections.apply = false switches the per-record count off (disclosed)."""
+    """C1-11 / RF-19 -- ASCE 7-22 16.4.1.1 item 4 (grounded: plan c1-SNL-001a q14): a record is an unacceptable response
+    where an element that is not explicitly modelled deforms beyond the limit at which it can no longer carry its
+    gravity load. In this tool those elements are the shear (simple) connections of the gravity beams (released at both
+    ends, B20): their rotation demand in a record is the record's peak storey drift of the storey below the beam level
+    -- the same measure as the B20 mean check. RF-19: the capacity of each storey is the smallest AISC 342-22 Table C5.7
+    CP rotation of its gravity-beam connections (nlrha.gravity_connections: user value > HR export > disclosed default),
+    so item 4 is evaluated by default. ch16 unacceptable_response.item4_gravity_connections.apply = false switches the
+    per-record count off (disclosed)."""
     cfg = ((ch16.get("unacceptable_response") or {}).get("item4_gravity_connections") or {})
     apply = bool(cfg.get("apply", True))
-    cap = (ch16.get("gravity_system") or {}).get("connection_rotation_capacity_rad")
     try:
         beams = gravity_system_beams(pkg)
     except Exception:                                               # noqa: BLE001 -- packages without a schedule/model
         beams = {}
     zs = [float(x) for x in np.cumsum(heights)] if heights else []
-    stories = sorted({min(range(len(zs)), key=lambda j: abs(zs[j] - z)) for z in beams.values()}) if (beams and zs) else []
+    from . import gravity_connections as GC
+    caps = GC.beam_capacities(pkg, beams, ch16) if beams else {}
+    scap = GC.storey_capacities(caps, beams, zs) if (beams and zs) else {}
+    st_caps = {i: s["cap"] for i, s in scap.items() if s["cap"] is not None}
+    stories = sorted(st_caps)
+    n_def = sum(1 for c in caps.values() if c.get("default_used"))
+    srcs = sorted({c.get("source") for c in caps.values() if c.get("cap") is not None})
     if not apply:
         status, why = "off", "unacceptable_response.item4_gravity_connections.apply = false: not counted (disclosed)"
     elif not beams:
         status, why = "not_applicable", "no gravity beam with shear connections at both ends in the model"
-    elif not cap:
-        status, why = "not_evaluated", ("%d gravity beam(s) with shear connections: no connection rotation capacity supplied "
-                                        "(gravity_system.connection_rotation_capacity_rad) -- USER DECISION" % len(beams))
+    elif not stories:
+        status, why = "not_evaluated", ("%d gravity beam(s) with shear connections: no connection rotation capacity could be "
+                                        "formed (%s)" % (len(beams), "; ".join(sorted({c["basis"] for c in caps.values()}))[:240]))
     else:
-        status, why = "evaluated", ("record peak storey drift at the %d gravity-beam storey(s) vs connection rotation capacity %.4f rad"
-                                    % (len(stories), float(cap)))
-    return dict(status=status, why=why, cap=(float(cap) if cap else None), stories=stories, n_beams=len(beams))
+        status, why = "evaluated", ("record peak storey drift at the %d gravity-beam storey(s) vs the connection rotation capacity "
+                                    "%.4f-%.4f rad (%s; %s)%s" % (len(stories), min(st_caps.values()), max(st_caps.values()),
+                                                                 GC.GROUNDED if "user" not in srcs else "user value", ", ".join(srcs),
+                                                                 (" -- " + GC.DEFAULT_TEXT + " for %d of %d beam(s)" % (n_def, len(beams))) if n_def else ""))
+    return dict(status=status, why=why, cap=(min(st_caps.values()) if st_caps else None), caps=st_caps, stories=stories,
+                n_beams=len(beams), default_used=n_def, sources=srcs)
+
+
+def _rot_ok(demand, cap):
+    """RF-19: rotation demand vs capacity at the B29 precision; a zero capacity (Table C5.7 footnote [a] / [d] floor)
+    admits no rotation."""
+    if cap <= 0.0:
+        return bool(demand <= 0.0)
+    return bool(_AR.ratio_ok(demand, cap))
 
 
 def _item4_flags(it, r, lower=False):
     if it["status"] != "evaluated":
         return []
     pk = np.asarray(r["peak_story_drift"], float).reshape(len(r["peak_story_drift"]), -1)
-    worst = max(((float(np.nanmax(pk[i])), i) for i in it["stories"] if i < len(pk)), default=None)
-    if worst is None or _AR.ratio_ok(worst[0], it["cap"]):          # B29 rounding, same as the drift checks
+    caps = it.get("caps") or {i: it["cap"] for i in it["stories"]}
+    worst = None
+    for i in it["stories"]:
+        if i < len(pk):
+            v = float(np.nanmax(pk[i])); c = caps[i]
+            if not _rot_ok(v, c) and (worst is None or v / max(c, 1e-12) > worst[0] / max(worst[2], 1e-12)):   # B29 rounding
+                worst = (v, i, c)
+    if worst is None:
         return []
     return ["gravity-beam connection rotation %.4f rad (storey %d drift) > capacity %.4f rad (16.4.1.1 item 4)%s"
-            % (worst[0], worst[1] + 1, it["cap"], " -- lower bound, record incomplete" if lower else "")]
+            % (worst[0], worst[1] + 1, worst[2], " -- lower bound, record incomplete" if lower else "")]
 
 
 def _item6_setup(ch16, hn_in):

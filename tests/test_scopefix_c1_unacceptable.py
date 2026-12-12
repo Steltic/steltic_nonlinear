@@ -30,14 +30,17 @@ def _grav_recs():
     return recs
 
 
-def test_item4_not_evaluated_without_a_connection_capacity():
+def test_item4_evaluated_by_default_from_table_c5_7():
+    """RF-19 (replaces the C1-11 'not evaluated without a user capacity'): with no user value and no HR export the
+    item is evaluated with the disclosed Table C5.7 default geometry; a 3 % storey drift exceeds it."""
+    from nlrha import gravity_connections as GC
     pkg, meta, specs = _gravity_frame()
     recs = _grav_recs()
     recs[5]["peak_story_drift"] = [[0.03, 0.03], [0.03, 0.03]]
     acc = _run(copy.deepcopy(recs), _ch_apply(True), pkg, meta, specs)
     it = acc["verdict"]["unacceptable_item4"]
-    assert it["status"] == "not_evaluated" and "USER DECISION" in it["basis"] and it["n_records"] == 0
-    assert not any("item 4" in f for p in acc["per_record"] for f in p["flags"])
+    assert it["status"] == "evaluated" and GC.DEFAULT_TEXT in it["basis"] and it["n_records"] >= 1
+    assert any("16.4.1.1 item 4" in f for f in next(p for p in acc["per_record"] if p["record"] == "R5")["flags"])
 
 
 def test_item4_counts_a_record_beyond_the_connection_capacity():

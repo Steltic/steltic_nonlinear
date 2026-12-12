@@ -219,9 +219,35 @@ def _c312(P, PCL, M0, kappa):
     return (1.0 - r / 2.0) * M0 if r < 0.2 * kappa else 9.0 / 8.0 * (1.0 - r) * M0
 
 
+AXIAL_FAILURE_TEXT = ("axial failure (RF-18): PUF reaches the axial strength (PUF >= PCL or PUF >= Pye), so no flexural "
+                      "strength is left (MCx or MCy <= 0 by C3-5..C3-8 / C3-12, C3-13); C3-9 is not evaluable and the D/C is "
+                      "the axial term")
+
+
+def axial_failure(MCx, MCy):
+    """RF-18: True where the strengths of member_strengths_raw leave no flexural strength at this PUF."""
+    return not (MCx > 0.0 and MCy > 0.0)
+
+
+def axial_failure_ratio(cap, P, kappa=1.0):
+    """RF-18: the axial term that exhausts the flexural strength, max(PUF / PCL, PUF / Pye of the basis) / kappa
+    (>= 1 wherever axial_failure is True)."""
+    t = "L" if cap.get("force_controlled_flexure") else "E"
+    Pye_t = (cap["FyL"] if t == "L" else cap["Fye"]) / cap["Fye"] * cap["Pye"] if cap.get("Pye") else None
+    r = [abs(P) / v for v in (cap.get("PCL"), Pye_t) if v]
+    return (max(r) / kappa) if r else float("inf")
+
+
 def member_strengths(cap, P, kappa):
+    """(MCx, MCy, basis) at PUF = P, floored at 1e-9 (kept for callers that only read strengths). A C3-9 check uses
+    member_strengths_raw and axial_failure instead (RF-18: the floor turned an axial failure into C3-9 ~ 1e12)."""
+    MCx, MCy, basis = member_strengths_raw(cap, P, kappa)
+    return max(MCx, 1e-9), max(MCy, 1e-9), basis
+
+
+def member_strengths_raw(cap, P, kappa):
     """(MCx, MCy, basis) at PUF = P for this column (expected strengths for deformation-controlled flexure, lower bound
-    for force-controlled flexure)."""
+    for force-controlled flexure); <= 0 where the axial load leaves no flexural strength (RF-18)."""
     t = "L" if cap["force_controlled_flexure"] else "E"
     Pye_t = (cap["FyL"] if t == "L" else cap["Fye"]) / cap["Fye"] * cap["Pye"]
     b = abs(P) / Pye_t if Pye_t else float("inf")
@@ -244,24 +270,30 @@ def member_strengths(cap, P, kappa):
         v = _c312(P, cap["PCL"], cap["MC%syLB" % t], kappa)
         if v < MCy:
             MCy, basis[1] = v, "MCy = C3-12/C3-13 on MCyLB"
-    return max(MCx, 1e-9), max(MCy, 1e-9), basis
+    return MCx, MCy, basis
 
 
 def _end_check(Puf, Mmaj, Mmin, cap, kappa, inplane, oop_permission):
     """C3-9 (with and without the 0.15 permission), C3-10, C3-11 for one end at one instant. None in tension."""
     if not (Puf > 0.0):
         return None
-    MCx, MCy, basis = member_strengths(cap, Puf, kappa)
+    MCx, MCy, basis = member_strengths_raw(cap, Puf, kappa)
+    c310 = Puf / (0.75 * kappa * cap["Pye"])
+    c311 = Puf / (kappa * cap["PCL"])
+    if axial_failure(MCx, MCy):                                      # RF-18: report the axial failure, not C3-9 ~ 1e12
+        ax = axial_failure_ratio(cap, Puf, kappa)
+        return dict(PUF=Puf, Mmaj=Mmaj, Mmin=Mmin, MCx=max(MCx, 0.0), MCy=max(MCy, 0.0), basis=basis, term_major=None,
+                    term_minor=None, oop_term=None, C3_9=None, C3_9_without_permission=None, C3_9_with_permission=None,
+                    permission_applies=False, C3_10=c310, C3_11=c311, axial_failure=True, DC_axial_failure=ax,
+                    axial_failure_text=AXIAL_FAILURE_TEXT, DC=max(c310, c311, ax))
     tx, ty = Mmaj / MCx, Mmin / MCy
     oop = ty if inplane == "major" else tx
     c39_full = (tx + ty) / kappa
     c39_perm = ((tx if inplane == "major" else ty) / kappa) if oop < OOP_LIMIT else c39_full
-    c310 = Puf / (0.75 * kappa * cap["Pye"])
-    c311 = Puf / (kappa * cap["PCL"])
     c39 = c39_perm if oop_permission else c39_full
     return dict(PUF=Puf, Mmaj=Mmaj, Mmin=Mmin, MCx=MCx, MCy=MCy, basis=basis, term_major=tx, term_minor=ty,
                 oop_term=oop, C3_9=c39, C3_9_without_permission=c39_full, C3_9_with_permission=c39_perm,
-                permission_applies=bool(oop < OOP_LIMIT), C3_10=c310, C3_11=c311, DC=max(c39, c310, c311))
+                permission_applies=bool(oop < OOP_LIMIT), C3_10=c310, C3_11=c311, axial_failure=False, DC=max(c39, c310, c311))
 
 
 def _step_forces(run, i):
@@ -336,7 +368,9 @@ def evaluate(pkg, run, i, prm, perf, companions=None):
         v = [r[key] for r in chk if r.get(key) is not None]
         return max(v) if v else None
     worst = dict(DC=wmax("DC"), C3_9=wmax("C3_9"), C3_9_without_permission=wmax("C3_9_without_permission"),
-                 C3_9_with_permission=wmax("C3_9_with_permission"), C3_10=wmax("C3_10"), C3_11=wmax("C3_11"))
+                 C3_9_with_permission=wmax("C3_9_with_permission"), C3_10=wmax("C3_10"), C3_11=wmax("C3_11"),
+                 n_axial_failure=sum(1 for r in chk if r.get("axial_failure")),
+                 axial_failure_columns=sorted({"%s %s" % (r["section"], r["tag"]) for r in chk if r.get("axial_failure")})[:12])
     gov = max(chk, key=lambda r: r["DC"])
     return dict(n=len(chk), n_tension=sum(1 for r in rows if r.get("in_compression") is False),
                 n_errors=sum(1 for r in rows if r.get("error")), rows=sorted(chk, key=lambda r: -r["DC"])[:25],
