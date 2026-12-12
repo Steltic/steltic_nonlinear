@@ -1,4 +1,4 @@
-"""RF-11 (Ex8 loop 0, 2026-12-12): `colab upload` of a 29.5 MB bundle failed three times with a write timeout. Bundles
+"""RF-13 (Ex8 loop 0, 2026-12-12): `colab upload` of a 29.5 MB bundle failed three times with a write timeout. Bundles
 larger than --upload-chunk-mb go up in parts, are joined on the VM and checked (bytes + sha256). Fake Colab; no network."""
 import hashlib
 import json

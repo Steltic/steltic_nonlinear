@@ -99,7 +99,7 @@ print("LAUNCHED:" + json.dumps(meta), flush=True)
 
 
 def join_script(remote: str, n_parts: int, sha256: str, n_bytes: int) -> str:
-    """RF-11 chunked upload: concatenate remote.part000 .. part<n-1> into `remote`, check the byte count and sha256,
+    """RF-13 chunked upload: concatenate remote.part000 .. part<n-1> into `remote`, check the byte count and sha256,
     delete the parts; prints JOIN_STATUS (ok, bytes, sha256, why)."""
     return f"""import hashlib, json, os
 # VM_JOIN (snl.offload)
