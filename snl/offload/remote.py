@@ -16,11 +16,21 @@ import json
 from . import settings as S
 
 
+# RF-26(c): the local watchdog kills a colab call that prints nothing for $SNL_COLAB_IDLE_MIN (default 5 min). Scripts that can
+# be silent for long (pip install, tar of a large job folder, joining a large bundle) print a line every 60 s.
+HEARTBEAT = """import threading as _hb_t, time as _hb_time
+def _hb_beat():
+    while True:
+        _hb_time.sleep(60); print("[vm alive]", flush=True)
+_hb_t.Thread(target=_hb_beat, daemon=True).start()
+"""
+
+
 def bootstrap_script(pins: dict, constraints_text: str) -> str:
     repos = [(name, v["url"], v["sha"]) for name, v in sorted(pins.items())]
     return f"""import json, os, platform, shutil, subprocess, sys
 # VM_BOOTSTRAP (snl.offload)
-def run(cmd, cwd=None):
+{HEARTBEAT}def run(cmd, cwd=None):
     print("[vm-bootstrap] $", " ".join(cmd), flush=True)
     subprocess.run(cmd, cwd=cwd, check=True)
 
@@ -103,11 +113,24 @@ def join_script(remote: str, n_parts: int, sha256: str, n_bytes: int) -> str:
     delete the parts; prints JOIN_STATUS (ok, bytes, sha256, why)."""
     return f"""import hashlib, json, os
 # VM_JOIN (snl.offload)
-dst = {remote!r}
+{HEARTBEAT}dst = {remote!r}
 parts = [dst + ".part%03d" % i for i in range({int(n_parts)})]
 st = {{"ok": False, "bytes": 0, "sha256": None, "why": None}}
 missing = [p for p in parts if not os.path.isfile(p)]
-if missing:
+
+def _sha(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+if missing and os.path.isfile(dst) and os.path.getsize(dst) == {int(n_bytes)} and _sha(dst) == {sha256!r}:
+    st.update(ok=True, bytes={int(n_bytes)}, sha256={sha256!r}, already_joined=True)   # RF-26(c): a retried join after a lost connection
+    for p in parts:
+        if os.path.isfile(p):
+            os.remove(p)
+elif missing:
     st["why"] = "missing part(s): " + ", ".join(os.path.basename(p) for p in missing[:5])
 else:
     h = hashlib.sha256(); n = 0
@@ -135,7 +158,7 @@ def poll_script(job_name: str, uploaded: dict, max_wait_s: int, poll_s: int) -> 
     """`uploaded` = {bundle-relative path: sha256} of everything uploaded (unchanged ones are not returned)."""
     return f"""import glob, hashlib, json, os, tarfile, time
 # VM_POLL (snl.offload)
-job_dir = os.path.join({S.REMOTE_WORK!r}, {job_name!r})
+{HEARTBEAT}job_dir = os.path.join({S.REMOTE_WORK!r}, {job_name!r})
 rc_path = os.path.join(job_dir, "remote_exit_code.txt")
 meta = json.load(open(os.path.join(job_dir, "remote_proc.json")))
 uploaded = json.loads({json.dumps(uploaded)!r})
@@ -217,7 +240,7 @@ def partial_script(job_name: str, uploaded: dict) -> str:
     `snl offload stop`, `recover --stop-only`)."""
     return f"""import hashlib, json, os, tarfile
 # VM_PARTIAL (snl.offload)
-job_dir = os.path.join({S.REMOTE_WORK!r}, {job_name!r})
+{HEARTBEAT}job_dir = os.path.join({S.REMOTE_WORK!r}, {job_name!r})
 uploaded = json.loads({json.dumps(uploaded)!r})
 skip = {{"remote_proc.json", ".log_offsets.json"}}
 tar_p = {S.REMOTE_ROOT + "/partial_bundle.tar.gz"!r}

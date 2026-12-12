@@ -1374,3 +1374,45 @@ and `snl offload recover` would have stopped a VM it could not reach.
     - the backoff unit.
   - The fake VM has a `fail_poll` knob.
 
+## RF-26(c) watchdog on every local colab call
+
+Ex12 loop 1 (2026-12-12): during the tier-1 aggregation, the RF-13 join exec (`colab exec ... --timeout 0`) printed
+"RuntimeError: Connection was lost." and `colab.exe` then stayed alive with no I/O. The runner's transient-drop retry
+fires only when the exec exits, so it never ran; the run stalled until the process was killed by hand 10 min later.
+
+- `snl/offload/colab.py`: `ColabCLI.invoke` starts every colab process (streamed or captured) under a watchdog.
+  - It kills the local process tree (Windows `taskkill /T`, POSIX process group) and raises `ColabHung` (a
+    `ColabError`) in two cases:
+    - the CLI's "Connection was lost" error line is printed and the process has not exited 15 s later;
+    - no output for the idle bound. The default is 5 min (`$SNL_COLAB_IDLE_MIN`); upload and download use 20 min
+      (`$SNL_COLAB_TRANSFER_IDLE_MIN`).
+  - The wall-clock timeout kills the tree too.
+  - `_retry` treats `ColabHung` as a transient drop.
+  - `stop` turns a watchdog kill into rc 124 and confirms from the listing.
+  - The VM is never stopped by the watchdog. The RF-23 poll backoff, `LostContact` (left running) and `VMGone`
+    semantics are unchanged.
+- `snl/offload/runner.py`: `colab_client(config, opts)` builds every real client with the run's bounds; `attach`
+  carries overrides.
+- `snl/offload/cli.py`: `--colab-idle-min` and `--colab-transfer-idle-min` on `run`, `recover`, `attach` and `stop`.
+- `snl/offload/remote.py`:
+  - The bootstrap, join, poll and partial scripts print `[vm alive]` every 60 s, so long silent steps are not killed.
+  - The join is idempotent: if the parts are gone and the joined bundle matches the byte count and sha256, it reports
+    ok with `already_joined`.
+- No other module starts a colab process; a test checks this.
+- Tests: `tests/test_rf26c_colab_watchdog.py` (15 tests against `tests/offload_fakes/fake_colab_cli.py`, which gains
+  the hang modes lost / hang / hang_child / beat), covering:
+  - "Connection was lost" then a hang: killed and retried;
+  - a silent exec: killed and retried;
+  - the whole process tree is killed;
+  - a chatty call is not killed;
+  - an always-hung call raises after 3 attempts, never a stop;
+  - the poll keeps the RF-23 `LostContact` semantics, and recovers after one hang;
+  - a hung stop returns rc 124;
+  - the wall-clock timeout still applies;
+  - the regex;
+  - join idempotence;
+  - the heartbeats;
+  - the options and the environment default;
+  - no bypass of the wrapper.
+- Not included: `snl offload attach` adopting a run that has no `run_in_progress.json` (runs started before PR #33).
+  It is still open.

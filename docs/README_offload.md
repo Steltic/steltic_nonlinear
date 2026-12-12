@@ -226,6 +226,21 @@ pressure from other jobs, and two tier-2 VMs kept running with nobody watching t
   **running**. The registry keeps it `running`, with no runner. The run record lists it under `left_running`, the run
   is `incomplete` (exit 6), and the warning names `snl offload attach`.
 - The only exception is a VM that `colab sessions` no longer lists (stopped from outside). That ends its slice at once.
+- **A hung local colab call is killed, never the VM (RF-26(c)).** On Ex12 loop 1 a join exec printed the CLI's
+  "Connection was lost" error and then `colab.exe` stayed alive with no output, so the retry never ran. Every local
+  `colab` call (exec, poll, join, launch, status, upload, download, stop, sessions) now runs under a watchdog in
+  `ColabCLI.invoke`. The watchdog kills the local colab **process tree** and raises `ColabHung`, which goes through the
+  normal transient-drop retry and the poll backoff above, when:
+  - the CLI prints "Connection was lost" and has not exited 15 s later;
+  - it prints nothing for `--colab-idle-min` (default 5; `$SNL_COLAB_IDLE_MIN`);
+  - for upload / download, it prints nothing for `--colab-transfer-idle-min` (default 20; `$SNL_COLAB_TRANSFER_IDLE_MIN`).
+    The CLI prints nothing during a transfer: it is one HTTP request with its own socket timeout.
+  - The wall-clock timeout of each call still applies.
+  - The options are on `run`, `recover`, `attach` and `stop`.
+  - VM scripts that can be silent for long print `[vm alive]` every 60 s: bootstrap, join, poll (including the results
+    tar) and partial pull.
+  - The RF-13 join is idempotent: a retried join after the VM had already joined verifies the joined bundle.
+  - A hung `colab stop` returns rc 124. The stop is then confirmed from `colab sessions` as before.
 - **`snl offload attach <job>`** supervises the launched VMs of the job's interrupted run again: no allocation, bootstrap,
   upload or launch.
   - It resumes the poll, checkpoint sync and results download, and reuses results the earlier supervisor had already
@@ -295,5 +310,6 @@ Limitations:
 ## Tests
 
 `tests/test_offload_*.py` use a fake Colab (`tests/offload_fakes/fake_vm.py`) and a stub `snl` on the "VM". The
-`tests/offload_fakes/fake_colab_cli.py` executable is used for the wrapper tests. A socket guard is active both in
+`tests/offload_fakes/fake_colab_cli.py` executable is used for the wrapper tests, including the RF-26(c) watchdog
+(hung exec, a printed "Connection was lost" followed by a hang, a child process holding the pipe). A socket guard is active both in
 process and in every child process. No test contacts a network or the real CLI.
