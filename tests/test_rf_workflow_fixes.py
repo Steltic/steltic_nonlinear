@@ -186,6 +186,8 @@ def test_nsp_failure_never_skips_the_nlrha_and_superseded_is_recorded(tmp_path, 
     job = _snl_job(tmp_path)
     order = []
     def fake_run(cmd, log, env=None, cwd=None):
+        if "--precheck" in cmd:                                                       # RF-12 pre-check: no file -> default order
+            return dict(returncode=0, seconds=0, log=log)
         order.append(cmd[2])
         if cmd[2] == "pushover":
             json.dump(_po(stopped=True), open(os.path.join(job, "pushover", "pushover_package.json"), "w"))

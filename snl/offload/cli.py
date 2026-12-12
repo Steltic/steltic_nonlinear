@@ -78,7 +78,7 @@ def main(argv=None) -> int:
     rn.add_argument("--poll-seconds", type=int, default=15)
     rn.add_argument("--bootstrap-timeout-s", type=int, default=1800)
     rn.add_argument("--upload-chunk-mb", type=float, default=RN.DEFAULT_UPLOAD_CHUNK_MB,
-                    help="RF-11: upload bundles larger than this in parts of this size, joined and sha256-checked on the VM "
+                    help="RF-13: upload bundles larger than this in parts of this size, joined and sha256-checked on the VM "
                          "(default %(default)s; 0 = one upload as before)")
     rn.add_argument("--slice-time-limit-s", type=float, default=0.0,
                     help="runner-level backstop: stop a VM whose solver has run this long (pull partial results first; 0 = off). "

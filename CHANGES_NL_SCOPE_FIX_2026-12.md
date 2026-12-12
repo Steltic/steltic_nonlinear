@@ -1092,7 +1092,7 @@ timelimit, guardfix) are history; they no longer describe the code.
   record and with the old kill-switch variable and file set; and that the tier-2 aggregation uploads the shard records
   unscanned. The runner, tier-2 and timelimit tests no longer record consent.
 
-## RF-11 chunked upload
+## RF-13 chunked upload (labelled RF-11 in PR #27; renumbered to the Ex8 list)
 
 Ex8 loop 0 (2026-12-12): the route C aggregation offload (68 files, 29.5 MB compressed) failed twice at `colab upload`,
 with three attempts each (SSLWantWriteError, then "The write operation timed out"). No compute units were used and both
@@ -1105,7 +1105,7 @@ VMs were stopped and confirmed. Smaller bundles (2-3 MB) had uploaded without tr
 - Applies to every VM upload: tier 1, tier-2 shards and the tier-2 aggregation bundle (which carries every record
   file).
 - The run record gets `slices[].upload` (`mode` single / chunked, `parts`, `bytes`, `sha256`).
-- Tests: `tests/test_rf11_chunked_upload.py` (parts uploaded and joined byte for byte; small bundles and `0` keep one
+- Tests: `tests/test_rf13_chunked_upload.py` (parts uploaded and joined byte for byte; small bundles and `0` keep one
   upload; a lost part is an error with the VM stopped; the join script refuses a corrupt part).
 
 ## RF-15 VM working directory
@@ -1176,3 +1176,39 @@ the same time, and each tier-2 run wants 4 VMs (po, n1, n2, agg).
   - pruning and the `slots` subcommand.
 
   The test fixture points `SNL_OFFLOAD_SLOTS` at a temporary file.
+
+## RF-11 NLRHA record key: analysis-code fingerprint and job inputs
+
+Ex8 workflow test (2026-12-12): every edit to the acceptance or the report changed the code fingerprint in the record
+resume key, so the saved records could no longer be used (the Ex8 loop-0 records after RF-4..10).
+
+- `nlrha/code_fingerprint.py`: `fingerprint()` hashes only the analysis code: every `.py` file of `pushover/` and
+  `nlrha/` except `POST_ONLY` (acceptance, redesign, streaming, report, viewers, design criteria, docx, command lines,
+  NSP-only post-processing). A new module is in it by default. `fingerprint_all()` keeps the whole-package hash for
+  display.
+- `nlrha/cli.py`: the key gains `inputs`, an md5 of the job one record analysis is handed (`_job_inputs_hash`),
+  and `code_scope = analysis/1`. The inputs are:
+  - the parameter file actually read (placeholder included);
+  - the Chapter 16 analysis sections `ANALYSIS_CH16`;
+  - the gravity axials and the nodal and element loads;
+  - the record (`REC_FIELDS`);
+  - xi, dt, the free vibration, the integrator, the budgets and the mass placement.
+
+  Folder paths are left out (local and VM keys agree) and floats are taken at 9 significant digits.
+- Records saved under the earlier key run once more.
+- Tests: `tests/test_rf11_rf12.py`. They check that:
+  - an acceptance edit keeps the fingerprint and an analysis edit changes it;
+  - the record worker imports no `POST_ONLY` module;
+  - the analysis code reads only the hashed Chapter 16 sections;
+  - the input hash tracks every input above and ignores paths.
+
+## RF-12 NLRHA first when the NSP is not permitted alone
+
+- `pushover run --precheck` (`pushover/nsp_precheck.py`) runs the ASCE 41-23 7.3.2.1 item 2 higher-mode test
+  without a push and writes `pushover/nsp_precheck.json`. It uses the same code and spectrum route as the push.
+- `snl run` with both the NSP and the NLRHA runs the pre-check first:
+  - **Higher modes significant:** the order becomes NLRHA → pushover → DDM. If the NLRHA is NOT ACCEPTABLE, the NSP is
+    not run: "not run, superseded by the NLRHA failure", rule RF-12. It is not counted as a failed step, an older
+    pushover package is not shown, and `snl report` keeps the decision.
+  - **Otherwise:** the default order, with RF-5 unchanged.
+- Tests: `tests/test_rf11_rf12.py` (order and skip rules, the `snl run` flows, pre-check = push ratio on a portal).

@@ -152,13 +152,30 @@ def cmd_run(a):
         status["finished"] = time.strftime("%Y-%m-%dT%H:%M:%S")
         json.dump(status, open(os.path.join(job, "snl_run.json"), "w"), indent=1)
         return 1
+    def _po_cmd():
+        cmd = [py, "-m", "pushover", "run", job] + site + params + route_args + (["--two-period"] if a.target == "code" else []) + (["--tail", a.tail] if a.tail else []) + (["--post-cap-ratio", str(a.post_cap_ratio)] if a.post_cap_ratio else []) + (["--time-limit-s", str(a.time_limit_s)] if getattr(a, "time_limit_s", None) is not None else [])
+        plast = a.plasticity if a.plasticity else "fibre"
+        nseg = a.member_nseg if a.member_nseg is not None else (4 if plast == "fibre" else 1)
+        cmd += ["--plasticity", plast, "--member-nseg", str(nseg)]
+        if a.risk_category: cmd += ["--risk-category", a.risk_category]     # BPON levels, ASCE 41-23 Table 2-5
+        return cmd
+    from . import workflow as _WF
+    pre = None
+    if "pushover" in steps and "nlrha" in steps and not os.environ.get("SNL_NLRHA_ONLY_RECORDS"):
+        pre = _nsp_precheck(job, _po_cmd() + ["--precheck"], log, env)           # RF-12: order the NSP and the NLRHA
+        status["nsp_precheck_rf12"] = pre
+        steps = _WF.rf12_order(steps, pre)
+        print(">> RF-12 pre-check: higher modes %s -> step order %s" % (pre.get("status"), " -> ".join(steps)), flush=True)
     for s in steps:
         if s == "pushover":
-            cmd = [py, "-m", "pushover", "run", job] + site + params + route_args + (["--two-period"] if a.target == "code" else []) + (["--tail", a.tail] if a.tail else []) + (["--post-cap-ratio", str(a.post_cap_ratio)] if a.post_cap_ratio else []) + (["--time-limit-s", str(a.time_limit_s)] if getattr(a, "time_limit_s", None) is not None else [])
-            plast = a.plasticity if a.plasticity else "fibre"
-            nseg = a.member_nseg if a.member_nseg is not None else (4 if plast == "fibre" else 1)
-            cmd += ["--plasticity", plast, "--member-nseg", str(nseg)]
-            if a.risk_category: cmd += ["--risk-category", a.risk_category]     # BPON levels, ASCE 41-23 Table 2-5
+            if pre and pre.get("nlrha_first"):
+                sk = _WF.rf12_skip(job, pre, status["steps"].get("nlrha"))
+                status.setdefault("rf12", {})["decision"] = sk
+                if sk.get("skip"):
+                    status["steps"]["pushover"] = dict(returncode=None, seconds=0, skipped=sk["text"], superseded=dict(text=sk["text"], why=sk["why"], rule="RF-12"))
+                    print("   pushover -> %s: %s" % (sk["text"].upper(), sk["why"]), flush=True)
+                    continue
+            cmd = _po_cmd()
         elif s == "nlrha":
             cmd = [py, "-m", "nlrha", "run", job, "--parallel", str(a.parallel), "--dt", str(a.dt), "--integrator", a.integrator, "--n", str(a.n_records)] + site + params
             if a.records_set: cmd += ["--records-set"] + list(a.records_set)
@@ -203,8 +220,9 @@ def cmd_run(a):
     not_evaluated = {k: v["not_evaluated"] for k, v in status["steps"].items() if v.get("not_evaluated")}
     # RF-5: an NSP that did not complete, where the NLRHA governs and fails, is superseded (not a failure of this loop)
     superseded = None
-    if "pushover" in status["steps"] and "nlrha" in status["steps"]:
-        from . import workflow as _WF
+    if (status["steps"].get("pushover") or {}).get("superseded", {}).get("rule") == "RF-12":
+        superseded = dict(superseded=True, skipped=True, **status["steps"]["pushover"]["superseded"])   # RF-12: NSP not run
+    elif "pushover" in status["steps"] and "nlrha" in status["steps"]:
         superseded = _WF.nsp_superseded(job, step=status["steps"]["pushover"])
         status["steps"]["pushover"]["nsp_rule_rf5"] = superseded
         if superseded.get("superseded"):
@@ -232,7 +250,7 @@ def cmd_run(a):
     msg = ("FAILED steps: " + ", ".join(bad) + " (see snl_run.log)") if bad else "no step failed."
     sup_steps = [s for s, v in status["steps"].items() if v.get("superseded")]
     if sup_steps:
-        msg += " SUPERSEDED (RF-5): " + ", ".join("%s %s" % (s, status["steps"][s]["superseded"]["text"]) for s in sup_steps) + "."
+        msg += " SUPERSEDED (RF-5/RF-12): " + ", ".join("%s %s" % (s, status["steps"][s]["superseded"]["text"]) for s in sup_steps) + "."
     if not_evaluated:
         msg += " NOT EVALUATED (system not supported): " + ", ".join(not_evaluated) + "."
     print(">> done.", msg, "Outputs in", job)
@@ -288,6 +306,21 @@ def _agg_route_step(a, job, step, params_path, route_args, log, env):
                                     "nlrha/agg_route.json)" % (res.get("returncode"), job))
         print("!! " + step["workflow_failure"], flush=True)
     return step
+
+
+def _nsp_precheck(job, cmd, log, env):
+    """RF-12: run `pushover run --precheck` and return pushover/nsp_precheck.json (status not_evaluated, default step
+    order, on any failure -- disclosed, never a reason to stop)."""
+    p = os.path.join(job, "pushover", "nsp_precheck.json")
+    if os.path.exists(p):
+        os.remove(p)                                               # never read a stale pre-check
+    res = _run(cmd, log, env=env)
+    pre = _load_json_quiet(p)
+    if not pre:
+        return dict(status="not_evaluated", nlrha_first=False, returncode=res.get("returncode"),
+                    reason="pre-check wrote no nsp_precheck.json (rc %s; see snl_run.log): default step order" % res.get("returncode"))
+    pre["returncode"] = res.get("returncode"); pre["seconds"] = res.get("seconds")
+    return pre
 
 
 def _load_json_quiet(path):

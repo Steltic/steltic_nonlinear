@@ -191,11 +191,11 @@ DEFAULT_ALLOC_BACKOFF_S = 60.0
 DEFAULT_ALLOC_BACKOFF_MAX_S = 900.0
 DEFAULT_SLOT_POLL_S = 30.0
 SLICE_PRIORITY = {"n1": 0, "n2": 0, "agg": 0, "single": 0, "po": 1}   # with few slots the NLRHA shards go before "po"
-DEFAULT_UPLOAD_CHUNK_MB = 8.0      # RF-11: Ex8 loop 0 -- a 29.5 MB bundle failed `colab upload` three times (write timeout)
+DEFAULT_UPLOAD_CHUNK_MB = 8.0      # RF-13: Ex8 loop 0 -- a 29.5 MB bundle failed `colab upload` three times (write timeout)
 
 
 def upload_bundle(cli, session, tar_path, remote, chunk_mb=DEFAULT_UPLOAD_CHUNK_MB, echo=print) -> dict:
-    """RF-11: upload the bundle in parts of at most `chunk_mb` MB (each part with the CLI's own retries), then join them
+    """RF-13: upload the bundle in parts of at most `chunk_mb` MB (each part with the CLI's own retries), then join them
     on the VM and check the byte count and sha256 there. A bundle no larger than one part, or chunk_mb <= 0, goes in one
     `colab upload` as before. Returns {mode, parts, bytes, sha256}; raises ColabError when the join check fails."""
     tar_path = pathlib.Path(tar_path)
@@ -221,7 +221,7 @@ def upload_bundle(cli, session, tar_path, remote, chunk_mb=DEFAULT_UPLOAD_CHUNK_
                 pp.write_bytes(b)
                 parts.append(pp)
                 i += 1
-        echo("[offload] uploading %s in %d part(s) of <= %.0f MB (RF-11)" % (tar_path.name, len(parts), chunk_mb))
+        echo("[offload] uploading %s in %d part(s) of <= %.0f MB (RF-13)" % (tar_path.name, len(parts), chunk_mb))
         for i, pp in enumerate(parts):
             cli.upload(session, pp, "%s.part%03d" % (remote, i))
         cp = cli.exec_code(session, R.join_script(remote, len(parts), sha, n), timeout=900)

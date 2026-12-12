@@ -80,7 +80,7 @@ in `colab_offload/job_bundle_manifest.json` and in the run record.
 | `--checkpoint-interval-s` | How often NLRHA record checkpoints are synced back. |
 | `--poll-seconds` | How often the VM is polled. |
 | `--slice-time-limit-s` | Runner backstop (default 0 = off): stop a VM whose solver has run this long, after pulling its partial results. |
-| `--upload-chunk-mb` | RF-11 (default 8): a bundle larger than this goes up in parts of this size; the VM joins them and checks the byte count and sha256 before unpacking (a failed check stops the run, VM stopped). `0` = one upload as before. Ex8: a 29.5 MB bundle failed `colab upload` three times with a write timeout. |
+| `--upload-chunk-mb` | RF-13 (default 8): a bundle larger than this goes up in parts of this size; the VM joins them and checks the byte count and sha256 before unpacking (a failed check stops the run, VM stopped). `0` = one upload as before. Ex8: a 29.5 MB bundle failed `colab upload` three times with a write timeout. |
 
 ## What is uploaded (the bundle)
 
@@ -222,12 +222,15 @@ the NLRHA record checkpoints, the recorders and curves, and a pushover package o
 ## Reproducibility
 
 The NLRHA per-record resume key includes:
-- the inputs;
-- a fingerprint of the `pushover` and `nlrha` code as loaded (`nlrha/code_fingerprint.py`);
+- the inputs: since RF-11, an md5 of the job inputs one record is handed, without folder paths, so local and VM keys
+  agree;
+- a fingerprint of the ANALYSIS code of `pushover` and `nlrha` as loaded. Since RF-11 it leaves out the acceptance,
+  report, viewer and command-line modules (`nlrha/code_fingerprint.py` → `POST_ONLY`);
 - the openseespy version.
 
-So a record saved by other code or another openseespy build is run again, never merged. One consequence: records saved
-before this change are run once more on the next `--resume`.
+So a record saved by other analysis code or another openseespy build is run again, never merged. A change to the
+acceptance or the report keeps the records. One consequence: records saved before RF-11 are run once more on the next
+`--resume`. The VM prints the analysis fingerprint.
 
 Limitations:
 - **Monkey patches.** The fingerprint does not see monkey patches applied from modules outside those two packages.

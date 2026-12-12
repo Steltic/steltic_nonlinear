@@ -248,9 +248,24 @@ Every finished record is saved at once to `nlrha/records/r<i>[_m<placement>][_no
 - **Aggregation only (RF-4 c).** `nlrha run --resume-only` and `snl run --aggregate-only` assemble the suite from the
   saved records alone (they imply `--resume` and set `NLRHA_RESUME_ONLY=1`). A record that is missing, or was saved with
   other inputs or code, stops the run; nothing is recomputed.
-- **Resume key.** The key of a saved record includes the code fingerprint (every `.py` file of `pushover/` and
-  `nlrha/`). Records saved by another code revision are therefore not reused, and an aggregation-only run refuses them.
-  RF-7 adds `brace_lc`, the hash of the HR brace-length export, only when the package has the export.
+- **Resume key (RF-11).** The key of a saved record holds three parts:
+  - **The analysis code fingerprint** (`code`, `code_scope = analysis/1`). This covers every `.py` file of
+    `pushover/` and `nlrha/` except the modules that never change a record (`nlrha/code_fingerprint.py` →
+    `POST_ONLY`): the 16.4 acceptance, the redesign targets, the report, the viewers, the design criteria, the
+    aggregation stream, the command lines, and the NSP-only post-processing. A change to the acceptance or the report
+    therefore keeps the saved records usable. A change to the model, the integrator or the record loop runs them again.
+    A new module is in the fingerprint unless it is listed.
+  - **The job inputs** (`inputs`): an md5 of what one record analysis is handed. This covers the parameter file
+    actually read (the repository placeholder when none is given), the Chapter 16 sections the analysis reads
+    (`gravity`, `damping`, `torsion`, `collapse_drift_stop`), the gravity axials and the nodal and element gravity
+    loads, the record (accelerations, scale factor, components, window), ξ, dt, the free vibration, the integrator,
+    the budgets and the mass placement.
+    - Folder paths are left out, so a record computed here is accepted by an aggregation on an offload VM.
+    - Floats are taken at 9 significant digits.
+    - The acceptance sections of `ch16_params.json` are not in the key.
+  - The openseespy version, and `brace_lc` (the HR brace-length export, RF-7) where the package has one.
+
+  Records saved under the earlier key (whole-package fingerprint, no `inputs`) are run once more.
 
 ## Redesign targets (RF-6, 2026-12-12)
 
