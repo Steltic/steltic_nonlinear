@@ -42,6 +42,15 @@ def _run_options(p):
     p.add_argument("--no-resume", action="store_true")
 
 
+def _watchdog_options(p):
+    """RF-26(c): bounds of the local colab-process watchdog (the VM is never stopped by it)."""
+    p.add_argument("--colab-idle-min", type=float, default=None,
+                   help="kill a local colab exec / poll / status call that prints nothing for this long, then retry (default "
+                        "$SNL_COLAB_IDLE_MIN or 5); a printed 'Connection was lost' is killed after 15 s")
+    p.add_argument("--colab-transfer-idle-min", type=float, default=None,
+                   help="the same bound for upload / download, which print nothing until done (default $SNL_COLAB_TRANSFER_IDLE_MIN or 20)")
+
+
 def _split(argv):
     if "--" in argv:
         i = argv.index("--")
@@ -97,17 +106,19 @@ def main(argv=None) -> int:
                     help="RF-23: stop supervising a VM no poll has reached for this long; it is LEFT RUNNING (never stopped because a poll failed) for `snl offload attach`")
     rn.add_argument("--retry-backoff-s", type=float, default=RN.DEFAULT_RETRY_BACKOFF_S, help="RF-23: first wait after a failed poll / download (doubles)")
     rn.add_argument("--retry-backoff-max-s", type=float, default=RN.DEFAULT_RETRY_BACKOFF_MAX_S)
-    rv = sub.add_parser("recover"); rv.add_argument("job"); rv.add_argument("--stop-only", action="store_true"); rv.add_argument("--force", action="store_true")
+    _watchdog_options(rn)
+    rv = sub.add_parser("recover"); _watchdog_options(rv); rv.add_argument("job"); rv.add_argument("--stop-only", action="store_true"); rv.add_argument("--force", action="store_true")
     rv.add_argument("--poll-attempts", type=int, default=RN.DEFAULT_RECOVER_POLL_ATTEMPTS,
                     help="RF-23: polls (with backoff) before an unreachable VM is left running -- never stopped for a failed poll")
     rv.add_argument("--retry-backoff-s", type=float, default=RN.DEFAULT_RETRY_BACKOFF_S)
     rv.add_argument("--retry-backoff-max-s", type=float, default=RN.DEFAULT_RETRY_BACKOFF_MAX_S)
     at = sub.add_parser("attach", help="RF-23: supervise the launched VMs of an interrupted run again, then merge and stop as `run` would")
+    _watchdog_options(at)
     at.add_argument("job"); at.add_argument("--session", help="only this VM: download its results, stop it (single / po: merged)")
     at.add_argument("--lost-contact-min", type=float, default=None); at.add_argument("--retry-backoff-s", type=float, default=None)
     at.add_argument("--retry-backoff-max-s", type=float, default=None)
     st = sub.add_parser("stop", help="stop this job's live VM(s) now: pull partial results first, then stop and confirm")
-    st.add_argument("job"); st.add_argument("--session")
+    st.add_argument("job"); st.add_argument("--session"); _watchdog_options(st)
     mg = sub.add_parser("merge"); mg.add_argument("job"); mg.add_argument("--session", required=True)
     sw = sub.add_parser("sweep"); sw.add_argument("--job", action="append", default=[]); sw.add_argument("--jobs-root"); sw.add_argument("--stop", action="store_true")
     sub.add_parser("slots", help="RF-17: show the account-wide Colab slot queue (no network)")

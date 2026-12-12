@@ -127,6 +127,12 @@ def pid_alive(pid) -> bool:
         return False
 
 
+def colab_client(config, opts):
+    """The real Colab CLI wrapper with this run's RF-26(c) watchdog bounds (None = $SNL_COLAB_IDLE_MIN / defaults)."""
+    return C.ColabCLI(config=config, auth=getattr(opts, "auth", "oauth2"), idle_min=getattr(opts, "colab_idle_min", None),
+                      transfer_idle_min=getattr(opts, "colab_transfer_idle_min", None))
+
+
 # ---------------------------------------------------------------------------------------- RF-23 re-attach --------
 class VMGone(C.ColabError):
     """RF-23: a poll failed and `colab sessions` no longer lists the VM (stopped from outside, e.g. `snl offload stop`)."""
@@ -739,7 +745,7 @@ def run(job, opts, client_factory=None, echo=print, attach=False) -> int:
     man = B.pack(plan)
     tar_path = pathlib.Path(man["bundle_path"])
     uploaded = {f["rel"]: f["sha256"] for f in plan["files"]}
-    client_factory = client_factory or (lambda config=None: C.ColabCLI(config=config, auth=opts.auth))
+    client_factory = client_factory or (lambda config=None: colab_client(config, opts))
     ctx = Ctx(job, plan, opts, client_factory, echo)
     steps = plan["steps"]
     n_members = _count_members(job)
@@ -1051,7 +1057,7 @@ def recover(job, opts, client_factory=None, echo=print) -> int:
       * --stop-only: the user's explicit stop -- partial results pulled from a launched VM first, then stopped."""
     job = pathlib.Path(job).resolve()
     reg = Registry(job)
-    client_factory = client_factory or (lambda config=None: C.ColabCLI(config=config, auth=opts.auth))
+    client_factory = client_factory or (lambda config=None: colab_client(config, opts))
     plan = S.read_json(S.offload_dir(job) / "job_bundle_manifest.json", {}) or {}
     uploaded = {f["rel"]: f["sha256"] for f in plan.get("files", [])}
     attempts = int(getattr(opts, "poll_attempts", DEFAULT_RECOVER_POLL_ATTEMPTS) or DEFAULT_RECOVER_POLL_ATTEMPTS)
@@ -1129,7 +1135,8 @@ def attach(job, opts, client_factory=None, echo=print) -> int:
     if not rec:
         echo("[offload] no offload run recorded for %s (%s missing): nothing to attach" % (job, _progress_path(job)))
         return RC_ERROR
-    over = {k: getattr(opts, k) for k in ("lost_contact_min", "retry_backoff_s", "retry_backoff_max_s", "auth")
+    over = {k: getattr(opts, k) for k in ("lost_contact_min", "retry_backoff_s", "retry_backoff_max_s", "auth", "colab_idle_min",
+                                          "colab_transfer_idle_min")
             if getattr(opts, k, None) is not None}
     ns = argparse.Namespace(**dict(rec.get("opts") or {}, **over))
     sess = getattr(opts, "session", None)
@@ -1143,7 +1150,7 @@ def attach(job, opts, client_factory=None, echo=print) -> int:
     if pid_alive(e.get("pid")) and e.get("host") == socket.gethostname() and int(e.get("pid") or 0) != os.getpid():
         echo("[offload] %s: still supervised by a live runner (pid %s)" % (sess, e.get("pid")))
         return RC_ERROR
-    client_factory = client_factory or (lambda config=None: C.ColabCLI(config=config, auth=ns.auth))
+    client_factory = client_factory or (lambda config=None: colab_client(config, ns))
     plan = S.read_json(S.offload_dir(job) / "job_bundle_manifest.json", {}) or {}
     uploaded = {f["rel"]: f["sha256"] for f in plan.get("files", [])}
     cli = client_factory(config=pathlib.Path(e["config"]))
@@ -1194,7 +1201,7 @@ def stop(job, opts, client_factory=None, echo=print) -> int:
     its VM and records the slice as stopped / incomplete). A failed pull never blocks the stop."""
     job = pathlib.Path(job).resolve()
     reg = Registry(job)
-    client_factory = client_factory or (lambda config=None: C.ColabCLI(config=config, auth=opts.auth))
+    client_factory = client_factory or (lambda config=None: colab_client(config, opts))
     plan = S.read_json(S.offload_dir(job) / "job_bundle_manifest.json", {}) or {}
     uploaded = {f["rel"]: f["sha256"] for f in plan.get("files", [])}
     rc, n = RC_OK, 0
@@ -1237,7 +1244,7 @@ def merge_session(job, session, echo=print) -> int:
 def sweep(opts, client_factory=None, echo=print) -> int:
     """List every Colab assignment of this account and match it to the session registries of the jobs given (or under
     $SNL_JOBS). Registry VMs whose local runner is gone are stopped with --stop; unknown assignments are only listed."""
-    client_factory = client_factory or (lambda config=None: C.ColabCLI(config=config, auth=opts.auth))
+    client_factory = client_factory or (lambda config=None: colab_client(config, opts))
     jobs = [pathlib.Path(j) for j in (opts.job or [])]
     root = opts.jobs_root or os.environ.get("SNL_JOBS")
     if not jobs and root:
