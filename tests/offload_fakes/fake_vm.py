@@ -35,6 +35,7 @@ class Server:
         self.extra_env = {}
         self.uploads = []
         self.fail_partial = False         # timelimit: the partial-pull exec fails
+        self.fail_poll = 0                # RF-23: the next N poll execs raise (a dropped websocket); -1 = every poll
 
     def vm(self, session):
         d = self.root / session
@@ -121,6 +122,10 @@ class FakeColab:
                 raise RuntimeError("partial pull failed on the fake VM")
         else:
             self.s.calls.append((session, "exec " + ("launch" if "# VM_LAUNCH" in code else "poll")))
+            if "# VM_POLL" in code and self.s.fail_poll:
+                if self.s.fail_poll > 0:
+                    self.s.fail_poll -= 1
+                raise RuntimeError("websocket connection dropped (fake)")
         vm = self.s.vm(session).as_posix()
         code = code.replace(REMOTE_PY, sys.executable.replace("\\", "/")).replace("/content", vm)
         fd, path = tempfile.mkstemp(suffix=".py")

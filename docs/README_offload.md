@@ -207,7 +207,7 @@ session and endpoint are absent from `colab sessions`. If the stop cannot be con
 The session registry `colab_offload/sessions.json` records each VM, its state and the local process that owns it.
 
 **Partial results before any early stop.** Before a VM is stopped for any reason other than a finished solver (the
-runner's `--slice-time-limit-s` backstop, a cancel, a lost poll, an error, `snl offload stop`,
+runner's `--slice-time-limit-s` backstop, a cancel, an error, a VM that `colab sessions` no longer lists, `snl offload stop`,
 `recover --stop-only` on a live session), the runner first copies back whatever the VM has written: the solver log,
 the NLRHA record checkpoints, the recorders and curves, and a pushover package of finished directions if one exists.
 - They go to `colab_offload/sessions/<session>/partial/` and are **not merged** into the job outputs.
@@ -218,13 +218,41 @@ the NLRHA record checkpoints, the recorders and curves, and a pushover package o
 - The analyses themselves stop at their own 2 h limit per push direction / record / sweep, so a VM normally finishes
   and returns everything; the partial pull is for the stops above.
 
+**A failed poll never stops a VM (RF-23).** On Ex8 loop 2, memguard killed the supervisor because of system-wide memory
+pressure from other jobs, and two tier-2 VMs kept running with nobody watching them.
+- A poll that fails (dropped websocket, transient CLI error) is retried with exponential backoff (`--retry-backoff-s`,
+  default 30 s, doubling up to `--retry-backoff-max-s` 600 s).
+- After `--lost-contact-min` (default 60) without an answer, the supervisor stops watching that VM and leaves it
+  **running**. The registry keeps it `running`, with no runner. The run record lists it under `left_running`, the run
+  is `incomplete` (exit 6), and the warning names `snl offload attach`.
+- The only exception is a VM that `colab sessions` no longer lists (stopped from outside). That ends its slice at once.
+- **`snl offload attach <job>`** supervises the launched VMs of the job's interrupted run again: no allocation, bootstrap,
+  upload or launch.
+  - It resumes the poll, checkpoint sync and results download, and reuses results the earlier supervisor had already
+    downloaded.
+  - It then finishes the run exactly as `snl offload run` would: tier-2 aggregation, merge, disclosure, stop and confirm.
+  - The run's options, bundle hash, tier and RF-21 decision come from `colab_offload/run_in_progress.json`, which
+    `run` writes at its start and marks `completed` at its end.
+  - With `--session S` only that VM is supervised: its results are downloaded and it is stopped and confirmed.
+    `single` / `po` results are merged; a tier-2 shard waits for the full attach.
+  - Nothing to attach → exit 0, no new run.
+- **Re-running `snl offload run` with the same arguments** after an abrupt kill does the same as attach. It detects the
+  launched VMs of the recorded run whose runner is gone, with the same bundle hash, and re-attaches instead of
+  allocating. It refuses (exit 1) in two cases:
+  - those VMs belong to a run with **other inputs** (another bundle hash): attaching would merge results of other
+    inputs. Use `recover` or `stop` first;
+  - a **live runner** on this computer still supervises them: there is never a second supervisor.
 - **`snl offload recover <job>`** handles every VM of the job that is not confirmed stopped and whose local runner is gone:
-  - if the VM's solver has finished, it downloads the results into the session folder (not merged; review them, then
-    use `snl offload merge <job> --session <name>` for single-VM / `po` sessions);
-  - it then stops the VM and confirms the stop.
-  - `--stop-only` skips the download. On a VM whose solver is still running, `--stop-only` pulls the partial results
-    first, then stops (exit 6).
-  - Without `--stop-only`, a VM whose solver is still running is left alone.
+  - **Launched VM:** polled with backoff (`--poll-attempts`, default 6).
+    - Finished: the results are downloaded into the session folder, with retries. They are not merged: `snl offload
+      attach <job>` merges an interrupted run, or review them and use `snl offload merge <job> --session <name>` for
+      single-VM / `po` sessions. The VM is then stopped and the stop confirmed.
+    - Still running: left alone (`attach` supervises it again).
+    - **Unreachable, or finished but its results cannot be downloaded: LEFT RUNNING, never stopped** (exit 6). Run
+      recover or attach again later.
+  - **Never launched** (queued, allocating, allocated or bootstrapped): idle, so stopped and confirmed.
+  - **`--stop-only`**: the user's explicit stop. On a launched VM the partial results are pulled first, then it is
+    stopped (exit 6).
 - **`snl offload stop <job> [--session S]`** stops the job's live VM(s) now, even while the local runner is alive:
   partial results first, then stop and confirm. The interrupted run then records its slice as incomplete.
 - **`snl offload sweep [--job J ...] [--jobs-root DIR] [--stop]`** lists every Colab assignment of the account and
@@ -261,7 +289,7 @@ Limitations:
 | 3 | Retired (was: no valid consent). |
 | 4 | A VM stop could not be confirmed. |
 | 5 | Retired (was: kill switch). |
-| 6 | Incomplete (a VM errored or was stopped early; partial results pulled), or a VM still running at recover. |
+| 6 | Incomplete (a VM errored or was stopped early; partial results pulled), a VM left running after lost contact (RF-23), or a VM still running or unreachable at recover. |
 | 130 | Cancelled. |
 
 ## Tests
