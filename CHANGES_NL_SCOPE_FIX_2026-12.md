@@ -1329,3 +1329,48 @@ NLRHA fails) did not hold on offload.
   - The offload test fixture returns "not evaluated" for the local pre-check, because the synthetic jobs have no model.
   - The stub `snl` accepts `STUB_NLRHA_VERDICT`.
 
+## RF-23 offload supervision survives a killed runner; a failed poll never stops a VM
+
+Ex8 loop 2 (2026-12-12): memguard killed the local `snl offload run` supervisor because of system-wide memory pressure
+it did not cause. Two tier-2 NLRHA VMs kept running unsupervised. An ad-hoc read-only poller had to re-attach to them,
+and `snl offload recover` would have stopped a VM it could not reach.
+
+- `snl/offload/runner.py`:
+  - `poll_with_backoff`: a failed poll is retried with exponential backoff. After the lost-contact budget it raises
+    `LostContact`, and the VM is **left running**: registry `running` with no runner, run record `left_running`, run
+    incomplete (exit 6).
+    - `VMGone` is raised only when `colab sessions` no longer lists the VM.
+    - The former 4-attempt limit, after which the VM was stopped, is gone.
+  - `download_with_retry` retries the results download.
+  - `run` writes `colab_offload/run_in_progress.json`: run id, bundle hash, tier, options and the RF-21 decision.
+  - `prior_run` finds the launched VMs of that run whose runner is gone, and downloaded results never merged.
+    - A re-run with the same bundle re-attaches (`Ctx.attach`). `run_slice` skips allocation, bootstrap, upload and
+      launch, and polls the existing VM. Results already downloaded are reused.
+    - With another bundle, or a live supervisor, it refuses.
+  - `attach` (new subcommand `snl offload attach <job> [--session S]`) does the same from the recorded options. With
+    `--session`, it handles one VM: download, stop, and merge for single / po.
+  - `recover`:
+    - polls launched VMs with backoff;
+    - stops only VMs that are finished (results downloaded), idle (never launched), or named by the user's explicit
+      `--stop-only`;
+    - leaves unreachable VMs running, and VMs whose results could not be downloaded.
+- `snl/offload/cli.py`:
+  - `run`: `--lost-contact-min`, `--retry-backoff-s`, `--retry-backoff-max-s`;
+  - `recover`: `--poll-attempts` and the backoff options;
+  - new `attach` subcommand.
+- memguard is unchanged. The local-tooling half of RF-23 waits for a user decision.
+- Tests:
+  - `tests/test_rf23_offload_attach.py` (11 tests against the fake Colab), covering:
+    - re-run attaches after an emulated abrupt kill, tier 1;
+    - `attach` finishes a killed tier-2 run, with only the aggregation VM new;
+    - nothing to attach;
+    - other inputs refused;
+    - no second supervisor;
+    - transient poll failures retried;
+    - lost contact leaves the VM running, then attach finishes;
+    - recover never stops an unreachable VM, then recovers it;
+    - recover leaves a running solver, stops an idle VM, and `--stop-only` stops it;
+    - `attach --session`;
+    - the backoff unit.
+  - The fake VM has a `fail_poll` knob.
+

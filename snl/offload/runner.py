@@ -34,6 +34,14 @@ from . import settings as S
 from . import slots as SL
 
 RC_OK, RC_ERROR, RC_REMOTE_FAILED, RC_STOP_UNCONFIRMED, RC_INCOMPLETE, RC_CANCELLED = 0, 1, 2, 4, 6, 130
+# RF-23 (Ex8 loop 2, 2026-12-12): memguard killed the local supervisor for system-wide memory pressure it did not cause;
+# two tier-2 VMs kept running unsupervised. A supervisor can now be re-attached (`snl offload attach`, or the same
+# `snl offload run` again), and a failed poll or a dropped websocket never stops a VM: polls back off and retry.
+DEFAULT_LOST_CONTACT_MIN = 60.0     # a supervisor stops polling (VM left running, re-attach later) after this long unreachable
+DEFAULT_RETRY_BACKOFF_S = 30.0
+DEFAULT_RETRY_BACKOFF_MAX_S = 600.0
+DEFAULT_RECOVER_POLL_ATTEMPTS = 6
+PROGRESS_NAME = "run_in_progress.json"   # RF-23: the run being supervised (run id, bundle, tier, options); kept after the end
 # noblocks (2026-12-12): exit codes 3 (no consent) and 5 (kill switch) are retired with the consent gate and the kill switch
 LOG_NAMES = ("remote_solver.log",)
 # ex8fix2 (2): what the "po" VM produces for its own steps (merged after an aggregation that ran without it)
@@ -67,6 +75,11 @@ RUN_OUTPUT_INPUTS = ("nlrha/records/", "nlrha/gm_scaling.json")   # uploaded for
 
 class Cancelled(RuntimeError):
     pass
+
+
+class LostContact(RuntimeError):
+    """RF-23: no poll reached the VM within the lost-contact budget. The VM is LEFT RUNNING (its solver does not depend
+    on this computer) and `snl offload attach` picks it up again; it is never stopped because a poll failed."""
 
 
 class SliceTimeLimit(RuntimeError):
@@ -112,6 +125,96 @@ def pid_alive(pid) -> bool:
         return True
     except OSError:
         return False
+
+
+# ---------------------------------------------------------------------------------------- RF-23 re-attach --------
+class VMGone(C.ColabError):
+    """RF-23: a poll failed and `colab sessions` no longer lists the VM (stopped from outside, e.g. `snl offload stop`)."""
+
+
+def poll_with_backoff(cli, session, poll_code, timeout, echo=print, budget_s=DEFAULT_LOST_CONTACT_MIN * 60,
+                      backoff_s=DEFAULT_RETRY_BACKOFF_S, backoff_max_s=DEFAULT_RETRY_BACKOFF_MAX_S, cancel=None,
+                      max_attempts=None, endpoint=None) -> dict:
+    """RF-23: one POLL_STATUS from the VM. A failed exec (dropped websocket, transient CLI error) or a missing marker is
+    retried with exponential backoff; after `budget_s` seconds (or `max_attempts`) without an answer LostContact is
+    raised. The caller never stops the VM for that. Only when `colab sessions` is read and no longer lists the VM is
+    VMGone raised at once (it was stopped from outside: nothing is left to supervise)."""
+    t0, delay, n, last = time.time(), float(backoff_s), 0, None
+    while True:
+        n += 1
+        try:
+            cp = cli.exec_code(session, poll_code, timeout=timeout)
+            st = R.parse_marker(cp.stdout, "POLL_STATUS:")
+            if st is not None:
+                return st
+            last = "no POLL_STATUS marker in the poll output"
+        except Exception as ex:                                   # noqa: BLE001 -- a dropped websocket; the solver keeps running
+            last = "%s: %s" % (type(ex).__name__, ex)
+        try:
+            listing = cli.assignments()
+        except Exception:                                         # noqa: BLE001
+            listing = None
+        if listing is not None and not any(a.get("name") == session or (endpoint and a.get("endpoint") == endpoint) for a in listing):
+            raise VMGone("lost contact with %s: `colab sessions` no longer lists it (stopped from outside?); last poll error: %s" % (session, last))
+        if (max_attempts and n >= max_attempts) or time.time() + delay - t0 > budget_s:
+            raise LostContact("no poll of %s answered in %d attempt(s) over %.0f s (last: %s)" % (session, n, time.time() - t0, last))
+        echo("[offload] poll of %s failed (attempt %d): %s -- retrying in %.0f s (the VM is not stopped)" % (session, n, last, delay))
+        if cancel is not None:
+            if cancel.wait(delay):
+                raise Cancelled("cancelled on this computer while %s was unreachable" % session)
+        else:
+            time.sleep(delay)
+        delay = min(delay * 2.0, float(backoff_max_s))
+
+
+def download_with_retry(cli, session, remote, local, echo=print, attempts=5, backoff_s=DEFAULT_RETRY_BACKOFF_S,
+                        backoff_max_s=DEFAULT_RETRY_BACKOFF_MAX_S):
+    delay, last = float(backoff_s), None
+    for i in range(1, attempts + 1):
+        try:
+            cli.download(session, remote, local)
+            return
+        except Exception as ex:                                   # noqa: BLE001
+            last = ex
+            if i < attempts:
+                echo("[offload] download of %s from %s failed (attempt %d/%d): %s -- retrying in %.0f s" % (remote, session, i, attempts, ex, delay))
+                time.sleep(delay)
+                delay = min(delay * 2.0, float(backoff_max_s))
+    raise C.ColabError("download of %s from %s failed %d time(s): %s" % (remote, session, attempts, last))
+
+
+def _progress_path(job) -> pathlib.Path:
+    return S.offload_dir(job) / PROGRESS_NAME
+
+
+def _opts_dict(opts) -> dict:
+    return {k: v for k, v in vars(opts).items() if isinstance(v, (str, int, float, bool, list, type(None)))}
+
+
+def prior_run(job: pathlib.Path) -> dict:
+    """RF-23: the recorded run of this job and its sessions. {record, sessions: {name: entry}, live, reusable,
+    supervised} -- live = launched VMs not confirmed stopped whose runner is gone; supervised = the same with a runner
+    still alive on this computer; reusable = results downloaded but the run never finished (killed before the merge)."""
+    rec = S.read_json(_progress_path(job), None)
+    if not rec:
+        return {}
+    reg = Registry(job).load()["sessions"]
+    mine = {n: e for n, e in reg.items() if e.get("run_id") == rec.get("run_id")}
+    def alive(e):
+        return pid_alive(e.get("pid")) and e.get("host") == socket.gethostname() and int(e.get("pid") or 0) != os.getpid()
+    live = sorted(n for n, e in mine.items() if e.get("state") == "running" and not alive(e))
+    supervised = sorted(n for n, e in mine.items() if e.get("state") == "running" and alive(e))
+    reusable = sorted(n for n, e in mine.items() if e.get("state") == "results_downloaded" and not rec.get("completed"))
+    return dict(record=rec, sessions=mine, live=live, supervised=supervised, reusable=reusable)
+
+
+def _attach_slice(ctx, session, role, att, rep, sdir):
+    """RF-23: take over a launched VM of an earlier, killed supervisor (no allocation, bootstrap, upload or launch)."""
+    ctx.reg.update(session, state="running", pid=os.getpid(), host=socket.gethostname(), attached=S.utc_now(),
+                   attached_by="snl offload (RF-23)")
+    rep.update(attached=S.utc_now(), endpoint=att.get("endpoint"), launched=att.get("launched") or "earlier run (attached)",
+               shape=att.get("shape"))
+    ctx.echo("[offload] RF-23: re-attached to %s (%s, launched %s by an earlier supervisor)" % (session, role, att.get("launched")))
 
 
 # ------------------------------------------------------------------------------------------------- helpers --------
@@ -174,6 +277,7 @@ class Ctx:
         self.reg = Registry(job)
         self.echo = echo
         self.reports: list[dict] = []                          # every slice report, also of a slice that raised
+        self.attach: dict = {}                                 # RF-23: {session: registry entry} of an earlier, killed run
         self.constraints_text = pathlib.Path(plan["constraints"]["path"]).read_text(encoding="utf-8")
         # RF-17: the account-wide Colab slot queue (shared by every job on this computer) and the allocation wait cap
         self.slots = SL.SlotRegistry(override_limit=int(getattr(opts, "session_limit", 0) or 0) or None)
@@ -239,81 +343,102 @@ def run_slice(ctx: Ctx, role: str, session: str, tar_path, uploaded: dict, argv:
     cli = ctx.client_factory(config=sdir / "colab_config.json")
     o = ctx.opts
     rep = {"session": session, "role": role, "argv": argv, "env": env_extra, "timings": {}, "warnings": []}
-    ctx.reg.update(session, run_id=run_id, role=role, state="allocating", config=str(sdir / "colab_config.json"), argv=argv)
+    att = ctx.attach.get(session)
+    if att and att.get("state") == "results_downloaded" and (sdir / "results").is_dir():
+        # RF-23: the earlier supervisor downloaded this VM's results, then was killed before the merge -- reuse them
+        rep.update(reused=S.utc_now(), remote_returncode=att.get("remote_returncode"),
+                   returned_files=sorted(p.relative_to(sdir / "results").as_posix() for p in (sdir / "results").rglob("*") if p.is_file()))
+        ctx.echo("[offload] RF-23: %s (%s) finished under the earlier supervisor; its downloaded results are reused" % (session, role))
+        try:
+            rep.update(stop_and_confirm(cli, session, att.get("endpoint"), ctx.reg, ctx.echo))
+        finally:
+            rep["sdir"] = str(sdir)
+            S.write_json(sdir / "slice_report.json", rep)
+            ctx.reports.append(rep)
+        return rep
+    attached = bool(att and att.get("state") == "running")
+    if not attached:
+        ctx.reg.update(session, run_id=run_id, role=role, state="allocating", config=str(sdir / "colab_config.json"), argv=argv,
+                       bundle_sha256=ctx.plan.get("bundle_sha256"), pid=os.getpid(), host=socket.gethostname())
     allocated = False
     t0 = time.time()
     slot_held = False
     try:
-        # RF-17: queue for an account-wide slot, then allocate; a refusal ("precondition failed") records the detected
-        # session limit, gives the slot back and waits (exponential backoff, same ticket) up to --alloc-wait-min
-        deadline = t0 + ctx.alloc_wait_s
-        ticket = [ctx.run_epoch, SLICE_PRIORITY.get(role, 1), time.time()]
-        rep["slot"] = {"registry": str(ctx.slots.path), "wait_s": 0.0, "refusals": 0}
-        delay = ctx.alloc_backoff_s
-        while True:
-            ctx.reg.update(session, state="queued")
-            rep["slot"]["wait_s"] += ctx.slots.acquire(session, job=ctx.job.name, role=role, ticket=ticket, deadline=deadline,
-                                                       cancel=ctx.cancel, poll_s=ctx.slot_poll_s, echo=ctx.echo)
-            slot_held = True
-            ctx.reg.update(session, state="allocating")
-            cp = cli.new(session, high_mem=not o.standard_shape)
-            detail = ((cp.stdout or "") + (cp.stderr or "")).strip()[-400:]
-            if cp.returncode == 0 or not SL.is_refusal(detail):
-                break
-            listing = cli.assignments()
-            got = ctx.slots.record_refusal(session, None if listing is None else len(listing))
-            rep["slot"]["refusals"] += 1
-            rep["slot"]["limit_detected"] = got["limit"]
-            ctx.slots.release(session)
-            slot_held = False
-            if ctx.alloc_wait_s <= 0 or time.time() + delay > deadline:
-                raise C.ColabError("allocation of %s refused %d time(s) (account session limit %s; %s active) and the allocation "
-                                   "wait cap (--alloc-wait-min %.0f) is reached: %s"
-                                   % (session, rep["slot"]["refusals"], got["limit"], got["active"], ctx.alloc_wait_s / 60, detail))
-            ctx.echo("[offload] allocation of %s refused (account session limit now %s, %s active); retrying in %.0f s"
-                     % (session, got["limit"], got["active"], delay))
-            ctx.reg.update(session, state="refused_waiting")
-            w0 = time.time()
-            if ctx.cancel.wait(delay):
-                raise Cancelled("cancelled on this computer while %s waited after an allocation refusal" % session)
-            rep["slot"]["wait_s"] += round(time.time() - w0, 1)
-            delay = min(delay * 2, ctx.alloc_backoff_max_s)
-        rep["slot"]["wait_s"] = round(rep["slot"]["wait_s"], 1)
-        shape = "standard" if o.standard_shape else "high-mem"
-        if cp.returncode != 0:
-            detail = ((cp.stdout or "") + (cp.stderr or "")).strip()[-400:]
-            if o.standard_shape or not o.allow_standard_shape:
-                raise C.ColabError("could not allocate a %s CPU VM for %s (no fallback; pass --allow-standard-shape to accept a "
-                                   "standard VM, which has less memory): %s" % (shape, session, detail))
-            ctx.echo("[offload] WARNING: high-mem allocation failed for %s; --allow-standard-shape given: using a standard CPU VM" % session)
-            rep["warnings"].append("high-mem allocation failed; standard CPU VM used (--allow-standard-shape): " + detail)
-            cp = cli.new(session, high_mem=False)
+        if attached:                                              # RF-23
+            cli.snapshot_config()
+            allocated = True
+            _attach_slice(ctx, session, role, att, rep, sdir)
+        else:
+            # RF-17: queue for an account-wide slot, then allocate; a refusal ("precondition failed") records the detected
+            # session limit, gives the slot back and waits (exponential backoff, same ticket) up to --alloc-wait-min
+            deadline = t0 + ctx.alloc_wait_s
+            ticket = [ctx.run_epoch, SLICE_PRIORITY.get(role, 1), time.time()]
+            rep["slot"] = {"registry": str(ctx.slots.path), "wait_s": 0.0, "refusals": 0}
+            delay = ctx.alloc_backoff_s
+            while True:
+                ctx.reg.update(session, state="queued")
+                rep["slot"]["wait_s"] += ctx.slots.acquire(session, job=ctx.job.name, role=role, ticket=ticket, deadline=deadline,
+                                                           cancel=ctx.cancel, poll_s=ctx.slot_poll_s, echo=ctx.echo)
+                slot_held = True
+                ctx.reg.update(session, state="allocating")
+                cp = cli.new(session, high_mem=not o.standard_shape)
+                detail = ((cp.stdout or "") + (cp.stderr or "")).strip()[-400:]
+                if cp.returncode == 0 or not SL.is_refusal(detail):
+                    break
+                listing = cli.assignments()
+                got = ctx.slots.record_refusal(session, None if listing is None else len(listing))
+                rep["slot"]["refusals"] += 1
+                rep["slot"]["limit_detected"] = got["limit"]
+                ctx.slots.release(session)
+                slot_held = False
+                if ctx.alloc_wait_s <= 0 or time.time() + delay > deadline:
+                    raise C.ColabError("allocation of %s refused %d time(s) (account session limit %s; %s active) and the allocation "
+                                       "wait cap (--alloc-wait-min %.0f) is reached: %s"
+                                       % (session, rep["slot"]["refusals"], got["limit"], got["active"], ctx.alloc_wait_s / 60, detail))
+                ctx.echo("[offload] allocation of %s refused (account session limit now %s, %s active); retrying in %.0f s"
+                         % (session, got["limit"], got["active"], delay))
+                ctx.reg.update(session, state="refused_waiting")
+                w0 = time.time()
+                if ctx.cancel.wait(delay):
+                    raise Cancelled("cancelled on this computer while %s waited after an allocation refusal" % session)
+                rep["slot"]["wait_s"] += round(time.time() - w0, 1)
+                delay = min(delay * 2, ctx.alloc_backoff_max_s)
+            rep["slot"]["wait_s"] = round(rep["slot"]["wait_s"], 1)
+            shape = "standard" if o.standard_shape else "high-mem"
             if cp.returncode != 0:
-                raise C.ColabError("could not allocate a standard CPU VM for %s: %s" % (session, ((cp.stdout or "") + (cp.stderr or ""))[-400:]))
-            shape = "standard (fallback)"
-        allocated = True
-        ctx.slots.note_allocated(session)
-        rep["shape"] = shape
-        rep["endpoint"] = cli.endpoint(session)
-        ctx.reg.update(session, state="allocated", endpoint=rep["endpoint"], shape=shape)
-        rep["timings"]["alloc_s"] = round(time.time() - t0, 1)
+                detail = ((cp.stdout or "") + (cp.stderr or "")).strip()[-400:]
+                if o.standard_shape or not o.allow_standard_shape:
+                    raise C.ColabError("could not allocate a %s CPU VM for %s (no fallback; pass --allow-standard-shape to accept a "
+                                       "standard VM, which has less memory): %s" % (shape, session, detail))
+                ctx.echo("[offload] WARNING: high-mem allocation failed for %s; --allow-standard-shape given: using a standard CPU VM" % session)
+                rep["warnings"].append("high-mem allocation failed; standard CPU VM used (--allow-standard-shape): " + detail)
+                cp = cli.new(session, high_mem=False)
+                if cp.returncode != 0:
+                    raise C.ColabError("could not allocate a standard CPU VM for %s: %s" % (session, ((cp.stdout or "") + (cp.stderr or ""))[-400:]))
+                shape = "standard (fallback)"
+            allocated = True
+            ctx.slots.note_allocated(session)
+            rep["shape"] = shape
+            rep["endpoint"] = cli.endpoint(session)
+            ctx.reg.update(session, state="allocated", endpoint=rep["endpoint"], shape=shape)
+            rep["timings"]["alloc_s"] = round(time.time() - t0, 1)
 
-        t = time.time()
-        boot = cli.exec_code(session, R.bootstrap_script(ctx.plan["pins"], ctx.constraints_text), timeout=o.bootstrap_timeout_s)
-        rep["vm_facts"] = R.parse_marker(boot.stdout, "VM_FACTS:")
-        rep["vm_freeze"] = R.parse_marker(boot.stdout, "VM_FREEZE:")
-        rep["vm_code"] = R.parse_marker(boot.stdout, "VM_CODE:")
-        rep["timings"]["bootstrap_s"] = round(time.time() - t, 1)
-        ctx.reg.update(session, state="bootstrapped", vm_code=rep["vm_code"])
+            t = time.time()
+            boot = cli.exec_code(session, R.bootstrap_script(ctx.plan["pins"], ctx.constraints_text), timeout=o.bootstrap_timeout_s)
+            rep["vm_facts"] = R.parse_marker(boot.stdout, "VM_FACTS:")
+            rep["vm_freeze"] = R.parse_marker(boot.stdout, "VM_FREEZE:")
+            rep["vm_code"] = R.parse_marker(boot.stdout, "VM_CODE:")
+            rep["timings"]["bootstrap_s"] = round(time.time() - t, 1)
+            ctx.reg.update(session, state="bootstrapped", vm_code=rep["vm_code"])
 
-        t = time.time()
-        rep["upload"] = upload_bundle(cli, session, tar_path, S.REMOTE_ROOT + "/job_bundle.tar.gz",
-                                      float(getattr(o, "upload_chunk_mb", DEFAULT_UPLOAD_CHUNK_MB) or 0), ctx.echo)
-        rep["timings"]["upload_s"] = round(time.time() - t, 1)
-        rep["bundle_bytes"] = pathlib.Path(tar_path).stat().st_size
-        cli.exec_code(session, R.launch_script(ctx.plan["job_name"], argv, env_extra, ctx.plan["pythonpath"]), timeout=600)
-        rep["launched"] = S.utc_now()
-        ctx.reg.update(session, state="running", launched=rep["launched"])
+            t = time.time()
+            rep["upload"] = upload_bundle(cli, session, tar_path, S.REMOTE_ROOT + "/job_bundle.tar.gz",
+                                          float(getattr(o, "upload_chunk_mb", DEFAULT_UPLOAD_CHUNK_MB) or 0), ctx.echo)
+            rep["timings"]["upload_s"] = round(time.time() - t, 1)
+            rep["bundle_bytes"] = pathlib.Path(tar_path).stat().st_size
+            cli.exec_code(session, R.launch_script(ctx.plan["job_name"], argv, env_extra, ctx.plan["pythonpath"]), timeout=600)
+            rep["launched"] = S.utc_now()
+            ctx.reg.update(session, state="running", launched=rep["launched"])
 
         t = time.time()
         poll = R.poll_script(ctx.plan["job_name"], uploaded, o.checkpoint_interval_s, o.poll_seconds)
@@ -323,18 +448,12 @@ def run_slice(ctx: Ctx, role: str, session: str, tar_path, uploaded: dict, argv:
                 raise Cancelled("cancelled on this computer")
             if slice_limit and time.time() - t > slice_limit:     # timelimit: runner-level backstop of one VM's solver time
                 raise SliceTimeLimit("slice time limit %.0f s reached on this VM (--slice-time-limit-s)" % slice_limit)
-            st, last = None, None
-            for attempt in range(1, 5):
-                try:
-                    cp = cli.exec_code(session, poll, timeout=o.checkpoint_interval_s + 300)
-                    st = R.parse_marker(cp.stdout, "POLL_STATUS:")
-                    break
-                except Exception as ex:                          # noqa: BLE001 -- a dropped websocket; the solver keeps running
-                    last = ex
-                    ctx.echo("[offload] poll of %s failed (attempt %d/4): %s" % (session, attempt, ex))
-                    time.sleep(o.poll_seconds)
-            if st is None:
-                raise C.ColabError("lost contact with %s: %s (the VM is stopped below; `snl offload recover` cannot reach it either)" % (session, last))
+            # RF-23: a failed poll is retried with backoff; after the lost-contact budget the VM is LEFT RUNNING
+            st = poll_with_backoff(cli, session, poll, o.checkpoint_interval_s + 300, ctx.echo,
+                                   budget_s=60.0 * float(getattr(o, "lost_contact_min", DEFAULT_LOST_CONTACT_MIN) or DEFAULT_LOST_CONTACT_MIN),
+                                   backoff_s=float(getattr(o, "retry_backoff_s", DEFAULT_RETRY_BACKOFF_S) or DEFAULT_RETRY_BACKOFF_S),
+                                   backoff_max_s=float(getattr(o, "retry_backoff_max_s", DEFAULT_RETRY_BACKOFF_MAX_S) or DEFAULT_RETRY_BACKOFF_MAX_S),
+                                   cancel=ctx.cancel, endpoint=rep.get("endpoint"))
             if st.get("has_ckpt_tar"):
                 try:
                     ck = sdir / "checkpoints.tar.gz"
@@ -351,16 +470,26 @@ def run_slice(ctx: Ctx, role: str, session: str, tar_path, uploaded: dict, argv:
 
         t = time.time()
         res = sdir / "results.tar.gz"
-        cli.download(session, S.REMOTE_ROOT + "/results_bundle.tar.gz", res)
+        download_with_retry(cli, session, S.REMOTE_ROOT + "/results_bundle.tar.gz", res, ctx.echo,
+                            backoff_s=float(getattr(o, "retry_backoff_s", DEFAULT_RETRY_BACKOFF_S) or DEFAULT_RETRY_BACKOFF_S))
         rep["returned_files"] = _extract(res, sdir / "results")
         rep["timings"]["download_s"] = round(time.time() - t, 1)
         ctx.reg.update(session, state="results_downloaded", remote_returncode=rep.get("remote_returncode"))
         return rep
+    except LostContact as ex:                                     # RF-23: left running for `snl offload attach`
+        rep["error"] = "%s: %s" % (type(ex).__name__, ex)
+        rep["left_running"] = True
+        ctx.reg.update(session, state="running", pid=None, lost_contact=S.utc_now(), error=rep["error"][:400])
+        ctx.echo("[offload] WARNING: %s is unreachable; it is LEFT RUNNING (not stopped). Re-attach with `snl offload attach %s` "
+                 "(or `snl offload recover`, which also retries; `snl offload stop` stops it)." % (session, ctx.job))
+        raise
     except BaseException as ex:
         rep["error"] = "%s: %s" % (type(ex).__name__, ex)
         ctx.reg.update(session, state="failed", error=rep["error"][:400])
         raise
     finally:
+        if rep.get("left_running"):
+            allocated = False                                     # RF-23: never stop a VM because a poll failed
         if allocated and "returned_files" not in rep and rep.get("launched"):
             # timelimit: an early stop (slice time limit, cancel, lost poll, error) -- pull what exists first
             rep["partial"] = pull_partial(cli, session, ctx.plan["job_name"], uploaded, sdir, rep.get("error") or "stopped early", ctx.echo)
@@ -600,7 +729,9 @@ def _rf12_supersede(job: pathlib.Path, pre: dict, decision: dict) -> None:
     S.write_json(p, d)
 
 
-def run(job, opts, client_factory=None, echo=print) -> int:
+def run(job, opts, client_factory=None, echo=print, attach=False) -> int:
+    """attach (RF-23): only take over the live VMs of an earlier, killed supervisor (`snl offload attach`); never start a
+    new run. Without it a re-run whose bundle matches a killed run's attaches the same way instead of allocating."""
     job = pathlib.Path(job).resolve()
     plan = B.build_plan(job, steps=opts.only, passthrough=opts.passthrough, overlays=opts.include_overlay,
                         resume=not opts.no_resume, cli_pins=opts.pin, constraints_path=opts.constraints)
@@ -620,6 +751,28 @@ def run(job, opts, client_factory=None, echo=print) -> int:
         tier_reason = "auto: " + ("--resume-only" if resume_only else "member count %d vs threshold %d" % (n_members, opts.tier2_member_threshold))
     run_id = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
     slug = "".join(c if c.isalnum() else "-" for c in job.name.lower()).strip("-")[:14] or "job"
+    # RF-23: a killed supervisor's VMs are re-attached, never duplicated
+    pr = prior_run(job)
+    prec = pr.get("record") or {}
+    if pr.get("supervised"):
+        echo("[offload] VM(s) %s of run %s are still supervised by a live runner on this computer (pid %s): not starting "
+             "another supervisor" % (", ".join(pr["supervised"]), prec.get("run_id"), sorted({str(pr["sessions"][n].get("pid")) for n in pr["supervised"]})))
+        return RC_ERROR
+    attach_names = (pr.get("live") or []) + (pr.get("reusable") or [])
+    if attach_names and prec.get("bundle_sha256") != plan["bundle_sha256"]:
+        echo("[offload] live or unmerged VM(s) %s belong to run %s with OTHER inputs (bundle %s, now %s): attaching would merge "
+             "results of other inputs. Run `snl offload recover %s` (downloads them, stops only finished/idle VMs) or "
+             "`snl offload stop %s`, then run again." % (", ".join(attach_names), prec.get("run_id"), str(prec.get("bundle_sha256"))[:12],
+                                                         plan["bundle_sha256"][:12], job, job))
+        return RC_ERROR
+    if attach and not attach_names:
+        echo("[offload] nothing to attach: no launched VM of this job's last run (%s) is running without a supervisor, and no "
+             "downloaded result waits for its merge" % (prec.get("run_id") or "none recorded"))
+        return RC_OK
+    if attach_names:
+        run_id = prec["run_id"]
+        ctx.attach = {n: pr["sessions"][n] for n in attach_names}
+        echo("[offload] RF-23: run %s was interrupted; re-attaching to %s instead of allocating new VMs" % (run_id, ", ".join(attach_names)))
     base_cli = client_factory(config=None)
     usage_before = base_cli.usage()
     # RF-17: tier 2 needs two slots for the NLRHA shards to run side by side. With fewer free slots an automatic choice
@@ -627,7 +780,9 @@ def run(job, opts, client_factory=None, echo=print) -> int:
     listing0 = base_cli.assignments()
     free0 = ctx.slots.free_now(None if listing0 is None else len(listing0))
     slots_info = dict(ctx.slots.snapshot(), free_at_start=free0)
-    if tier == "2" and free0 is not None and free0 < 2:
+    if ctx.attach:                                                # RF-23: the interrupted run's tier and roles
+        tier, tier_reason = prec.get("tier", tier), (prec.get("tier_reason") or tier_reason) + "; re-attached (RF-23)"
+    elif tier == "2" and free0 is not None and free0 < 2:
         if opts.tier == "auto":
             tier = "1"
             tier_reason += "; tier 1 because only %d Colab slot(s) free of %s (RF-17)" % (free0, slots_info["limit"])
@@ -639,6 +794,13 @@ def run(job, opts, client_factory=None, echo=print) -> int:
     slots_info["tier_reason"] = tier_reason
     resume = not opts.no_resume
     rf12 = {"applies": "tier 2: local pre-check (RF-21)" if tier == "2" else "tier 1: the remote `snl run` applies RF-12 itself"}
+    if ctx.attach and prec.get("rf12"):
+        rf12 = dict(prec["rf12"])                                 # RF-23: the interrupted run's RF-21 decision
+    progress = dict(run_id=run_id, bundle_sha256=plan["bundle_sha256"], tier=tier, tier_reason=tier_reason, steps=steps,
+                    started=prec.get("started") if ctx.attach else S.utc_now(), pid=os.getpid(), host=socket.gethostname(),
+                    opts=_opts_dict(opts), rf12=rf12, completed=None,
+                    attaches=(list(prec.get("attaches") or []) + [dict(at=S.utc_now(), sessions=sorted(ctx.attach))]) if ctx.attach else [])
+    S.write_json(_progress_path(job), progress)
     t0 = time.time()
     slices, status, warnings = ctx.reports, "complete", []
     rc = RC_OK
@@ -668,8 +830,9 @@ def run(job, opts, client_factory=None, echo=print) -> int:
             shards = [("n1", ",".join(map(str, range(1, half + 1)))), ("n2", ",".join(map(str, range(half + 1, n + 1))))]
             jobs = []
             other = [s for s in steps if s != "nlrha"]
-            if "pushover" in steps and "nlrha" in steps:            # RF-21: the RF-12 order on offload
+            if "pushover" in steps and "nlrha" in steps and "precheck" not in rf12:   # RF-21: the RF-12 order on offload
                 rf12["precheck"] = local_rf12_precheck(job, plan, echo)
+                S.write_json(_progress_path(job), dict(progress, rf12=rf12))
                 rf12["nlrha_first"] = bool(rf12["precheck"].get("nlrha_first"))
                 echo("[offload] RF-21: higher modes %s -> %s" % (rf12["precheck"].get("status"),
                      "the NLRHA shards run first; the po VM (%s) is allocated only after the NLRHA verdict" % " ".join(other)
@@ -804,6 +967,8 @@ def run(job, opts, client_factory=None, echo=print) -> int:
         ctx.cancel.set()
         status, rc = "cancelled", RC_CANCELLED
         warnings.append("cancelled on this computer; every allocated VM was stopped in its finally block")
+    except LostContact:                                           # RF-23: the VM is left running for `snl offload attach`
+        status, rc = "incomplete", RC_INCOMPLETE
     except SliceTimeLimit as ex:                                  # timelimit: stopped at the runner's backstop; partial results pulled
         status, rc = "incomplete", RC_INCOMPLETE
         warnings.append("run INCOMPLETE: %s -- the VM was stopped after its partial results were pulled (not merged)" % ex)
@@ -825,6 +990,10 @@ def run(job, opts, client_factory=None, echo=print) -> int:
                                  % (pt.get("n_files", 0), pt.get("dir"), json.dumps(pt.get("reached") or {}, default=str)[:300]))
                                 if pt.get("pulled") else pt.get("lost", "partial pull failed")))
         errored = [s.get("session", s.get("role")) for s in slices if s.get("error")]
+        left = [s["session"] for s in slices if s.get("left_running")]
+        if left:                                                  # RF-23
+            warnings.append("VM(s) %s could not be reached and were LEFT RUNNING (never stopped because a poll failed): "
+                            "`snl offload attach %s` takes them over again; `snl offload stop %s` stops them" % (", ".join(left), job, job))
         if status == "complete" and errored:                     # ex8fix2 (3): a VM that errored or was stopped is not "complete"
             status, rc = "incomplete", RC_INCOMPLETE
             warnings.append("run INCOMPLETE: VM(s) %s errored or were stopped before returning results; their steps were not "
@@ -841,6 +1010,8 @@ def run(job, opts, client_factory=None, echo=print) -> int:
             "usage_before": C.parse_usage(usage_before), "usage_after": C.parse_usage(usage_after),
             "slices": [{k: v for k, v in s.items() if k not in ("returned_files", "merged")} | {"n_returned": len(s.get("returned_files") or []), "n_merged": len(s.get("merged") or [])} for s in slices],
             "stop_confirmed_all": bool(stop_all), "warnings": warnings, "rf12": rf12,
+            "attached": sorted(s["session"] for s in slices if s.get("attached")), "reused": sorted(s["session"] for s in slices if s.get("reused")),
+            "left_running": sorted(s["session"] for s in slices if s.get("left_running")),
         }
         remote_rcs = [s.get("remote_returncode") for s in slices if "remote_returncode" in s]
         if rc == RC_OK and any(r not in (0, None) for r in remote_rcs):
@@ -849,6 +1020,11 @@ def run(job, opts, client_factory=None, echo=print) -> int:
         if rc == RC_OK and not stop_all:
             rc = RC_STOP_UNCONFIRMED
         record["exit_code"] = rc
+        try:                                                      # RF-23: the supervision ended (VMs left running stay attachable)
+            S.write_json(_progress_path(job), dict(S.read_json(_progress_path(job), {}) or {}, completed=status, finished=S.utc_now(),
+                                                    left_running=record["left_running"]))
+        except Exception:                                         # noqa: BLE001
+            pass
         try:
             merged_any = any(s.get("merged") for s in slices)
             record["disclosed_in"] = disclose(job, record) if (status == "complete" or (status == "incomplete" and merged_any)) else []
@@ -866,12 +1042,21 @@ def run(job, opts, client_factory=None, echo=print) -> int:
 
 # ------------------------------------------------------------------------------------------ recover / sweep ------
 def recover(job, opts, client_factory=None, echo=print) -> int:
-    """For every VM of this job that is not confirmed stopped: if its local runner is gone, look at it; when its
-    solver has finished, download the results into its session folder; then stop it and confirm the stop."""
+    """For every VM of this job that is not confirmed stopped and whose local runner is gone:
+      * launched (a solver was started): poll it, with retries and backoff (RF-23). Finished -> download the results into
+        its session folder (retried), then stop and confirm. Still running -> left alone. Unreachable, or finished but
+        the download failed -> LEFT RUNNING (never stopped because a poll or a download failed; run recover or
+        `snl offload attach` again later);
+      * never launched (queued / allocating / allocated / bootstrapped): idle -> stopped and confirmed;
+      * --stop-only: the user's explicit stop -- partial results pulled from a launched VM first, then stopped."""
     job = pathlib.Path(job).resolve()
     reg = Registry(job)
     client_factory = client_factory or (lambda config=None: C.ColabCLI(config=config, auth=opts.auth))
     plan = S.read_json(S.offload_dir(job) / "job_bundle_manifest.json", {}) or {}
+    uploaded = {f["rel"]: f["sha256"] for f in plan.get("files", [])}
+    attempts = int(getattr(opts, "poll_attempts", DEFAULT_RECOVER_POLL_ATTEMPTS) or DEFAULT_RECOVER_POLL_ATTEMPTS)
+    backoff = float(getattr(opts, "retry_backoff_s", DEFAULT_RETRY_BACKOFF_S) or DEFAULT_RETRY_BACKOFF_S)
+    backoff_max = float(getattr(opts, "retry_backoff_max_s", DEFAULT_RETRY_BACKOFF_MAX_S) or DEFAULT_RETRY_BACKOFF_MAX_S)
     rc = RC_OK
     for name, e in sorted(reg.load()["sessions"].items()):
         if e.get("state") == "stop_confirmed":
@@ -882,38 +1067,119 @@ def recover(job, opts, client_factory=None, echo=print) -> int:
         cli = client_factory(config=pathlib.Path(e["config"]))
         cli.snapshot_config()
         sdir = pathlib.Path(e["config"]).parent
-        if not opts.stop_only and e.get("state") in ("running", "bootstrapped", "allocated") and plan:
-            uploaded = {f["rel"]: f["sha256"] for f in plan.get("files", [])}
-            try:
-                cp = cli.exec_code(name, R.poll_script(job.name, uploaded, 5, 2), timeout=600)
-                st = R.parse_marker(cp.stdout, "POLL_STATUS:") or {}
-            except Exception as ex:                              # noqa: BLE001
-                st = {}
-                echo("[offload] %s: cannot reach the VM (%s)" % (name, ex))
-            if st.get("alive"):
-                echo("[offload] %s: the solver is still running on the VM; not stopped (run recover again later, or --stop-only)" % name)
+        launched = (bool(e.get("launched")) or e.get("state") in ("running", "results_downloaded")) and e.get("state") != "stop_unconfirmed"
+        if opts.stop_only:
+            if launched and e.get("state") != "results_downloaded" and plan:
+                # timelimit: stopping a live session -- pull its partial results first; the stop goes ahead either way
+                part = pull_partial(cli, name, job.name, uploaded, sdir, "recover --stop-only on a live session", echo)
+                reg.update(name, partial=part)
+                _log_partial(job, name, part)
+                rc = max(rc, RC_INCOMPLETE)
+        elif launched and e.get("state") != "results_downloaded":
+            if not plan:
+                echo("[offload] %s: launched, but the bundle manifest is missing -- cannot poll it; LEFT RUNNING "
+                     "(`snl offload stop %s --session %s` stops it)" % (name, job, name))
                 rc = max(rc, RC_INCOMPLETE)
                 continue
-            if st:
+            try:
+                st = poll_with_backoff(cli, name, R.poll_script(job.name, uploaded, 5, 2), 600, echo, budget_s=float("inf"),
+                                       backoff_s=backoff, backoff_max_s=backoff_max, max_attempts=attempts, endpoint=e.get("endpoint"))
+            except VMGone as ex:                                 # already gone: the stop below confirms it
+                echo("[offload] %s: %s" % (name, ex))
+                st = None
+            except LostContact as ex:
+                reg.update(name, recover_unreachable=S.utc_now())
+                echo("[offload] %s: unreachable (%s) -- LEFT RUNNING, not stopped. Run recover again later, `snl offload "
+                     "attach %s`, or `snl offload recover %s --stop-only` to stop it" % (name, ex, job, job))
+                rc = max(rc, RC_INCOMPLETE)
+                continue
+            if st is not None:                                    # None: the VM is already gone (VMGone)
+                if st.get("alive"):
+                    echo("[offload] %s: the solver is still running on the VM; not stopped (`snl offload attach %s` supervises it "
+                         "again; recover later, or --stop-only)" % (name, job))
+                    rc = max(rc, RC_INCOMPLETE)
+                    continue
                 try:
-                    cli.download(name, S.REMOTE_ROOT + "/results_bundle.tar.gz", sdir / "results.tar.gz")
+                    download_with_retry(cli, name, S.REMOTE_ROOT + "/results_bundle.tar.gz", sdir / "results.tar.gz", echo,
+                                        attempts=attempts, backoff_s=backoff, backoff_max_s=backoff_max)
                     n = _extract(sdir / "results.tar.gz", sdir / "results")
-                    reg.update(name, state="results_downloaded", remote_returncode=st.get("returncode"), recovered=S.utc_now())
-                    echo("[offload] %s: %d result file(s) recovered into %s (not merged into the job: review, then "
-                         "`snl offload merge %s --session %s`)" % (name, len(n), sdir / "results", job, name))
-                except Exception as ex:                          # noqa: BLE001
-                    echo("[offload] %s: results not recovered (%s)" % (name, ex))
-        elif opts.stop_only and e.get("state") in ("running", "bootstrapped") and plan:
-            # timelimit: stopping a live session -- pull its partial results first; the stop goes ahead either way
-            uploaded = {f["rel"]: f["sha256"] for f in plan.get("files", [])}
-            part = pull_partial(cli, name, job.name, uploaded, sdir, "recover --stop-only on a live session", echo)
-            reg.update(name, partial=part)
-            _log_partial(job, name, part)
-            rc = max(rc, RC_INCOMPLETE)
+                except Exception as ex:                              # noqa: BLE001
+                    echo("[offload] %s: finished, but its results could not be downloaded (%s) -- LEFT RUNNING so they are not "
+                         "lost; run recover again (or --stop-only)" % (name, ex))
+                    rc = max(rc, RC_INCOMPLETE)
+                    continue
+                reg.update(name, state="results_downloaded", remote_returncode=st.get("returncode"), recovered=S.utc_now())
+                echo("[offload] %s: %d result file(s) recovered into %s (not merged into the job: `snl offload attach %s` merges "
+                     "an interrupted run; or review, then `snl offload merge %s --session %s`)" % (name, len(n), sdir / "results", job, job, name))
         r = stop_and_confirm(cli, name, e.get("endpoint"), reg, echo)
         if not r["stop_confirmed"]:
             rc = max(rc, RC_STOP_UNCONFIRMED)
     return rc
+
+
+def attach(job, opts, client_factory=None, echo=print) -> int:
+    """RF-23: `snl offload attach <job> [--session S]` -- supervise the launched VMs of this job's interrupted run again
+    (poll, checkpoint sync, results download), then finish it as `snl offload run` would (merge, aggregation, stop and
+    confirm). The run's own options are read from colab_offload/run_in_progress.json. With --session only that VM is
+    supervised: its results are downloaded and it is stopped; a single / po VM is merged, a shard waits for the full
+    attach (or a run with the same arguments), which aggregates."""
+    import argparse
+    job = pathlib.Path(job).resolve()
+    rec = S.read_json(_progress_path(job), None)
+    if not rec:
+        echo("[offload] no offload run recorded for %s (%s missing): nothing to attach" % (job, _progress_path(job)))
+        return RC_ERROR
+    over = {k: getattr(opts, k) for k in ("lost_contact_min", "retry_backoff_s", "retry_backoff_max_s", "auth")
+            if getattr(opts, k, None) is not None}
+    ns = argparse.Namespace(**dict(rec.get("opts") or {}, **over))
+    sess = getattr(opts, "session", None)
+    if not sess:
+        return run(job, ns, client_factory=client_factory, echo=echo, attach=True)
+    reg = Registry(job)
+    e = reg.load()["sessions"].get(sess)
+    if not e or e.get("state") != "running":
+        echo("[offload] %s: not a launched VM without a supervisor (state %s)" % (sess, (e or {}).get("state")))
+        return RC_ERROR
+    if pid_alive(e.get("pid")) and e.get("host") == socket.gethostname() and int(e.get("pid") or 0) != os.getpid():
+        echo("[offload] %s: still supervised by a live runner (pid %s)" % (sess, e.get("pid")))
+        return RC_ERROR
+    client_factory = client_factory or (lambda config=None: C.ColabCLI(config=config, auth=ns.auth))
+    plan = S.read_json(S.offload_dir(job) / "job_bundle_manifest.json", {}) or {}
+    uploaded = {f["rel"]: f["sha256"] for f in plan.get("files", [])}
+    cli = client_factory(config=pathlib.Path(e["config"]))
+    cli.snapshot_config()
+    sdir = pathlib.Path(e["config"]).parent
+    reg.update(sess, pid=os.getpid(), host=socket.gethostname(), attached=S.utc_now(), attached_by="snl offload attach --session")
+    poll = R.poll_script(job.name, uploaded, int(getattr(ns, "checkpoint_interval_s", 240) or 240), int(getattr(ns, "poll_seconds", 15) or 15))
+    budget = 60.0 * float(getattr(ns, "lost_contact_min", DEFAULT_LOST_CONTACT_MIN) or DEFAULT_LOST_CONTACT_MIN)
+    backoff = float(getattr(ns, "retry_backoff_s", DEFAULT_RETRY_BACKOFF_S) or DEFAULT_RETRY_BACKOFF_S)
+    try:
+        while True:
+            st = poll_with_backoff(cli, sess, poll, int(getattr(ns, "checkpoint_interval_s", 240) or 240) + 300, echo,
+                                   budget_s=budget, backoff_s=backoff, endpoint=e.get("endpoint"))
+            if st.get("has_ckpt_tar"):
+                try:
+                    cli.download(sess, S.REMOTE_ROOT + "/checkpoints_sync.tar.gz", sdir / "checkpoints.tar.gz")
+                    _extract(sdir / "checkpoints.tar.gz", sdir / "checkpoints")
+                except Exception as ex:                          # noqa: BLE001
+                    echo("[offload] checkpoint sync of %s skipped: %s" % (sess, ex))
+            if not st.get("alive"):
+                break
+        download_with_retry(cli, sess, S.REMOTE_ROOT + "/results_bundle.tar.gz", sdir / "results.tar.gz", echo, backoff_s=backoff)
+        files = _extract(sdir / "results.tar.gz", sdir / "results")
+    except LostContact as ex:
+        reg.update(sess, pid=None, lost_contact=S.utc_now())
+        echo("[offload] %s unreachable (%s): LEFT RUNNING; attach again later" % (sess, ex))
+        return RC_INCOMPLETE
+    reg.update(sess, state="results_downloaded", remote_returncode=st.get("returncode"), recovered=S.utc_now())
+    echo("[offload] %s finished (rc %s): %d result file(s) in %s" % (sess, st.get("returncode"), len(files), sdir / "results"))
+    r = stop_and_confirm(cli, sess, e.get("endpoint"), reg, echo)
+    out = RC_OK if r["stop_confirmed"] else RC_STOP_UNCONFIRMED
+    if e.get("role") in ("single", "po") and st.get("returncode") == 0:
+        out = max(out, merge_session(job, sess, echo))
+    elif e.get("role") in ("n1", "n2", "agg"):
+        echo("[offload] %s is part of a tier-2 suite: run `snl offload attach %s` (no --session) to aggregate and merge" % (sess, job))
+    return out
 
 
 def _log_partial(job: pathlib.Path, session: str, part: dict) -> None:
