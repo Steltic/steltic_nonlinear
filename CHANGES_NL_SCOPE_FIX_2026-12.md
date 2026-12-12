@@ -1253,3 +1253,50 @@ Tests: tests/test_rf20_released_point_loads.py.
 
 Ex8: per Admin, the loop 1 upper-column C3-9 and 16.4.2.3 results are invalidated and superseded. Loop 1 stays NOT
 ACCEPTABLE on item 2 (links). Loop 2 runs on the post-RF-20 main.
+
+## RF-18 column axial failure instead of C3-9 ~ 1e12
+
+Ex8 loop 1 (NSP Y, W14X342 base column): C3-9 printed 1.87e12, with C3-10 1.05. With P<sub>UF</sub> >= P<sub>CL</sub>
+the C3-12/C3-13 strength reaches zero, and `member_strengths` floored it at 1e-9. AISC 342-22 C3.4a.2b applies C3-9,
+C3-10 and C3-11 in compression with m = 1; at P<sub>UF</sub> >= P<sub>CL</sub> C3-11 is not met. Plan snl-rf18-19-w1,
+q7-q9, pdf 74/77.
+
+- `pushover/column_fc.py`:
+  - `member_strengths_raw` returns the unfloored strengths, and `axial_failure` / `axial_failure_ratio` are new.
+  - `_end_check` reports `axial_failure`, `C3_9 = None` and D/C = max(C3-10, C3-11, the axial term), which is >= 1.
+  - `worst` lists `n_axial_failure` and the columns.
+  - `member_strengths` keeps the floored values for callers that only read strengths.
+- `pushover/cli.py` and `report_supplement.py` print "AXIAL FAILURE (C3-9 not evaluable)".
+- `nlrha/acceptance.py`:
+  - `_ruling7` and the Exception-2 ruling-7 path both report the axial failure and count the axial term.
+  - The suite rows carry `n_records_axial_failure` and a note.
+  - The verdict lists `columns_axial_failure`, and the NLRHA report prints it.
+- `pushover/column_fc.py` is in `code_fingerprint.POST_ONLY`, with `SCOPE = analysis/2`. The NLRHA record worker never
+  imports it; only the NSP push and the 16.4 acceptance use it.
+- Tests: `tests/test_rf18_rf19.py`.
+
+## RF-19 gravity-beam shear connections evaluated by default (16.4.1.1 item 4, 16.4.2.3)
+
+Ex8: item 4 was never evaluated, because no connection rotation capacity was supplied, and the workflow stopped.
+
+- `nlrha/gravity_connections.py` (POST_ONLY) uses the AISC 342-22 Table C5.7 single-plate shear-connection rows, with
+  and without a composite slab. Grounding:
+  - QFM plan snl-rf18-19-w1 and QFMR1, read from the PDF (pdf 117-118, printed 85-86);
+  - ASCE 41-23 9.2/9.3 adopt AISC 342 unmodified.
+- How the limit is formed:
+  - the CP value is c0 - c1 dbg, not below 0;
+  - it is capped at g/dmax - 0.02;
+  - each storey takes the smallest capacity of its gravity beams.
+- Precedence:
+  1. the user value `gravity_system.connection_rotation_capacity_rad`;
+  2. HR's `calc_package.json` `gravity_connection_geometry` (`steltic.gravity_conn/1`): by_element end_i/end_j (the
+     governing end), then by_group;
+  3. the disclosed default: dbg = d, dmax = d/2, g = 0.5 in, with slab. It is an open item.
+- A connection type other than single_plate is reported not evaluable.
+- The contract with HR Steel was agreed on 2026-12-12 (amendments A1-A5). HR's export comes in a separate steltic PR
+  after Ex8 loop 2.
+- `nlrha/ch16_params.json`: new block `gravity_system.connection_rotation_limits`. The item-4 note is updated.
+- `tests/test_scopefix_c1_unacceptable.py`: the old "not evaluated without a user capacity" test now checks that item 4
+  is evaluated by default.
+- Tests: `tests/test_rf18_rf19.py`.
+

@@ -433,7 +433,7 @@ def write(outdir, pkg, ch16, prm, gm, results, acc, grav_table, grav_split, moda
                  "force-controlled action exceeds φBR<sub>n</sub> is an unacceptable response; counts toward the line above)</td><td>%d record(s) exceeding%s — %s</td><td>16.4.1.1 · 250</td></tr>"
                  % (fpr.get("n_records_exceeding", 0), (": " + ", ".join(recs[:8]) + (" …" if len(recs) > 8 else "")) if recs else "",
                     "counted as unacceptable responses (default)" if fpr.get("apply") else "<b>reported, not counted</b> (per_record_unacceptable.apply = false)"))
-    for key, what in (("unacceptable_item4", "item 4 (C1-11): gravity-beam shear connections beyond their rotation capacity, per record"),
+    for key, what in (("unacceptable_item4", "item 4 (C1-11 / RF-19): gravity-beam shear connections beyond their AISC 342 Table C5.7 rotation capacity, per record"),
                       ("unacceptable_item6", "item 6 (C1-12): residual storey drift above 0.015 h<sub>sx</sub> (h<sub>n</sub> &gt; 240 ft), per record")):
         it = v.get(key)
         if it:
@@ -467,8 +467,10 @@ def write(outdir, pkg, ch16, prm, gm, results, acc, grav_table, grav_split, moda
                 ("<br><small>default check without Exception 2: worst D/C %s</small>" % _num(v.get("worst_FC_DC_default"))) if x2.get("used") else "",
                 " Exc. 2" if x2.get("used") else ""))
     if c39 == "ruling7":                                            # final 2026-12-11, item A
-        H.append("<tr><td>%s</td><td>worst C3-9 %s%s%s</td><td>AISC 342 C3.4a.2.b</td></tr>"
+        H.append("<tr><td>%s</td><td>worst C3-9 %s%s%s%s</td><td>AISC 342 C3.4a.2.b</td></tr>"
                  % (C3_9_RULING7, _num(v.get("worst_C3_9")), (" (%s)" % v["worst_C3_9_column"]) if v.get("worst_C3_9_column") else "",
+                    ("<br><b>AXIAL FAILURE</b> (C3-9 not evaluable, D/C from the axial term, RF-18): %s" % ", ".join(v["columns_axial_failure"]))
+                    if v.get("columns_axial_failure") else "",
                     ("<br><small>H1-1 form (ruling B), informative only, not counted: worst %s</small>" % _num(v.get("worst_H1_info"))) if v.get("worst_H1_info") is not None else ""))
     elif v.get("worst_C3_9_info") is not None or c39 == "verdict":   # NL-R2-16 (round 4, Ch. 16 column check)
         H.append("<tr><td>AISC 342-22 C3.4a.2b (C3-9, m = 1, M<sub>CE</sub>) on columns with deformation-controlled flexure — %s</td><td>worst %s%s</td><td>AISC 342 C3.4a.2b</td></tr>"
@@ -657,7 +659,7 @@ def write(outdir, pkg, ch16, prm, gm, results, acc, grav_table, grav_split, moda
             x2c = "<small>not applicable: %s</small>" % (e2.get("reason") or "")
         dfm = "deformation" in (r.get("flexure_major"), r.get("flexure_minor"))
         if dfm and c39 == "ruling7":                               # final 2026-12-11, item A
-            inf_c = ("<b>%s</b> · %s · %s%s" % (_num(r.get("DC_C3_9")), _num(r.get("DC_C3_10")), _num(r.get("DC_C3_11")),
+            inf_c = ("<b>%s</b> · %s · %s%s" % ("AXIAL FAILURE" if r.get("axial_failure") else _num(r.get("DC_C3_9")), _num(r.get("DC_C3_10")), _num(r.get("DC_C3_11")),
                      ("<br><small>H1-1 form %s (informative only, not counted)</small>" % _num(r.get("DC_H1_info"))) if r.get("DC_H1_info") is not None else ""))
         else:
             inf_c = ("%s · %s" % (_num(r.get("DC_C3_9_info")), _num(r.get("DC_C3_10_info")))) if dfm else "— <small>(flexure force-controlled: H1-1 in the verdict)</small>"
@@ -727,7 +729,8 @@ def write(outdir, pkg, ch16, prm, gm, results, acc, grav_table, grav_split, moda
         H.append("</table>")
         if gsy.get("beams"):
             H.append("<p>Gravity beams (released at both ends): mean storey drift as the shear-connection rotation demand — %s.</p>" % "; ".join(
-                "storey %d: %d beam(s), %s%s" % (b["story"], b["n_beams"], _pct(b["rotation_demand_rad"]), (" vs %.3f rad %s" % (b["capacity_rad"], _tag(b["ok"]))) if b.get("capacity_rad") else "")
+                "storey %d: %d beam(s), %s%s" % (b["story"], b["n_beams"], _pct(b["rotation_demand_rad"]), (" vs %.3f rad %s <small>(%s%s)</small>" % (b["capacity_rad"], _tag(b["ok"]), ", ".join(b.get("capacity_source") or []),
+                                                                  "; RF-19 default geometry" if b.get("default_geometry") else "")) if b.get("capacity_rad") is not None else " — no capacity")
                 for b in gsy["beams"]))
     if nlc.get("run"):
         vn = nlc["verdict"]

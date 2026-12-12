@@ -167,8 +167,14 @@ ordinates to the NSP and the NLRHA.
   allowances are not scaled by L/L<sub>c</sub>. The 16.4.2.1 Exception 2 mechanism bound uses the AISC 341-22 F2.3
   expected compression min(R<sub>y</sub>F<sub>y</sub>A<sub>g</sub>, F<sub>ne</sub>A<sub>g</sub>/0.877).
 - **16.4.1.1 items 4 and 6 per record (C1-11, C1-12).** A record whose gravity-beam shear-connection rotation (its
-  peak storey drift below the beam level) exceeds `gravity_system.connection_rotation_capacity_rad` is an unacceptable
-  response; with no capacity supplied item 4 is reported NOT EVALUATED. For h<sub>n</sub> > 240 ft a record whose
+  peak storey drift below the beam level) exceeds the connection's rotation capacity is an unacceptable response. RF-19:
+  the capacity is the AISC 342-22 Table C5.7 single-plate shear-connection CP value (`nlrha/gravity_connections.py`;
+  ASCE 41-23 9.2/9.3 adopt AISC 342 unmodified), evaluated by default. Precedence: a user value
+  `gravity_system.connection_rotation_capacity_rad` > HR's `calc_package.json` `gravity_connection_geometry` export
+  (schema `steltic.gravity_conn/1`, by element then by group) > the disclosed conservative default (dbg = beam depth d,
+  dmax = d/2, g = 0.5 in, row with a composite slab; listed as an open item). The same capacity is used for the 16.4.2.3
+  gravity beams. The demand is a storey drift ratio, a total rotation, against a plastic-rotation limit (conservative).
+  For h<sub>n</sub> > 240 ft a record whose
   residual storey drift exceeds 0.015 h<sub>sx</sub> is an unacceptable response (`unacceptable_response.residual_drift_item6`).
 - **Drift limit row and floor (C1-16, C1-17).** 16.4.1.2 uses the Table 12.12-1 'all other structures' row; the
   four-storey row (partitions designed for the drifts) is an opt-in USER DECISION (`transient_drift.table_12_12_1_row
