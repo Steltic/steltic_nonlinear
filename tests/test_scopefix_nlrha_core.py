@@ -179,8 +179,10 @@ def test_gravity_system_check_at_the_mean_response():
     cap = AC._column_caps(pkg, 105, T16.PRM, 0.9, 1.0)[5]
     assert row["DC"] == pytest.approx(AC._h1(250.0, 2500.0, 50.0, cap["phiPn"], cap["phiMnx"], cap["phiMny"]))
     assert g["ok"] is (row["DC"] <= 1.0) and acc["verdict"]["gravity_system_ok"] is g["ok"]
-    # gravity beam: connection rotation demand reported; no capacity supplied -> open item, no verdict effect
-    assert g["beams"] and g["beams"][0]["ok"] is None and any("USER DECISION" in t for t in g["open_items"])
+    # gravity beam: RF-19 -- checked by default against the AISC 342 Table C5.7 capacity of the disclosed default
+    # geometry (no HR export, no user value), listed as an open item
+    assert g["beams"] and g["beams"][0]["ok"] is not None and g["beams"][0]["default_geometry"]
+    assert any("RF-19" in t for t in g["open_items"])
     # large imposed moment -> NOT ACCEPTABLE
     for r in recs:
         r["col_env"][105]["conc_c"] = (250.0, 3.0 * cap["phiMnx"], 50.0)
