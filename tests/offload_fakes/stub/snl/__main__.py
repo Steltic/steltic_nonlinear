@@ -3,7 +3,7 @@
 It records its argv and the environment variables the offload sets (stub_argv.json, one entry per call) and follows
 SNL_NLRHA_ONLY_RECORDS / NLRHA_RESUME_ONLY like the real tool. STUB_FAIL_SHARD=<records> makes that shard fail.
 ex8fix2: STUB_SLEEP_PUSHOVER_S / STUB_SLEEP_NLRHA_S (seconds; NLRHA not in the resume-only aggregation) set the order in
-which the tier-2 VMs finish; STUB_FAIL_PUSHOVER=1 makes the pushover step fail. timelimit: STUB_PARTIAL_FIRST=1 writes a
+which the tier-2 VMs finish; STUB_FAIL_PUSHOVER=1 makes the pushover step fail. RF-21: STUB_NLRHA_VERDICT sets the aggregated verdict status. timelimit: STUB_PARTIAL_FIRST=1 writes a
 progress line and a recorder file before the pushover wait (for the partial-pull tests)."""
 import json
 import os
@@ -66,7 +66,10 @@ def main(argv):
             if missing:
                 print("stub NLRHA_RESUME_ONLY: missing", missing); steps["nlrha"] = {"returncode": 1, "seconds": 0}
             else:
-                json.dump({"stub": "nlrha", "n_records": n, "from": "resume-only"}, open(os.path.join(job, "nlrha", "nlrha_package.json"), "w"))
+                pk = {"stub": "nlrha", "n_records": n, "from": "resume-only"}
+                if os.environ.get("STUB_NLRHA_VERDICT"):              # RF-21: the verdict the aggregation reports
+                    pk["verdict"] = {"status": os.environ["STUB_NLRHA_VERDICT"]}
+                json.dump(pk, open(os.path.join(job, "nlrha", "nlrha_package.json"), "w"))
                 steps["nlrha"] = {"returncode": 0, "seconds": 0}
         else:
             for i in sel:

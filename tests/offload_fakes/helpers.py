@@ -30,6 +30,11 @@ def clean_offload_env(monkeypatch, tmp_path):
     monkeypatch.setenv("SNL_OFFLOAD_SLOTS", str(tmp_path / "_slots" / "slots.json"))
     monkeypatch.delenv("SNL_COLAB_SESSION_LIMIT", raising=False)
     monkeypatch.delenv("NLRHA_RESUME_ONLY", raising=False)
+    # RF-21: the tier-2 RF-12 pre-check runs a real `snl run` on this computer; the fake jobs have no model, so the
+    # tests get "not evaluated" (default order) without a subprocess. tests/test_rf21_offload_rf12_order.py sets its own.
+    from snl.offload import runner as RN
+    monkeypatch.setattr(RN, "local_rf12_precheck", lambda job, plan, echo=print: dict(
+        status="not_evaluated", nlrha_first=False, reason="offload test fixture: no model", where="local"))
 
 
 def make_job(root: pathlib.Path, name="job_a", members=12) -> pathlib.Path:

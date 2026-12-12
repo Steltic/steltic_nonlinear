@@ -108,7 +108,8 @@ def cmd_run(a):
         os.environ.setdefault("STELTIC_ENGINE_DIR", os.path.abspath(a.steltic_engine))
     if not _cfg_gate(job, a, status):                             # ex8-nl-r1: never run silently on a fallback basis
         status["finished"] = time.strftime("%Y-%m-%dT%H:%M:%S")
-        json.dump(status, open(os.path.join(job, "snl_run.json"), "w"), indent=1)
+        if not getattr(a, "rf12_precheck_only", None):            # RF-21: a pre-check never rewrites the run record
+            json.dump(status, open(os.path.join(job, "snl_run.json"), "w"), indent=1)
         return 4
     from pushover import existing as EX                           # NL-R2-04 (warning only): new-building criteria
     _exist = EX.existing_structure(job)
@@ -150,7 +151,8 @@ def cmd_run(a):
     route_args = _spectrum_route_args(a, job, status)            # C1-10: one route for the NSP and the NLRHA
     if route_args is None:                                       # a given site whose values could not be fetched: stop
         status["finished"] = time.strftime("%Y-%m-%dT%H:%M:%S")
-        json.dump(status, open(os.path.join(job, "snl_run.json"), "w"), indent=1)
+        if not getattr(a, "rf12_precheck_only", None):            # RF-21
+            json.dump(status, open(os.path.join(job, "snl_run.json"), "w"), indent=1)
         return 1
     def _po_cmd():
         cmd = [py, "-m", "pushover", "run", job] + site + params + route_args + (["--two-period"] if a.target == "code" else []) + (["--tail", a.tail] if a.tail else []) + (["--post-cap-ratio", str(a.post_cap_ratio)] if a.post_cap_ratio else []) + (["--time-limit-s", str(a.time_limit_s)] if getattr(a, "time_limit_s", None) is not None else [])
@@ -166,6 +168,13 @@ def cmd_run(a):
         status["nsp_precheck_rf12"] = pre
         steps = _WF.rf12_order(steps, pre)
         print(">> RF-12 pre-check: higher modes %s -> step order %s" % (pre.get("status"), " -> ".join(steps)), flush=True)
+    if getattr(a, "rf12_precheck_only", None):                     # RF-21: `snl offload run` orders its VMs with this
+        out = pre or dict(status="not_applicable", nlrha_first=False,
+                          reason="the pre-check needs both the pushover and the NLRHA in the steps")
+        with open(a.rf12_precheck_only, "w", encoding="utf-8") as f:
+            json.dump(dict(out, order=steps), f, indent=1, default=str)
+        print(">> RF-21: pre-check only, written to %s (no step run)" % a.rf12_precheck_only, flush=True)
+        return 0
     for s in steps:
         if s == "pushover":
             if pre and pre.get("nlrha_first"):
@@ -473,6 +482,8 @@ def main(argv=None):
     from pushover import acceptance_rounding as _AR
     _AR.add_argument(r)                                                                     # B29
     r.add_argument("--tail", choices=["auto", "fine_step", "arclength", "none"]); r.add_argument("--time-limit-s", type=float, help="wall-clock limit (s) of one analysis: one push direction, one NLRHA record, one DDM sweep (default 7200; 0 = none). The state reached at the limit is the result"); r.add_argument("--post-cap-ratio", type=float, help="tail-protocol rung 3 (disclosed modelling change)")
+    r.add_argument("--rf12-precheck-only", metavar="JSON", default=None,
+                   help="RF-21: run only the RF-12 NSP higher-mode pre-check, write its result to JSON and stop (used by `snl offload run` tier 2; snl_run.json is not touched)")
     r.add_argument("--no-block", action="store_true", help="DDM: do not write the ddm_analysis block into calc_package.json")
     r.add_argument("--plasticity", default=None, choices=["fibre", "fiber", "imk"], help="override plasticity (defaults: NSP fibre, NLRHA imk)")
     r.add_argument("--member-nseg", type=int, default=None, help="member subdivisions (default 4 fibre / 1 imk)")

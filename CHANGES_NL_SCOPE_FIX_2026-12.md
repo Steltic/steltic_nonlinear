@@ -1300,3 +1300,32 @@ Ex8: item 4 was never evaluated, because no connection rotation capacity was sup
   is evaluated by default.
 - Tests: `tests/test_rf18_rf19.py`.
 
+## RF-21 `snl offload run` applies the RF-12 order
+
+Ex8: tier 2 ran the NSP on the `po` VM beside the NLRHA shards, so the RF-12 rule (NLRHA first, NSP not run when the
+NLRHA fails) did not hold on offload.
+
+- `snl run --rf12-precheck-only <json>` runs only the RF-12 pre-check, writes its result and the step order, and
+  stops. No step runs and `snl_run.json` is not written.
+- `snl/offload/runner.py`, tier 2 with both the pushover and the NLRHA:
+  - `local_rf12_precheck` runs that command on this computer. On a failure it returns not_evaluated, and the default
+    order is used.
+  - When higher modes are significant, the `po` VM is deferred until the NLRHA aggregation has been merged.
+  - `snl.workflow.rf12_skip` then decides. If the NSP is superseded:
+    - `po` runs only the remaining steps;
+    - no `po` VM is allocated when none are left;
+    - the job's `snl_run.json` gets `steps.pushover.superseded` (rule RF-12) and the precheck;
+    - the sheet is rebuilt locally.
+  - The run record gains `rf12`.
+- Tier 1 is unchanged: the remote `snl run` applies RF-12 itself.
+- Tests:
+  - `tests/test_rf21_offload_rf12_order.py`, against the fake Colab, covers:
+    - NOT ACCEPTABLE: no `po` VM;
+    - NOT ACCEPTABLE with the DDM: `po` runs the DDM only;
+    - ACCEPTABLE: the NSP runs after the NLRHA;
+    - not significant: the earlier flow;
+    - tier 1;
+    - the precheck-only command and its fallback.
+  - The offload test fixture returns "not evaluated" for the local pre-check, because the synthetic jobs have no model.
+  - The stub `snl` accepts `STUB_NLRHA_VERDICT`.
+
