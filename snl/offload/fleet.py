@@ -54,7 +54,8 @@ GOAL_HELP = ("snl offload needs a provisioning goal for this job (asked once per
 # speed of one NLRHA analysis at one worker per VM, relative to a High-RAM VM on an AMD EPYC 7B12 = 1.00.
 SHAPES = {
     "g4":   dict(label="G4 GPU", flags=["--gpu", "G4"], vcpu=48, ram_gb=177, cu_h=12.35, cap=1, accel=True,
-                 speed=1.00, speed_basis="NOT MEASURED (AMD EPYC 9B45, newer core; assumed 1.00 until measured)", speed_verified=False),
+                 speed=1.50, speed_basis="measured 2026-12-14 (AMD EPYC 9B45) at light load: 1.44-1.59 x the High-RAM AMD on the "
+                 "same record and placement (n=5); at full load (48 workers) not measured, about 1.2 expected", speed_verified=True),
     "v5e1": dict(label="TPU v5e1", flags=["--tpu", "v5e1"], vcpu=24, ram_gb=47, cu_h=3.43, cap=1, accel=True,
                  speed=1.04, speed_basis="measured (AMD EPYC 7B13, k=1)", speed_verified=True),
     "l4":   dict(label="L4 GPU", flags=["--gpu", "L4"], vcpu=12, ram_gb=53, cu_h=2.73, cap=1, accel=True,
@@ -71,8 +72,9 @@ SHAPES = {
 PRIORITY = ["g4", "v5e1", "l4", "hm", "t4hm", "std", "t4"]       # most vCPU per VM first (cheaper first at equal size)
 CPU_TYPES = ["hm", "std"]                                        # cheapest per vCPU first
 # per-host refinement (the host CPU differs within a shape): (shape, substring of the CPU model) -> (speed, basis)
-CPU_SPEED = [("hm", "Xeon", 0.80, "Xeon host (estimated from the standard Xeon, k=1)"),
-             ("std", "AMD", 1.00, "AMD host (estimated from the High-RAM AMD, k=1)")]
+CPU_SPEED = [("hm", "Xeon", 0.60, "Xeon host, measured 2026-12-14 at full load (8 of 8 busy): 0.55-0.65 x the High-RAM AMD "
+                                  "on the same record", True),
+             ("std", "AMD", 1.00, "AMD host (estimated from the High-RAM AMD, k=1)", False)]
 
 NSP_WIDTH = 4                    # RF-12 concurrent: the 4 push directions, one worker each
 DEFAULT_ITEM_S = 1800.0          # an NLRHA analysis with no prior duration (measured median 1460-1925 s, 8-vCPU High-RAM)
@@ -180,9 +182,9 @@ def plan_requests(goal: str, need_vcpu: int, avail: dict) -> list[str]:
 
 def speed_factor(key: str, cpu_model: str | None = None) -> tuple[float, str, bool]:
     sh = SHAPES.get(key) or {}
-    for k, sub, sp, basis in CPU_SPEED:
+    for k, sub, sp, basis, verified in CPU_SPEED:
         if k == key and cpu_model and sub.lower() in cpu_model.lower():
-            return sp, basis, False
+            return sp, basis, verified
     return float(sh.get("speed", 1.0)), sh.get("speed_basis", "unknown type"), bool(sh.get("speed_verified"))
 
 

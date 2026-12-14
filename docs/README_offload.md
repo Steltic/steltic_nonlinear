@@ -156,6 +156,11 @@ is used.
 **Refusal handling** (every attempt is logged in the run record, `fleet.allocator.attempts`: type, flags, rc, text,
 seconds, outcome):
 
+Live-tested on 2026-12-14 (smoke runs A1, A2, B, B2): parallel grants, HTTP 503 with its retry and top-up, prepare
+failures, the G4 grant. **Tested offline only** (fake Colab CLI): the fleet's handling of "precondition failed" and of a
+hung or timed-out `colab new` with the late-assignment check. The refusal texts themselves were seen live in the
+2026-12-12 trial.
+
 | Answer | Meaning | What the fleet does |
 |---|---|---|
 | "Allocation refused (precondition failed)" (rc 1, 2.5–5 s) | A hard cap: the account has as many of this type as it may hold. | The type is skipped. Its cap is recorded in the slot registry as the number held at the refusal. It is asked for again only after one of the type is released. A type refused while **none** of it was held (an account-wide or temporary limit) is asked for again at the next top-up. |
@@ -168,12 +173,12 @@ seconds, outcome):
 | Type | Speed | Basis |
 |---|---|---|
 | High-RAM on AMD EPYC 7B12 | 1.00 | measured, the reference |
-| High-RAM on Xeon 2.20 GHz | 0.80 | estimated from the standard Xeon |
+| High-RAM on Xeon 2.20 GHz | 0.60 | measured 2026-12-14 at full load (8 of 8 busy): 0.55–0.65 of the AMD on the same record |
 | standard on Xeon 2.20 GHz | 0.80 | measured |
 | standard on AMD | 1.00 | estimated from the High-RAM AMD |
 | TPU v5e1 (AMD EPYC 7B13) | 1.04 | measured |
 | L4 (Xeon 2.20 GHz) | 0.95 | measured |
-| G4 (AMD EPYC 9B45) | 1.00 | **unverified**: assumed until measured |
+| G4 (AMD EPYC 9B45) | 1.50 | measured 2026-12-14 at light load (19 of 48 busy): 1.44–1.59 × the High-RAM AMD on the same record and placement (n = 5). **At full load (48 workers) not measured**: about 1.2 expected, if its hyper-threading penalty matches the High-RAM AMD's |
 | T4, T4 High-RAM (Xeon 2.00 GHz) | 0.75 | **unverified**: estimated |
 
 The VM's CPU model (`VM_FACTS`: `cpu_model`, `threads_per_core`) chooses the row where it matters. The queue gives the
@@ -198,13 +203,13 @@ longest items to the fastest free slots.
   limit per record, the RF-13 chunked upload, the RF-23 supervision, the RF-26(c) watchdog, and stop-and-confirm of
   every VM (exit 4 if a stop is unconfirmed).
 - **Idle VMs.** An idle VM with nothing left in the queue for it is stopped at once. The cheapest one is kept for the
-  aggregation.
+  aggregation (the faster host among equal-cost ones).
 
 ### 5. Example fleets, wall time and cost
 
 | Fleet | vCPU | CU/h | Expected wall | Expected CU |
 |---|---|---|---|---|
-| `fastest`, all types granted: G4 + 2 High-RAM | 64 | 12.9 | about the longest analysis, 1.0–1.5 h | 8–15 |
+| `fastest`, all types granted: G4 + 2 High-RAM | 64 | 12.9 | about the longest analysis on the G4, 0.7–1.2 h | 8–14 |
 | `fastest`, no G4 / v5e1: L4 + T4 High-RAM + T4 + 3 High-RAM + 3 standard | 52 | 7.2 | 1.2–1.6 h | 5–10 |
 | `fastest`, centre placement only (15): 2 High-RAM | 16 | 0.5 | about 1 h | 0.5 |
 | `cost`: 3 High-RAM + 3 standard | 30 | 1.0 | 1.5–2.5 h | 1.5–2.5 |
@@ -214,8 +219,9 @@ longest items to the fastest free slots.
 - The NSP item (four directions in parallel) can be the longest item. It then sets the wall time.
 - The CU is lower than CU/h × wall, because idle VMs are stopped as the queue empties.
 
-**Not yet verified:** the G4 per-worker speed, and how often the G4 and the TPU v5e1 are granted. The v5e1 was granted
-on 2026-12-12 but not on 2026-12-14, and the G4 took 172 s to be granted. Treat the first two rows as the best case.
+**Not yet verified:** how often the G4 and the TPU v5e1 are granted, and the G4 speed at full load. On 2026-12-14 the G4
+was granted twice (after 170–172 s) and refused three times in a row by HTTP 503 in another run. The v5e1 was granted on
+2026-12-12 but not on 2026-12-14. Treat the first row as the best case.
 
 ### 6. Getting as many CPUs as possible: checklist
 
@@ -228,6 +234,14 @@ on 2026-12-12 but not on 2026-12-14, and the G4 took 172 s to be granted. Treat 
    wait for, or probe, a full fleet first.
 6. Afterwards, `fleet.allocator.attempts` in `colab_offload/offload_run_record.json` shows what was granted and refused.
    The slot registry (`snl offload slots`) keeps the discovered caps for the next job.
+
+**Known open items:**
+- **S7, no cost estimate before allocation.** The run prints the target and each request, and records and prints a CU
+  estimate at the end (`fleet.cu_estimate`), but it does not print an expected CU before it allocates. Use the table in
+  section 5 before choosing the goal.
+- **S8 (fixed here).** A VM left by a dead runner and never confirmed stopped is now counted as a slot holder (the slot
+  registry and `snl offload slots`) until it is stopped (`recover`, `sweep --stop`) or its registry entry is older than
+  24 h, the longest Colab VM lifetime.
 
 **Fleet run options:**
 

@@ -65,9 +65,11 @@ def test_plan_requests_priority_and_caps():
 
 def test_target_workers_and_speed_table():
     assert F.target_workers(55, True) == 59 and F.target_workers(11, True) == 15 and F.target_workers(55, False) == 55
-    assert F.speed_factor("hm", "AMD EPYC 7B12")[0] == 1.0 and F.speed_factor("hm", "Intel(R) Xeon(R) CPU @ 2.20GHz")[0] == 0.80
-    g4 = F.speed_factor("g4")
-    assert g4[2] is False and "NOT MEASURED" in g4[1]                                         # flagged unverified
+    assert F.speed_factor("hm", "AMD EPYC 7B12")[0] == 1.0
+    assert F.speed_factor("hm", "Intel(R) Xeon(R) CPU @ 2.20GHz")[:3:2] == (0.60, True)        # measured at full load (smoke)
+    g4 = F.speed_factor("g4", "AMD EPYC 9B45")
+    assert g4[0] == 1.5 and g4[2] is True and "light load" in g4[1]                           # measured; full load not
+    assert F.speed_factor("t4")[2] is False and F.speed_factor("std", "AMD EPYC 7B12")[2] is False   # still flagged
     assert all({"vcpu", "cu_h", "cap", "flags", "speed", "speed_verified"} <= set(v) for v in F.SHAPES.values())
 
 
@@ -280,7 +282,7 @@ def test_lost_vm_items_requeued_and_late_join_by_topup(capsys, fleet_env, fake_s
     lost = [e for e in ev if e["event"] == "vm_lost"]
     assert lost and lost[0]["requeued"]                                                       # its running items went back
     ready = [e for e in ev if e["event"] == "vm_ready"]
-    assert len(ready) >= 2 and ready[-1]["t_s"] > lost[0]["t_s"]                              # a VM joined after the loss (top-up)
+    assert len(ready) >= 2 and ev.index(ready[-1]) > ev.index(lost[0])                       # a VM joined after the loss (top-up)
     assert len(list((job / "nlrha" / "records").glob("*.pkl"))) == 8 and rec["status"] == "complete"
     requeued = {i for e in lost for i in e["requeued"]}
     for iid in requeued:
@@ -594,3 +596,22 @@ def test_real_nlrha_parser_accepts_every_placement_from_snl(tmp_path, monkeypatc
     monkeypatch.setattr(NC, "cmd_run", lambda args: got.update(vars(args)))
     NC.main(nl[nl.index("nlrha") + 1:])
     assert got["only_placements"] == placement and got["only_records"] == "2" and got["compute_only"] is True
+
+
+def test_dead_runner_unconfirmed_vm_still_holds_a_slot(tmp_path, monkeypatch):
+    """S8: a VM left by a dead runner (never confirmed stopped) is counted as a slot holder until it is stopped or
+    its entry is older than a Colab VM lifetime."""
+    from test_rf23_offload_attach import _dead_pid
+    from snl.offload import settings as S
+    monkeypatch.setenv("SNL_JOBS", str(tmp_path))
+    monkeypatch.delenv("SNL_OFFLOAD_SLOTS", raising=False)                                    # the $SNL_JOBS registry scans job folders
+    now = S.utc_now()
+    reg = {"sessions": {
+        "left": {"endpoint": "ep-left", "state": "running", "pid": _dead_pid(), "host": "h", "updated": now, "shape_key": "hm"},
+        "old": {"endpoint": "ep-old", "state": "running", "pid": _dead_pid(), "host": "h", "updated": "2026-01-01T00:00:00+00:00"},
+        "done": {"endpoint": "ep-done", "state": "stop_confirmed", "updated": now}}}
+    d = tmp_path / "jobX" / "loop2" / S.OFFLOAD_DIR
+    d.mkdir(parents=True)
+    (d / "sessions.json").write_text(json.dumps(reg))
+    snap = SL.SlotRegistry().snapshot()
+    assert snap["foreign_holders"] == ["left"] and snap["held"] == 1

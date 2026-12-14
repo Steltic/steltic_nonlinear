@@ -1670,6 +1670,15 @@ instead of one or two VMs.
     longer holds a run open indefinitely;
   - console lines are line-buffered (a redirected log shows them at once); a 503 is echoed as "capacity shortage";
   - the aggregation stays on the faster of equal-cost idle VMs; VM records carry granted / ready times.
+- **S8:** a dead runner's VM that was never confirmed stopped counts as a slot holder for up to 24 h
+  (`slots._foreign`, `DEAD_RUNNER_HOLD_S`); before, only VMs of a live runner were counted.
+- **Open item S7:** no cost estimate is printed before allocation (the README table and the end-of-run
+  `fleet.cu_estimate` exist).
+- **Tested offline only:** the fleet's handling of "precondition failed" and of a hung or timed-out `colab new`.
+- **Measured speeds (live smoke test, 2026-12-14):**
+  - G4 1.50 × the High-RAM AMD at light load (1.44–1.59, n = 5; full load not measured, about 1.2 expected);
+  - High-RAM on a Xeon host 0.60 at full load (was an estimate of 0.80).
+  - Both are now `speed_verified`; the longest items go to the G4 when it is granted.
 - **Registry** (`slots.py`): per-type caps (`types`, `hold`, `type_refusal`). Holders live until stopped. Nested job
   folders are found (`settings.find_offload_registries`, also used by `sweep`).
 - **CLI** (`snl offload run`):
@@ -1684,7 +1693,7 @@ instead of one or two VMs.
 - **Docs:**
   - docs/README_offload.md, "Getting the most CPUs on Colab": the goal, the target, the priority table with caps,
     vCPU and CU/h, the speed table, why there is no probe, refusal handling, example fleets, wall time and CU, and
-    what is unverified (G4 speed, G4 and TPU availability);
+    what is unverified (G4 and TPU availability, G4 speed at full load);
   - contract/OFFLOAD_START.md;
   - the packaged offload skill (exit 7: ask the coordinator);
   - a PRODUCT_DEFAULTS row.

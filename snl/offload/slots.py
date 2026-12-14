@@ -67,6 +67,22 @@ def _alive(pid) -> bool:
     return pid_alive(pid)
 
 
+DEAD_RUNNER_HOLD_S = 24 * 3600.0     # S8: a dead runner's unconfirmed VM counts as a holder for this long (VM lifetime)
+
+
+def _recent(stamp, within_s) -> bool:
+    import datetime as _dt
+    if not stamp:
+        return False
+    try:
+        t = _dt.datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=_dt.timezone.utc)
+    return (_dt.datetime.now(_dt.timezone.utc) - t).total_seconds() <= within_s
+
+
 class SlotRegistry:
     def __init__(self, path=None, override_limit: int | None = None):
         self.path = pathlib.Path(path) if path else registry_path()
@@ -149,6 +165,12 @@ class SlotRegistry:
                     continue
                 if e.get("host") == self.host and _alive(e.get("pid")):
                     out[name] = {"job": p.parent.parent.name, "state": e.get("state"), "shape_key": e.get("shape_key")}
+                elif _recent(e.get("updated") or e.get("created"), DEAD_RUNNER_HOLD_S):
+                    # RF-29 / S8: a VM whose runner died (or runs elsewhere) and that was never confirmed stopped may still
+                    # be up and holding a Colab slot -- counted until it is stopped (recover / sweep --stop) or its entry
+                    # is older than the longest Colab VM lifetime
+                    out[name] = {"job": p.parent.parent.name, "state": e.get("state"), "shape_key": e.get("shape_key"),
+                                 "runner": "gone"}
         return out
 
     def _limit(self, d):
