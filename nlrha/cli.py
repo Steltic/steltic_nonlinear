@@ -748,6 +748,12 @@ def _record_key(args, rec):
     blc = _brace_lc_hash(root)                                     # RF-7: the HR brace Lc export enters the model -> the key
     if blc:
         extra["brace_lc"] = blc
+    for k, path in (("base_conn", ("base_connections",)),                          # RF-32: the base springs enter the model
+                    ("joints_pz", ("capacity_design", "panel_zone")),               # RF-22 follow-up: the joint modifiers read
+                    ("joints_cp", ("capacity_design", "continuity_plates"))):       # the HR doubler / continuity-plate records
+        hk = _calc_block_hash(root, path)
+        if hk:
+            extra[k] = hk
     return dict(record=rec["id"], sf=round(float(rec["sf"]), 6), x_comp=rec.get("x_comp"), dt=args.dt, integrator=args.integrator, xi=args.xi,
                 free_vib=args.free_vib, window=(round(float(w.get("t_start", 0.0)), 4), round(float(w.get("t_end_rel", 0.0)), 4)) if w else None,
                 plasticity=getattr(args, "plasticity", None), member_nseg=getattr(args, "member_nseg", None), params=prm_hash, package=pkg_hash,
@@ -817,6 +823,23 @@ def _brace_lc_hash(root):
     try:
         with open(p, encoding="utf-8") as f:
             blk = (json.load(f) or {}).get("brace_effective_length")
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not blk:
+        return None
+    return hashlib.md5(json.dumps(blk, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _calc_block_hash(root, path):
+    """RF-32: md5 of one block of design/calc_package.json (canonical JSON; `path` = nested keys), or None when absent --
+    records saved before the block existed keep their key."""
+    import hashlib
+    p = os.path.join(str(root), "design", "calc_package.json")
+    try:
+        with open(p, encoding="utf-8") as f:
+            blk = json.load(f) or {}
+        for k in path:
+            blk = blk.get(k) if isinstance(blk, dict) else None
     except (OSError, ValueError, AttributeError):
         return None
     if not blk:

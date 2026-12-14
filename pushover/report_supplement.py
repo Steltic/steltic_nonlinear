@@ -394,6 +394,7 @@ def write(outdir, pkg, prm, runs, results, gravity_table, hinge_stats, elapsed_s
                             g["DC_IO"], g["DC_LS"], g["DC_CP"], g.get("DC_" + perf) or 0.0))
             H.append("</table>")
             H.append(_column_fc_html(acc.get("column_fc"), lvl))                      # B7
+            H.append(_base_connections_html(acc.get("base_connections"), lvl))        # RF-32
             brg = acc.get("brace_range")                                               # final 2026-12-11, item B
             if brg:
                 gv = brg["governing"]
@@ -542,6 +543,24 @@ def _column_fc_html(cf, lvl):
                _tag(_AR.dc_ok(w["DC"]), "%.2f" % w["DC"], "%.2f — NG" % w["DC"]), f2(w["C3_9"]), w["C3_10"], w["C3_11"], cf["n"], cf.get("n_tension", 0),
                cf["basis"], cf["permission"],
                (" Orthogonal 30%% forces added (7.2.6.1): %s." % ", ".join(cf["companions"])) if cf.get("companions") else "", axf, rows))
+
+
+def _base_connections_html(bc, lvl):
+    """RF-32: force-controlled column-base connections at delta_t (ASCE 41-23 Eq. 7-41 against Q_CL)."""
+    if not bc:
+        return ""
+    if bc.get("error"):
+        return '<p class="ng">Base connections at %s: NOT EVALUATED — %s</p>' % (lvl, bc["error"])
+    rows = "".join("<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%.2f</td><td><b>%.2f</b></td><td>%s</td></tr>"
+                   % (r["node"], r["ele"], r["section"], r["governing"], r["gamma_chi"], r["DC"], "; ".join(r["open_items"]) or "—")
+                   for r in bc.get("rows") or [])
+    w = bc.get("worst")
+    head = ("<p><b>Column-base connections at %s (%s): worst D/C %s</b>. Every base action is force-controlled (%s); %s. "
+            "Base springs: %s.%s</p>" % (lvl, bc.get("perf"), _tag(_AR.dc_ok(w), "%.2f" % w, "%.2f — NG" % w) if w is not None else "—",
+                                         bc.get("basis"), bc.get("clause"), "; ".join(bc.get("notes") or []) or "—",
+                                         (" <b>Open force-controlled items (never a pass):</b> %s." % "; ".join(bc["open_items"])) if bc.get("open_items") else ""))
+    return head + ("<table><tr><th>base node</th><th>column</th><th>section</th><th>governing check</th><th>γχ</th><th>D/C</th>"
+                   "<th>not evaluated</th></tr>%s</table>" % rows if rows else "")
 
 
 def _column_fc_item(results):

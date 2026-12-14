@@ -1545,3 +1545,70 @@ apply x0.8 for (b) to every FR hinge of a section (conservative, possibly a fals
   continuity-plate conditions (ii)/(iii) and the missing record; section mode and the new targets; scissors skips
   (b); (d) short span; the HR label form).
 
+
+## RF-32 column-base connections: elastic base springs, every base action force-controlled
+
+The nonlinear models fixed every base rigidly and checked nothing at the base connection itself. The HR engine
+now exports the designed column bases (schema `steltic.base_conn/1`, calc_package `base_connections`, mirrored in the
+BIM package `design_context.base_connections`; HR RF-31). SNL reads that block. Classification (grounded: QFM plans
+rf-c3-SNL-003, -004, -005, PDF readings):
+
+- AISC 342-22 C5.4a gives nonlinear acceptance criteria for FR (Table C5.5) and PR (Table C5.7) beam-to-column
+  connections only. C5.5 sends base-plate, anchor-rod and weld limit states to the PR end-plate linear m-factors only.
+  ASCE 41-23 7.5.1.1: an action without acceptance criteria is force-controlled. **Every base-connection action is
+  therefore force-controlled.** Lower-bound strengths Q_CL (C5.4b.1, C5.3b.2).
+- **Base model.** One elastic rotational spring per restrained axis (`zeroLength`, `uniaxialMaterial Elastic`), not
+  strength-limited, with K_theta "by analysis" per C5.2b. HR exports commentary Eq. C-C5-1, K_theta = M_CE / 0.005,
+  labelled "commentary, no design authority", unless a tested or user-supplied value is recorded (`K_basis_kind`).
+  The translational and torsional restraints stay as in the package.
+- **NLRHA** (`nlrha.run` and `nlrha.acceptance`). The gravity state (Q_ns) and, at every committed step, the most
+  utilised concurrent instant (P, M per axis, resultant V) for flexure, anchor-rod shear and AISC 360-22 J3.8
+  combined tension and shear are recorded. ASCE 7-22 16.4.2.1 is then applied on the suite statistic, using
+  Eqs. 16.4-1 and 16.4-2 with D and 0.5 L split from Q_ns as for the columns.
+  - Exception 2 (Eqs. 16.4-3 and 16.4-4, E_mc = 1.1 R_y F_y Z of the column, AISC 341-22 D2.6c(b)(1)) applies to an
+    axis whose column end above the base carries a modelled flexural hinge. The lower of the two checks is used.
+  - Strength side as printed in 16.4.2.1 (plan nlfix-nlrha-001 q1): phi B R_n, R_n = nominal strength of the
+    material standard (AISC 360-22 with the specified properties, the block's lower level), B = 1.0. Action class
+    `force_controlled.action_class.base_connections` defaults to critical: every limit state at its own AISC 360-22
+    phi (J8 bearing 0.65, F11 plate 0.90, J3.7 rods 0.75, J2 weld 0.75, read from the export) inside the stress block
+    at the concurrent axial force (`conn_moment`, the contract's mechanics on the exported geometry; reproduces the
+    HR design phiMn and the nominal M_P grid). Ordinary is 0.9 R_n and Noncritical 1.0 R_n. A base whose exported
+    geometry is incomplete gets an open item for the Critical flexure instead of a check.
+  - Per-record exceedances count under 16.4.1.1 item 3, Critical and Ordinary only.
+  - Base-connection failures enter `force_controlled_ok`.
+- **NSP** (`pushover.nonlinear_model.pushover`, `pushover.cli.base_connections_nsp`). Base forces are recorded at
+  every step. At delta_t, ASCE 41-23 7.5.3.2.3 Eq. 7-41 is applied: gamma chi (Q_E - Q_G) + Q_G <= Q_CL, with
+  gamma chi as for the columns (capped at 1.5, repeated with 1.0) and phi = 1.0. Exception 1 of 7.5.3.2.3 is not
+  applied. A failure fails the level verdict.
+- **Open items.** A concrete-governed anchorage action without a source-backed strength (status `not_evaluated`,
+  "ACI 318 not in corpus") is an open force-controlled item and is **never a pass**:
+  - NLRHA verdict INCOMPLETE (not_evaluated entry);
+  - NSP level verdict "not evaluated" where it would otherwise pass;
+  - a redesign row `base_connection_not_evaluated`.
+- **Columns.** C3-9 to C3-11 at the column base are unchanged and counted exactly as printed.
+- **Redesign.** `redesign.suite_targets` emits `force_controlled_base_connection` rows (node, column, component,
+  D/C, demand, capacity) beside the column targets.
+- **No block, or block unusable.** The package's rigid restraint is kept and disclosed (stats, report, verdict notes)
+  when any of the following holds:
+  - no block (rigid base, disclosed);
+  - schema not `steltic.base_conn/1`;
+  - `base_connections.mode = "rigid"` (hinge_params or job file);
+  - per node: entry not `designed`, xyz more than 1 in away from the model node, column, dof_map or fixity
+    disagreeing with the model, or no K_theta.
+- Record key. The `base_connections` block, and HR's panel-zone and continuity-plate records (RF-22 follow-up),
+  enter the NLRHA record key, so a changed HR design re-runs the saved records.
+- Not changed. The elastic models (`build_elastic`, the P-G replay) and the DDM (`steltic_ddm.model_gmnia`) keep the
+  package fixity. Disclosed as open; not in this scope.
+- Tests: `tests/test_rf32_base_connections.py`, 24 tests. The block fixture
+  `tests/fixtures/base_conn_block_3a948bb.json` comes from the HR engine at 3a948bb. Coverage:
+  - plan, missing, schema, rigid mode and per-node rejections;
+  - spring DOF release, and M = K_theta x theta in OpenSees;
+  - builder stats;
+  - rod tension and J3.8 against the HR design numbers;
+  - the printed strength (phiMn and rod tension of every HR design case, the nominal grid), incomplete geometry,
+    critical vs ordinary vs Q_CL, Exception 2, and a hand calculation of 16.4-1 and 16.4-2;
+  - the NLRHA rows, verdict and item-3 hits, the noncritical class, redesign rows, and unchanged column checks;
+  - Eq. 7-41 and the NSP level verdict;
+  - a short NLRHA and push on the frame;
+  - the live engine block (STELTIC_ENGINE_DIR with the RF-31 export; skipped for an older engine);
+  - the report sections.

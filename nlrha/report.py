@@ -687,6 +687,7 @@ def write(outdir, pkg, ch16, prm, gm, results, acc, grav_table, grav_split, moda
                         _num(r["demand_tens"], "%.0f"), _num(r["phiPn"], "%.0f"), _num(r["Lc_in"], "%.0f"), _num(r["KLr"], "%.0f"), r.get("Lc_source") or "",
                         _num(r["phiTn"], "%.0f"), _num(r["DC"]), _tag(r["DC"] <= 1.0, "ok", "NG"), r["governing"]))
         H.append("</table>")
+    H.append(_base_connections_html(acc))                         # RF-32
     if x2.get("apply", True) and acc["force_controlled_columns"]:
         H.append('<p class="note"><b>16.4.2.1 Exception 2 (Eqs. 16.4-3 / 16.4-4).</b> Applied to the axial force of a column when (1) its flexure is deformation-controlled on both axes '
                  '(AISC 342-22 C3.4) and the model represents that yielding, and (2) every member delivering vertical force to its column line at and above the column is a modelled '
@@ -799,3 +800,31 @@ def write(outdir, pkg, ch16, prm, gm, results, acc, grav_table, grav_split, moda
     with open(os.path.join(outdir, "nlrha_package.json"), "w", encoding="utf-8") as f:
         json.dump(pk, f, indent=1, default=str)
     return os.path.join(outdir, "nlrha_report.html")
+
+
+def _base_connections_html(acc):
+    """RF-32: force-controlled column-base connections (ASCE 7-22 16.4.2.1) and the base model."""
+    rows = acc.get("force_controlled_base_connections") or []
+    bc = (acc.get("verdict") or {}).get("base_connections") or {}
+    notes = bc.get("notes") or []
+    if not rows and not notes:
+        return ""
+    H = ["<h3>Force-controlled — column-base connections (%s): every action force-controlled, linear elastic base springs</h3>"
+         % (bc.get("action_class") or "critical")]
+    H.append('<p class="note">%s. %s. Grounded: %s. %s%s</p>' % (bc.get("basis") or "", bc.get("strength_basis") or "", bc.get("grounded") or "", " ".join(notes),
+             (" <b>Open force-controlled items (never a pass):</b> %s." % "; ".join(bc["open_items"])) if bc.get("open_items") else ""))
+    if rows:
+        H.append("<table><tr><th>base node</th><th>column</th><th>K<sub>θ</sub> (kip-in/rad) · basis</th><th>check</th><th>demand</th><th>φB R<sub>n</sub></th>"
+                 "<th>D/C</th><th>Exception 2 axes · E<sub>mc</sub></th><th>not evaluated</th></tr>")
+        for r in rows:
+            ks = "<br>".join("%s %s · %s" % (a, _num(v["K"], "%.0f"), v.get("K_source") or "") for a, v in r["axes"].items())
+            for k, c in sorted(r["checks"].items()):
+                dem = c.get("M", c.get("V", c.get("T_rod")))
+                cap = c.get("cap", c.get("cap_per_rod"))
+                H.append("<tr><td>%s</td><td>%s %s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s %s</td><td>%s</td><td>%s</td></tr>"
+                         % (r["node"], r["ele"], r["section"], ks, k, _num(dem, "%.0f"), _num(cap, "%.0f"), _num(c["DC"]),
+                            _tag(_dc_pass(c["DC"]), "ok", "NG"), ", ".join(r.get("exception_2_axes") or []) or "—",
+                            "; ".join(r.get("open_items") or []) or "—"))
+        H.append("</table>")
+    return "\n".join(H)
+

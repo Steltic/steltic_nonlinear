@@ -512,6 +512,12 @@ def run_record(pkg, prm, ch16, PG, loads, rec, xi, elastic_eles_cb, dt_max=0.02,
             col_grav[c] = dict(P=f[0], Mmaj=f[1], Mmin=f[2])
     # NL-R2-22: EBF braces are elastic force-controlled members (AISC 341-22 Table A-1.7.3): gravity axial force (Qns) and
     # the record envelope of the axial force at every committed step, + tension (eleResponse axialForce of the corotTruss)
+    # RF-32: base connections modelled as elastic springs (pushover.base_connections): gravity state (Qns of 16.4.2.1) and
+    # the record envelope of the force-controlled base actions at every committed step
+    from pushover import base_connections as BCN
+    bplan = BCN.plan(pkg, prm)
+    base_grav = {n: BCN._state(*f) for n, f in BCN.forces(ops, bplan).items()}
+    base_env = BCN.new_env(bplan)
     ebf_br = sorted((stats.get("ebf_braces") or {}).keys())
     ebf_env = {b: dict(Pg=_truss_axial(b), Pt=-1e30, Pc=-1e30) for b in ebf_br}
     modal = MD.modal(pkg, 6)
@@ -646,6 +652,8 @@ def run_record(pkg, prm, ch16, PG, loads, rec, xi, elastic_eles_cb, dt_max=0.02,
         hvals = hinge_deformations(hz, hinges, K0)
         update_peaks(peak_def, signed_def, hz, hvals)
         update_col_env(col_env, peak_colN, colinfo)                # NL-R2-34 (columns): force-controlled column envelope, every step
+        if base_env:                                                # RF-32: base connections, every step
+            BCN.update_env(base_env, bplan, BCN.forces(ops, bplan))
         # 16.4.1.2 drift at vertically aligned points, both directions (NL-12)
         disp = {n: (ops.nodeDisp(n, 1), ops.nodeDisp(n, 2)) for n in pnodes}
         dnow, at = DR.story_drifts(pts, disp)
@@ -694,6 +702,7 @@ def run_record(pkg, prm, ch16, PG, loads, rec, xi, elastic_eles_cb, dt_max=0.02,
                damping=damp, algorithmic_damping=alg_damp, solver=dict(newton_disp_tol_in=tol, fallback="legacy ladder" if ladder else "none (Newton with dt halving)"), peak_story_drift=peak_drift.tolist(), peak_drift_at=peak_at, drift_method="aligned_points",
                drift_points=DR.summary(pts), peak_roof_in=peak_roof.tolist(), residual_drift=resid.tolist(),
                peak_def=peak_def, signed_def=signed_def, peak_colN=peak_colN, col_env=col_env, col_grav=col_grav,
+               base_grav=base_grav, base_env=BCN.finish_env(base_env),                                   # RF-32
                ebf_brace_env={b: dict(Pg=v["Pg"], Pt=max(v["Pt"], v["Pg"]), Pc=max(v["Pc"], -v["Pg"])) for b, v in ebf_env.items()},
                col_flexure={c: ci["flexure"] for c, ci in colinfo.items()}, hist_t=hist_t, hist_roof=hist_roof, brace_hist=brace_hist,
                frames=dict(t=frames_t, story=frames_story, brace_tags=braces, brace=frames_brace, ag=frames_ag,
