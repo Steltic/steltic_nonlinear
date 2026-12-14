@@ -142,8 +142,10 @@ def _ductility_class(p: dict, Fye: float, prm: dict, Ca: float = 0.0) -> tuple:
     return cls, el["flange"][1] if cls == "highly" else el["flange"][2], el["web"][1] if cls == "highly" else el["web"][2]
 
 
-def beam_hinge(section: str, L_in: float, prm: dict, tag=None) -> HingeSpec:
-    """tag (B5): element tag for the per-section material map (pushover.material_map); None = by section label."""
+def beam_hinge(section: str, L_in: float, prm: dict, tag=None, end=None, joint_info=None) -> HingeSpec:
+    """tag (B5): element tag for the per-section material map (pushover.material_map); None = by section label.
+    end / joint_info (RF-22): the hinge end (1 | 2) and pushover.joint_modifiers.plan()[(tag, end)] -- the AISC 342-22
+    C5.4a.1.a.1 (a), (b), (d) modifiers of THAT end (Table C5.5 FR rows only); None = no joint data (file modifiers)."""
     p = SDB.props(section); bp = prm["beam_flexure"]
     Fy_m, Ry_m, msrc = MM.w_material(prm, section, tag)           # B5: mapped grade, else hinge_params material
     Fye = Fy_m * Ry_m
@@ -162,10 +164,15 @@ def beam_hinge(section: str, L_in: float, prm: dict, tag=None) -> HingeSpec:
         a = min(eval(bp["a_expr"], {}, env), bp["a_max"])
         b = bp["b_abs"]; c = bp["c_residual"]
         mult = 1.0
-        for m in bp.get("modifiers", []):
-            if m.get("sections") and section.strip().upper() not in [x.upper() for x in m["sections"]]:
-                continue
-            mult *= float(m["factor"]); flags.append("modifier x%.2f: %s" % (float(m["factor"]), m["why"]))
+        from . import joint_modifiers as JM                        # RF-22: C5.4a.1.a.1 (a), (b), (d) per hinge end
+        if JM.mode(prm) == "computed":
+            m2, fl2 = JM.end_terms(prm, section, tag, end, joint_info)
+            mult *= m2; flags.extend(fl2)
+        else:
+            for m in bp.get("modifiers", []):
+                if not JM.targets(m, section, tag, end, (joint_info or {}).get("node")):
+                    continue
+                mult *= float(m["factor"]); flags.append("modifier x%.2f: %s" % (float(m["factor"]), m["why"]))
         if duct != "highly":
             mult *= bp.get("noncompact_reduction", 0.5); flags.append("%s-ductile section: x%.2f (C5.4a.1.a.1(c))" % (duct, bp.get("noncompact_reduction", 0.5)))
         a, b = a * mult, b * mult

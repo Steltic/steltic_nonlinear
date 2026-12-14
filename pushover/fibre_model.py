@@ -251,6 +251,10 @@ def build_fibre(pkg, prm, PG, verbose=True, nseg=4, nip=5, nf_flange=(8, 4), nf_
 
     ctx = element_context(pkg, prm)
     stats["minor_released_ends"] = 0
+    from . import joint_modifiers as JM                     # RF-22: C5.4a.1.a.1 (a), (b), (d) per FR hinge end
+    jplan = JM.plan(pkg, prm, PG)
+    stats["joint_modifiers"] = dict(mode=JM.mode(prm), n_ends=len(jplan), grounded=JM.GROUNDED,
+                                    fallback_ends=sum(1 for v in jplan.values() if v.get("missing")))
     for e in m.elements:
         if "etype" in e:
             kind = member_kind(pkg, e); sec = pkg.schedule.get(e["tag"], {}).get("section")
@@ -279,6 +283,7 @@ def build_fibre(pkg, prm, PG, verbose=True, nseg=4, nip=5, nf_flange=(8, 4), nf_
         hinge_i, hinge_j = relz not in (1, 3), relz not in (2, 3)
         dof = strong_rot_dof(pkg, e, kind)
         binfo = None
+        spec_ends = None
         if kind == "col":
             spec = HM.column_hinge(sec, L, PG.get(e["tag"], 0.0), prm, tag=e["tag"])      # B5: per-member material
         elif ctx["links"].get(e["tag"]) and not ctx["links"][e["tag"]].get("skipped"):
@@ -290,7 +295,8 @@ def build_fibre(pkg, prm, PG, verbose=True, nseg=4, nip=5, nf_flange=(8, 4), nf_
             fr_i, fr_j = fr_column_ends(pkg, e)
             prm_b, binfo = beam_params_for(pkg, prm, sec, fr=(fr_i or fr_j))
             try:
-                spec = HM.beam_hinge(sec, L, prm_b, tag=e["tag"])
+                spec = HM.beam_hinge(sec, L, prm_b, tag=e["tag"], end=1, joint_info=jplan.get((e["tag"], 1)))
+                spec_ends = (spec, HM.beam_hinge(sec, L, prm_b, tag=e["tag"], end=2, joint_info=jplan.get((e["tag"], 2))))   # RF-22
             except Exception as ex:                     # no backbone for this section: NOT monitored, said loudly
                 spec = None
                 stats.setdefault("unmonitored", []).append(dict(ele=e["tag"], section=sec, kind=kind, why=str(ex)[:160]))
@@ -404,7 +410,8 @@ def build_fibre(pkg, prm, PG, verbose=True, nseg=4, nip=5, nf_flange=(8, 4), nf_
                                   dof=dof, K0=None, mat=None,
                                   form="fibre_end", segs=region, comp=comp, mode=mode, Lp_in=Lp, rbs=rbs_end,
                                   rbs_offset_in=(a_r + 0.5 * b_r) if rbs_end else 0.0,          # NL-R2-16: RBS centre (Emc beam shear)
-                                  node=e["n1"] if end == 1 else e["n2"], z=p1[2] if end == 1 else p2[2], spec=spec)
+                                  node=e["n1"] if end == 1 else e["n2"], z=p1[2] if end == 1 else p2[2],
+                                  spec=(spec_ends[end - 1] if spec_ends else spec))          # RF-22: per-end joint modifiers
                 stats["monitored_ends"] += 1
                 stats["monitored_%s_ends" % ("beam" if kind == "beam" else "col")] += 1
         stats[kind] += 1
