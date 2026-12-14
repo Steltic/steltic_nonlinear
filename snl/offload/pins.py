@@ -60,6 +60,33 @@ def local_code_pin(repo=None) -> dict:
     return {"sha": sha, "source": "running checkout %s (clean, on origin/main)" % repo}
 
 
+def local_checkout(name, code_repo=None):
+    """The local checkout used to expand an abbreviated pin: steltic_nonlinear = the running code, steltic = the HR
+    engine of $STELTIC_ENGINE_DIR (a folder inside that repository)."""
+    import os
+    if name == "steltic_nonlinear":
+        return pathlib.Path(code_repo or code_repo_root())
+    if name == "steltic" and os.environ.get("STELTIC_ENGINE_DIR"):
+        return pathlib.Path(os.environ["STELTIC_ENGINE_DIR"])
+    return None
+
+
+def full_sha(name, sha, code_repo=None, repo=None) -> str:
+    """RF-29 smoke finding: the VM fetches the pinned commit by sha (`git fetch --depth 1 origin <sha>`), which needs the
+    full 40-character sha -- an abbreviated one fails there with exit 128. An abbreviated pin is expanded here from the
+    local checkout (`git rev-parse --verify <sha>^{commit}`), or refused when it does not resolve."""
+    sha = sha.strip().lower()
+    if len(sha) == 40:
+        return sha
+    repo = repo or local_checkout(name, code_repo)
+    if repo is not None:
+        rc, out = _git(repo, "rev-parse", "--verify", "--quiet", sha + "^{commit}")
+        if rc == 0 and re.match(r"^[0-9a-f]{40}$", out or ""):
+            return out
+    raise PinError("%s: the abbreviated commit %r could not be expanded to a full sha%s; the VM can fetch a commit only by its "
+                   "full 40-character sha -- pass --pin %s=<full sha>" % (name, sha, (" in %s" % repo) if repo else "", name))
+
+
 def recorded_pins(job) -> dict:
     out = {}
     job = pathlib.Path(job)
@@ -129,6 +156,9 @@ def resolve(job, cli_pins: list[str] | None, need_steltic: bool, code_repo=None,
     if not need_steltic:
         pins.pop("steltic", None)
     for name, v in pins.items():
+        if name in S.REPO_URLS and len(v["sha"]) != 40:
+            v["given"] = v["sha"]
+            v["sha"] = full_sha(name, v["sha"], code_repo)
         v["url"] = S.REPO_URLS.get(name)
     return {k: pins[k] for k in sorted(pins) if k in S.REPO_URLS}
 

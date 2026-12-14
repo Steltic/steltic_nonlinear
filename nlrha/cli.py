@@ -383,6 +383,29 @@ def cmd_report(args):
     _viewer(out, pkg, prm, d["ch16"], d["gm"], d["results"], acc, d["modal"], d["ch16"]["damping"].get("xi_used", 0.025), pp)
 
 
+def _only_placements(arg, placements):
+    """RF-29: the --only-placements subset (None = all). Unknown names, or placements this suite does not run, exit."""
+    if not arg:
+        return None
+    want = [t.strip() for t in str(arg).split(",") if t.strip()]
+    bad = [t for t in want if t not in placements]
+    if bad:
+        sys.exit("--only-placements %s not among this suite's placements %s" % (",".join(bad), ",".join(placements)))
+    return want
+
+
+def _record_matches(path, key):
+    """RF-29 --plan-only: a saved record file exists and was run with these inputs (the --resume test)."""
+    import pickle
+    if not os.path.exists(path):
+        return False
+    try:
+        with open(path, "rb") as f:
+            return pickle.load(f).get("key") == key
+    except Exception:                                              # noqa: BLE001
+        return False
+
+
 def _placement_suffix(pl):
     """B8: record-file suffix of a mass placement ('' for the centre)."""
     return "" if pl in (None, "centre", "center") else "_m%s%s" % (pl[1], "p" if pl[0] == "+" else "m")
@@ -666,10 +689,29 @@ def cmd_run(args):
         loads_nl, gtab_nl, split_nl = MD.ch16_gravity(pkg, ch16, with_live=False)
         PG_nl = NM.column_gravity_axials(pkg, loads_nl)
     runs = {}
+    # RF-29 (offload fleet): one work item = one record at one mass placement. --only-placements runs a subset of the
+    # placements (the record keys are those of the full suite), --compute-only saves the records and stops before the
+    # aggregation, --plan-only lists the items and which saved records still match their keys, then stops.
+    only_pl = _only_placements(getattr(args, "only_placements", None), tplan["placements"])
+    plan_only = getattr(args, "plan_only", None)
+    compute_only = bool(getattr(args, "compute_only", False))
+    plan_items = []
     for pl in tplan["placements"]:
+        if only_pl is not None and pl not in only_pl:
+            continue
         sfx = _placement_suffix(pl); ptag = "" if pl == "centre" else " [mass %s]" % pl
         jobs_p = [j[:11] + (dict(j[11], mass_placement=None if pl == "centre" else pl),) for j in jobs]
         keys_p = [dict(k if pl == "centre" else dict(k, mass_placement=pl), inputs=_job_inputs_hash(j)) for k, j in zip(keys, jobs_p)]   # RF-11
+        if plan_only:
+            keys_nl = None
+            if run_nl:
+                jobs_nl = [j[:3] + (PG_nl, loads_nl) + j[5:] for j in jobs_p]
+                keys_nl = [dict(k, gravity="no_live", inputs=_job_inputs_hash(j)) for k, j in zip(keys_p, jobs_nl)]
+            for k, i in enumerate(sel):
+                files = [(_record_file(rec_dir, i, sfx), keys_p[k])] + ([(_record_file(rec_dir, i, "_nolive" + sfx), keys_nl[k])] if run_nl else [])
+                plan_items.append(dict(record=i, placement=pl, files=[os.path.relpath(f, out).replace(os.sep, "/") for f, _ in files],
+                                       done=all(_record_matches(f, key) for f, key in files), label=planned[k]["label"]))
+            continue
         res_p, early_p = _run_suite(jobs_p, labels, early_nc, allowed, args.parallel, tag=ptag, rec_dir=rec_dir, idx=list(sel), keys=keys_p, resume=resume, suffix=sfx)
         res_nl = early_pnl = None
         if run_nl:
@@ -679,6 +721,19 @@ def cmd_run(args):
                                            keys=[dict(k, gravity="no_live", inputs=_job_inputs_hash(j)) for k, j in zip(keys_p, jobs_nl)],
                                            resume=resume, suffix="_nolive" + sfx)
         runs[pl] = dict(results=res_p, early=early_p, results_no_live=res_nl, early_no_live=early_pnl)
+    if plan_only:                                                  # RF-29: the work items, nothing computed
+        with open(plan_only, "w", encoding="utf-8") as f:
+            json.dump(dict(schema="nlrha-plan-1", suite_size=len(chosen), records=list(sel), placements=tplan["placements"],
+                           torsion=dict(mode=tplan["mode"], required=tplan["required"]), no_live=bool(run_nl), items=plan_items,
+                           records_dir=os.path.relpath(rec_dir, out).replace(os.sep, "/")), f, indent=1)
+        print("[nlrha] --plan-only: %d item(s) (%d record(s) x %d placement(s)), %d already saved with matching keys -> %s"
+              % (len(plan_items), len(list(sel)), len(tplan["placements"]) if only_pl is None else len(only_pl),
+                 sum(1 for q in plan_items if q["done"]), plan_only), flush=True)
+        return
+    if compute_only:                                               # RF-29: the records are saved; no aggregation here
+        print("[nlrha] --compute-only: %d placement(s) x %d record(s) saved in %s; no aggregation (offload fleet item)"
+              % (len(runs), len(list(sel)), rec_dir), flush=True)
+        return
     # RF-4 (b): every record is saved; before the aggregation, check the free memory (route auto) or hand the aggregation
     # over (route offload) -- `snl run` then runs it on an offload VM with NLRHA_RESUME_ONLY=1 (exit code AGG_ROUTE_RC)
     files = []
@@ -974,6 +1029,9 @@ def main(argv=None):
         if name == "run":
             p.add_argument("--pushover-dir"); p.add_argument("--dt", type=float, default=0.02); p.add_argument("--records")
             p.add_argument("--only-records", help="comma-separated 1-based suite indices to run (e.g. 4 or 4,5); preferred for Gate B FC refine")
+            p.add_argument("--only-placements", help="RF-29: comma-separated 16.3.4 mass placements to run (centre,+X,-X,+Y,-Y); default all of the suite's")
+            p.add_argument("--compute-only", action="store_true", help="RF-29: save the record results and stop before the aggregation (offload fleet item)")
+            p.add_argument("--plan-only", metavar="FILE", help="RF-29: write the work items (record x placement) and which saved records match their keys to FILE; compute nothing")
             p.add_argument("--xi", type=float, default=0.025); p.add_argument("--free-vib", type=float, default=5.0)
             p.add_argument("--parallel", type=int, default=1, help="worker processes (one OpenSees instance each)")
             p.add_argument("--integrator", default="hht", choices=["hht", "newmark"], help="HHT alpha=0.9 (default; damps spurious high modes) or Newmark average acceleration")

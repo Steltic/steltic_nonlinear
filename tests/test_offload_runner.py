@@ -43,7 +43,7 @@ def test_tier1_end_to_end(tmp_path, capsys, fake_server):
     job = make_job(tmp_path)
     pt = ["--params", str(job / "params_job.json"), "--n-records", "3"]
     sha = _preview(job, capsys, passthrough=pt)
-    rc = OC.main(["run", str(job), *PINS, *FAST, "--", *pt])
+    rc = OC.main(["run", str(job), *PINS, *FAST, "--tier", "1", "--", *pt])
     out = capsys.readouterr().out
     assert rc == 0, out
     # VM life cycle: high-mem asked, bootstrap, upload, launch, poll(s), download, stop
@@ -192,7 +192,7 @@ def test_resume_uploads_local_checkpoints(tmp_path, capsys, fake_server):
     import pickle
     (job / "nlrha" / "records" / "r1.pkl").write_bytes(pickle.dumps({"key": {"record": 1}, "result": {}}))
     _preview(job, capsys, "--only", "nlrha", passthrough=["--n-records", "2"])
-    assert OC.main(["run", str(job), *PINS, *FAST, "--only", "nlrha", "--", "--n-records", "2"]) == 0
+    assert OC.main(["run", str(job), *PINS, *FAST, "--tier", "1", "--only", "nlrha", "--", "--n-records", "2"]) == 0
     vm = next(fake_server.root.iterdir())
     with tarfile.open(vm / "job_bundle.tar.gz") as tf:
         assert "nlrha/records/r1.pkl" in tf.getnames()

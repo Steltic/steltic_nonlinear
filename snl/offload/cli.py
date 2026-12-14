@@ -64,6 +64,11 @@ def _plan(a, passthrough):
 
 
 def main(argv=None) -> int:
+    for stream in (sys.stdout, sys.stderr):                       # smoke finding: a redirected log must show each line at once
+        try:
+            stream.reconfigure(line_buffering=True)
+        except (AttributeError, ValueError):
+            pass
     argv = list(sys.argv[1:] if argv is None else argv)
     argv, passthrough = _split(argv)
     ap = argparse.ArgumentParser(prog="snl offload", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -75,7 +80,26 @@ def main(argv=None) -> int:
     pk.add_argument("--dry-run", action="store_true", help="informational preview: the file list and the bundle hash; writes only pack_plan.json")
     pk.add_argument("--json", action="store_true")
     rn = sub.add_parser("run"); _run_options(rn)
-    rn.add_argument("--tier", choices=["auto", "1", "2"], default="auto")
+    rn.add_argument("--tier", choices=["auto", "fleet", "1", "2", "classic"], default="auto",
+                    help="RF-29: auto = the fleet whenever the NLRHA is in the steps (else one VM); 1 / 2 = the earlier single-VM / "
+                         "two-shard layouts; classic = the pre-fleet automatic choice (tier 2 at >= --tier2-member-threshold "
+                         "members, tier 1 when fewer than 2 slots are free)")
+    from . import fleet as F
+    rn.add_argument("--goal", choices=sorted(F.GOALS), default=None,
+                    help="RF-29 provisioning goal, asked once per job and recorded in JOB_RECORD.json (offload.goal): fastest "
+                         "(recommended: as many workers as analyses, accelerators included, cost not a factor) | throughput "
+                         "(several jobs at once) | cost (CPU VMs only). Without it and without a recorded goal the fleet "
+                         "run exits with code 7")
+    rn.add_argument("--max-vms", type=int, default=0, help="RF-29: at most this many fleet VMs at once (0 = no limit)")
+    rn.add_argument("--type-cap", action="append", default=[], metavar="TYPE=N",
+                    help="RF-29: at most N VMs of a machine type (%s); e.g. a smoke test" % ", ".join(F.PRIORITY))
+    rn.add_argument("--fleet-types", nargs="+", choices=F.PRIORITY, default=None, help="RF-29: only these machine types")
+    rn.add_argument("--topup-s", type=float, default=F.DEFAULT_TOPUP_S, help="RF-29: background top-up period while the fleet is short")
+    rn.add_argument("--retry-503-s", type=float, default=F.DEFAULT_RETRY_503_S, help="RF-29: wait before the one retry of an HTTP 503")
+    rn.add_argument("--fleet-poll-s", type=float, default=F.DEFAULT_FLEET_POLL_S, help="RF-29: poll period of the fleet VMs")
+    rn.add_argument("--vm-lost-min", type=float, default=F.DEFAULT_VM_LOST_MIN,
+                    help="RF-29: a fleet VM unreachable this long is lost; its items go back to the queue")
+    rn.add_argument("--new-timeout-s", type=float, default=300.0, help="RF-29: wall-clock bound of one `colab new`")
     rn.add_argument("--resume-only", action="store_true",
                     help="RF-10: aggregation only on ONE VM (tier 1): sets NLRHA_RESUME_ONLY=1 there, so a missing or stale record stops the "
                          "run instead of being recomputed. Needs the NLRHA in the steps and the record upload (not with --no-resume / --tier 2)")

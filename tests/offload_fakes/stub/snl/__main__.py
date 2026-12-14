@@ -12,6 +12,31 @@ import sys
 import time
 
 
+def _placements():
+    """RF-29: the stub suite's 16.3.4 placements (STUB_PLACEMENTS, default the centre only)."""
+    return (os.environ.get("STUB_PLACEMENTS") or "centre").split(",")
+
+
+def _sfx(pl):
+    return "" if pl == "centre" else "_m%s%s" % (pl[1], "p" if pl[0] == "+" else "m")
+
+
+def _item_fail(sel):
+    """STUB_FAIL_ITEM=<record>[@<placement>] fails that fleet item; STUB_FAIL_ITEM_ONCE=<marker file> only the first time."""
+    want = os.environ.get("STUB_FAIL_ITEM")
+    if not want or os.environ.get("SNL_NLRHA_COMPUTE_ONLY") != "1":
+        return False
+    r, _, pl = want.partition("@")
+    if int(r) not in sel or (pl and pl != os.environ.get("SNL_NLRHA_ONLY_PLACEMENTS", "centre")):
+        return False
+    once = os.environ.get("STUB_FAIL_ITEM_ONCE")
+    if once:
+        if os.path.exists(once):
+            return False
+        open(once, "w").write("failed once")
+    return True
+
+
 def main(argv):
     assert argv[0] == "run", argv
     job = argv[1]
@@ -62,7 +87,7 @@ def main(argv):
         if fail and os.environ.get("SNL_NLRHA_ONLY_RECORDS") == fail:
             print("stub: shard failure requested"); steps["nlrha"] = {"returncode": 1, "seconds": 0}
         elif os.environ.get("NLRHA_RESUME_ONLY") == "1":
-            missing = [i for i in range(1, n + 1) if not os.path.exists(os.path.join(rd, "r%d.pkl" % i))]
+            missing = [i for i in range(1, n + 1) for pl in _placements() if not os.path.exists(os.path.join(rd, "r%d%s.pkl" % (i, _sfx(pl))))]
             if missing:
                 print("stub NLRHA_RESUME_ONLY: missing", missing); steps["nlrha"] = {"returncode": 1, "seconds": 0}
             else:
@@ -71,6 +96,18 @@ def main(argv):
                     pk["verdict"] = {"status": os.environ["STUB_NLRHA_VERDICT"]}
                 json.dump(pk, open(os.path.join(job, "nlrha", "nlrha_package.json"), "w"))
                 steps["nlrha"] = {"returncode": 0, "seconds": 0}
+        elif _item_fail(sel):
+            print("stub: fleet item failure requested"); steps["nlrha"] = {"returncode": 1, "seconds": 0}
+        elif os.environ.get("SNL_NLRHA_COMPUTE_ONLY") == "1":        # RF-29 fleet item: records only, no package
+            pls = os.environ["SNL_NLRHA_ONLY_PLACEMENTS"].split(",") if os.environ.get("SNL_NLRHA_ONLY_PLACEMENTS") else _placements()
+            time.sleep(float(os.environ.get("STUB_SLEEP_ITEM_S") or 0))
+            for i in sel:
+                for pl in pls:
+                    pickle.dump({"key": {"record": i, "placement": pl}, "result": {"drift": 0.01 * i}},
+                                open(os.path.join(rd, "r%d%s.pkl" % (i, _sfx(pl))), "wb"))
+            rec["items"] = [[i, pl] for i in sel for pl in pls]
+            json.dump(calls, open(log, "w"), indent=1)
+            steps["nlrha"] = {"returncode": 0, "seconds": 0, "compute_only": True}
         else:
             for i in sel:
                 pickle.dump({"key": {"record": i}, "result": {"drift": 0.01 * i}}, open(os.path.join(rd, "r%d.pkl" % i), "wb"))

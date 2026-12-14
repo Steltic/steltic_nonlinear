@@ -1612,3 +1612,97 @@ rf-c3-SNL-003, -004, -005, PDF readings):
   - a short NLRHA and push on the frame;
   - the live engine block (STELTIC_ENGINE_DIR with the RF-31 export; skipped for an older engine);
   - the report sections.
+
+## RF-29 Colab offload fleet: as many workers as analyses (user decision 2026-12-14)
+
+The user's next jobs take the fastest route regardless of cost, so the offload now aims for one worker per analysis
+instead of one or two VMs.
+
+- **Goal, once per job** (`snl/offload/fleet.py`: `GOALS`, `resolve_goal`, `record_goal`):
+  - `--goal fastest | throughput | cost`.
+  - The goal is read from the nearest `JOB_RECORD.json` (`offload.goal`; the walk-up stops at `$SNL_JOBS`) and recorded
+    there.
+  - Without a goal the run allocates nothing, prints "GOAL NEEDED" and exits **7** (`RC_GOAL_NEEDED`), so the agent
+    asks its coordinator.
+- **Target** (`target_workers`): NLRHA records × placements still to run, + 4 for the NSP directions. That is 59 for
+  11 records × 5 placements, and 15 for the centre placement only.
+- **Allocator** (`Allocator`, `plan_requests`):
+  - Requests go out in parallel rounds. Each round asks for accelerators while the need exceeds what the CPU types can
+    still supply (the smallest that closes the gap, else the largest), then whole CPU VMs, cheapest per vCPU first.
+  - `cost` uses CPU types only. `throughput` shares the per-type caps across jobs through the slot registry.
+  - Refusals:
+    - precondition failed is a hard cap (the registry records the held count);
+    - a type refused while none of it was held is asked for again at the top-up;
+    - HTTP 503 is retried once after `--retry-503-s`;
+    - a hang or timeout skips the type, and `colab sessions` is checked so a late assignment is stopped.
+  - The fleet starts short, and a background top-up runs every `--topup-s`.
+  - Every attempt is logged.
+- **Queue** (`Fleet`):
+  - One item per record × placement, plus the NSP (4 workers) and the aggregation.
+  - Longest first (`item_durations.json`, reference seconds) on the fastest free slot. The per-type speed table and
+    the CPU-model overrides carry measured or unverified flags.
+  - Late VMs join. A lost VM (not listed, or unreachable for `--vm-lost-min`) has its items requeued. A failed item is
+    retried once.
+  - Idle VMs are stopped, except the cheapest one, which is kept for the aggregation.
+- **Run** (`snl/offload/fleet_run.py`):
+  - local item plan (`nlrha run --plan-only`);
+  - items run on the VM with `nlrha run --only-records --only-placements --compute-only`, through `snl run` and
+    `SNL_NLRHA_ONLY_PLACEMENTS` / `SNL_NLRHA_COMPUTE_ONLY`;
+  - records copied home as items finish;
+  - the RF-10 resume-only aggregation on a kept VM;
+  - the RF-12 discard (a running NSP item is removed);
+  - RF-21 sequential mode;
+  - stop-and-confirm of every VM;
+  - RF-23 attach adopts the live fleet VMs.
+  - `recover` and `stop` handle `fleet:` VMs: finished items are pulled, and a VM with running items is left running.
+- **VM facts** (`remote.py`): `cpu_model` and `threads_per_core`. New `fleet_launch_script` / `fleet_poll_script` (one
+  folder per item, idempotent launch, finished items packed at each poll).
+- **Pins** (`pins.py`, live smoke finding): the VM's `git fetch --depth 1 origin <sha>` needs the full sha (exit 128 with an
+  abbreviated one), so an abbreviated `--pin` or recorded pin is expanded from the local checkout, or refused.
+- **Live smoke findings (fixed):**
+  - a VM that cannot be prepared is not a refusal: a bootstrap command failure, or a second failure of the same class,
+    stops the run (`failed`, exit 1, `fleet.fatal`, `fleet.prepare_failures`); the type is not asked for again; the
+    run says when it is waiting with no VM;
+  - SIGTERM / Ctrl-Break are a cancel, so the record is written;
+  - `snl run` passes `--only-placements=-X` (the `=` form: argparse reads `-X` as an option);
+  - one `--record-budget-s` (the time limit wins, as before).
+  - the no-VM deadline (`--alloc-wait-min`) runs from the last usable VM: a type answering 503 after about 200 s no
+    longer holds a run open indefinitely;
+  - console lines are line-buffered (a redirected log shows them at once); a 503 is echoed as "capacity shortage";
+  - the aggregation stays on the faster of equal-cost idle VMs; VM records carry granted / ready times.
+- **S8:** a dead runner's VM that was never confirmed stopped counts as a slot holder for up to 24 h
+  (`slots._foreign`, `DEAD_RUNNER_HOLD_S`); before, only VMs of a live runner were counted.
+- **Open item S7:** no cost estimate is printed before allocation (the README table and the end-of-run
+  `fleet.cu_estimate` exist).
+- **Tested offline only:** the fleet's handling of "precondition failed" and of a hung or timed-out `colab new`.
+- **Measured speeds (live smoke test, 2026-12-14):**
+  - G4 1.50 × the High-RAM AMD at light load (1.44–1.59, n = 5; full load not measured, about 1.2 expected);
+  - High-RAM on a Xeon host 0.60 at full load (was an estimate of 0.80).
+  - Both are now `speed_verified`; the longest items go to the G4 when it is granted.
+- **Registry** (`slots.py`): per-type caps (`types`, `hold`, `type_refusal`). Holders live until stopped. Nested job
+  folders are found (`settings.find_offload_registries`, also used by `sweep`).
+- **CLI** (`snl offload run`):
+  - `--tier auto|fleet|1|2|classic`, where `auto` = the fleet when the NLRHA is in the steps, and `classic` = the
+    earlier automatic tier 1/2 choice;
+  - `--goal`, `--max-vms`, `--type-cap TYPE=N`, `--fleet-types`, `--topup-s`, `--retry-503-s`, `--fleet-poll-s`,
+    `--vm-lost-min`, `--new-timeout-s`.
+- **`nlrha run`:**
+  - `--only-placements`;
+  - `--compute-only` (records saved, no aggregation);
+  - `--plan-only FILE` (the item list with the already-saved records found by their keys).
+- **Docs:**
+  - docs/README_offload.md, "Getting the most CPUs on Colab": the goal, the target, the priority table with caps,
+    vCPU and CU/h, the speed table, why there is no probe, refusal handling, example fleets, wall time and CU, and
+    what is unverified (G4 and TPU availability, G4 speed at full load);
+  - contract/OFFLOAD_START.md;
+  - the packaged offload skill (exit 7: ask the coordinator);
+  - a PRODUCT_DEFAULTS row.
+- **Tests:**
+  - `tests/test_rf29_fleet.py`: planning, goal and exit 7, priority allocation with caps, precondition / 503 / hang,
+    a refused type joining late through the top-up, a lost VM requeued, longest first and the fastest slot, retry and
+    double failure, saved records skipped, the NSP with the RF-12 discard, recover / attach / stop of a killed fleet,
+    nested sweep, and the snl / nlrha item options.
+  - The fake Colab (`tests/offload_fakes/fake_vm.py`) gained per-type caps, 503s, hangs, VM loss and per-type VM facts.
+  - The stub `snl` runs compute-only items.
+  - Earlier offload tests that relied on `auto` meaning one VM now pass `--tier 1`, or `--tier classic` for the RF-17
+    automatic fallback.

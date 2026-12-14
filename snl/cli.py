@@ -259,7 +259,12 @@ def cmd_run(a):
             if getattr(a, "accidental_torsion", None): cmd += ["--accidental-torsion", a.accidental_torsion]   # B8
             if getattr(a, "max_records_per_event", None) is not None: cmd += ["--max-records-per-event", str(a.max_records_per_event)]  # B19 (0 = no limit)
             if os.environ.get("SNL_NLRHA_ONLY_RECORDS"): cmd += ["--only-records", os.environ["SNL_NLRHA_ONLY_RECORDS"]]   # offload tier 2: one shard of the suite
-            if getattr(a, "time_limit_s", None) is not None: cmd += ["--record-budget-s", str(a.time_limit_s)]   # timelimit: per record
+            if os.environ.get("SNL_NLRHA_ONLY_PLACEMENTS"): cmd += ["--only-placements=" + os.environ["SNL_NLRHA_ONLY_PLACEMENTS"]]   # RF-29 fleet item; '=' form: "-X" is not an option
+            if _env_on("SNL_NLRHA_COMPUTE_ONLY"): cmd += ["--compute-only"]                        # RF-29 fleet item: records only
+            if os.environ.get("SNL_NLRHA_PLAN_ONLY"): cmd += ["--plan-only", os.environ["SNL_NLRHA_PLAN_ONLY"]]   # RF-29: the item list
+            if getattr(a, "time_limit_s", None) is not None:                                       # timelimit: per record (wins, as before)
+                if "--record-budget-s" in cmd: cmd[cmd.index("--record-budget-s") + 1] = str(a.time_limit_s)   # one flag, not two
+                else: cmd += ["--record-budget-s", str(a.time_limit_s)]
         else:
             if not env.get("STELTIC_ENGINE_DIR"):
                 status["steps"][s] = dict(returncode=None, skipped="STELTIC_ENGINE_DIR / --steltic-engine not set (the DDM regenerates the load combinations with Steltic's design_pipeline)")
@@ -306,6 +311,14 @@ def cmd_run(a):
         if superseded.get("superseded"):
             status["steps"]["pushover"]["superseded"] = dict(text=superseded["text"], why=superseded["why"])
             print("   pushover -> %s: %s" % (superseded["text"].upper(), superseded["why"]), flush=True)
+    if _env_on("SNL_NLRHA_COMPUTE_ONLY") or os.environ.get("SNL_NLRHA_PLAN_ONLY"):
+        # RF-29 (offload fleet item / item list): no sheet, hub or criteria -- the aggregation run writes them
+        status["finished"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+        status["fleet_item"] = {"compute_only": _env_on("SNL_NLRHA_COMPUTE_ONLY"), "plan_only": os.environ.get("SNL_NLRHA_PLAN_ONLY")}
+        json.dump(status, open(os.path.join(job, "snl_run.json"), "w"), indent=1)
+        bad = [s for s, v in status["steps"].items() if v.get("returncode") not in (0, None)]
+        print(">> done (fleet item: no sheet).", ("FAILED steps: " + ", ".join(bad)) if bad else "no step failed.")
+        return 1 if bad else 0
     # comparison sheet + summary (whatever ran)
     from . import compare
     try:
@@ -333,6 +346,10 @@ def cmd_run(a):
         msg += " NOT EVALUATED (system not supported): " + ", ".join(not_evaluated) + "."
     print(">> done.", msg, "Outputs in", job)
     return 1 if bad else 0
+
+
+def _env_on(name):
+    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def _offload_passthrough(a, route_args):

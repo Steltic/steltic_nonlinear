@@ -35,13 +35,23 @@ def bootstrap_script(pins: dict, constraints_text: str) -> str:
     subprocess.run(cmd, cwd=cwd, check=True)
 
 mem_gb = 0.0
+cpu_model, tpc = None, None                                       # RF-29: the host CPU (per-core speed differs within a shape)
+if os.path.exists("/proc/cpuinfo"):
+    for ln in open("/proc/cpuinfo"):
+        if ln.startswith("model name"):
+            cpu_model = ln.split(":", 1)[1].strip(); break
+try:
+    tpc = int(subprocess.run(["lscpu"], capture_output=True, text=True).stdout.split("Thread(s) per core:")[1].split()[0])
+except Exception:
+    tpc = None
 if os.path.exists("/proc/meminfo"):
     for ln in open("/proc/meminfo"):
         if ln.startswith("MemTotal:"):
             mem_gb = round(int(ln.split()[1]) / (1024 * 1024), 2); break
 os.makedirs({S.REMOTE_ROOT!r}, exist_ok=True)
 print("VM_FACTS:" + json.dumps({{"platform": platform.platform(), "vcpus": os.cpu_count(), "ram_gb": mem_gb,
-      "disk_free_gb": round(shutil.disk_usage({S.REMOTE_ROOT!r}).free / 1e9, 2), "kernel_python": sys.version.split()[0]}}), flush=True)
+      "disk_free_gb": round(shutil.disk_usage({S.REMOTE_ROOT!r}).free / 1e9, 2), "kernel_python": sys.version.split()[0],
+      "cpu_model": cpu_model, "threads_per_core": tpc}}), flush=True)
 if not shutil.which("uv"):
     run([sys.executable, "-m", "pip", "install", "-q", "uv"])
 venv_py = {S.REMOTE_PY!r}
@@ -277,3 +287,117 @@ def parse_marker(text: str, marker: str):
             except ValueError:
                 return None
     return None
+
+
+# ------------------------------------------------------------------------------------------- RF-29 fleet items ----
+FLEET_ITEMS = S.REMOTE_WORK + "/items"
+
+
+def fleet_launch_script(job_name: str, items: list[dict], pythonpath_rel: list[str], bundle_remote: str | None = None,
+                        cleanup: list[str] | None = None) -> str:
+    """RF-29: start several work items on one VM in one exec. Each item {id, argv, env} gets its own unpacked copy of the
+    bundle (/content/work/items/<id>/<job>) and runs detached with its exit code written next to it (a dropped exec
+    never stops it). An item already started and not finished is left alone (a retried exec starts no duplicate).
+    `cleanup` = item ids whose folders are removed first (their results are home). Prints FLEET_LAUNCHED."""
+    bundle_remote = bundle_remote or S.REMOTE_ROOT + "/job_bundle.tar.gz"
+    return f"""import json, os, shutil, subprocess, sys, tarfile, time
+# VM_LAUNCH (snl.offload fleet)
+{HEARTBEAT}root = {FLEET_ITEMS!r}
+for iid in {list(cleanup or [])!r}:
+    shutil.rmtree(os.path.join(root, iid), ignore_errors=True)
+out = {{}}
+vcpus = os.cpu_count() or 2
+for it in {items!r}:
+    job_dir = os.path.join(root, it["id"], {job_name!r})
+    meta_path = os.path.join(job_dir, "remote_proc.json"); rc_path = os.path.join(job_dir, "remote_exit_code.txt")
+    if os.path.exists(meta_path) and not os.path.exists(rc_path):
+        out[it["id"]] = dict(json.load(open(meta_path)), already=True); continue
+    shutil.rmtree(os.path.dirname(job_dir), ignore_errors=True)
+    os.makedirs(job_dir, exist_ok=True)
+    with tarfile.open({bundle_remote!r}, "r:gz") as tf:
+        try:
+            tf.extractall(job_dir, filter="data")
+        except TypeError:
+            tf.extractall(job_dir)
+    env = dict(os.environ)
+    env.update({{"OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THREADS": "1", "NUMEXPR_NUM_THREADS": "1", "MPLBACKEND": "Agg"}})
+    env.update(it.get("env") or {{}})
+    pp = [os.path.join(job_dir, p) for p in {pythonpath_rel!r}]
+    if pp:
+        env["PYTHONPATH"] = os.pathsep.join(pp + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
+    argv = [str(it.get("width") or vcpus) if t == "__AUTO_PARALLEL__" else t.replace("__JOB_DIR__", job_dir) for t in it["argv"]]
+    wrapper = [sys.executable, "-c", "import subprocess, sys; rc = subprocess.call(sys.argv[2:]); open(sys.argv[1], 'w').write(str(rc)); sys.exit(rc)", rc_path, *argv]
+    log = open(os.path.join(job_dir, "remote_solver.log"), "w", encoding="utf-8")
+    run_cwd = os.path.join(root, it["id"], "cwd")                 # RF-15: never the job folder as the working directory
+    os.makedirs(run_cwd, exist_ok=True)
+    kw = {{"start_new_session": True}} if os.name == "posix" else {{}}
+    proc = subprocess.Popen(wrapper, cwd=run_cwd, env=env, stdout=log, stderr=subprocess.STDOUT, **kw)
+    meta = {{"pid": proc.pid, "argv": argv, "started": time.time(), "width": it.get("width")}}
+    json.dump(meta, open(meta_path, "w"))
+    out[it["id"]] = meta
+print("\\nFLEET_LAUNCHED:" + json.dumps(out), flush=True)
+"""
+
+
+def fleet_poll_script(job_name: str, item_ids: list[str], uploaded: dict, out_tar: str) -> str:
+    """RF-29: the state of the listed items on one VM in one exec: alive / exit code / start and end time / last log
+    line. Every listed item that has finished is packed into `out_tar` (arcname <id>/<rel>; files uploaded and unchanged
+    are left out, changed inputs go under <id>/_changed_inputs/). The supervisor lists an item until its results are
+    home, so a failed download is simply packed again at the next poll. Prints FLEET_STATUS."""
+    return f"""import hashlib, json, os, tarfile, time
+# VM_POLL (snl.offload fleet)
+{HEARTBEAT}root = {FLEET_ITEMS!r}
+uploaded = json.loads({json.dumps(uploaded)!r})
+skip = {{"remote_proc.json", "remote_exit_code.txt"}}
+st = {{}}
+to_pack = []
+for iid in {list(item_ids)!r}:
+    job_dir = os.path.join(root, iid, {job_name!r})
+    meta_p = os.path.join(job_dir, "remote_proc.json"); rc_p = os.path.join(job_dir, "remote_exit_code.txt")
+    if not os.path.exists(meta_p):
+        st[iid] = {{"missing": True}}; continue
+    meta = json.load(open(meta_p))
+    alive = not os.path.exists(rc_p)
+    if alive and os.path.isdir("/proc"):
+        sp = "/proc/%d/status" % int(meta["pid"])
+        try:
+            alive = os.path.exists(sp) and not any(ln.startswith("State:") and "Z" in ln for ln in open(sp))
+        except OSError:
+            alive = False
+    rc = None; ended = None
+    if os.path.exists(rc_p):
+        try:
+            rc = int(open(rc_p).read().strip())
+        except ValueError:
+            rc = None
+        ended = os.path.getmtime(rc_p)
+    last = ""
+    lp = os.path.join(job_dir, "remote_solver.log")
+    if os.path.exists(lp):
+        with open(lp, "rb") as f:
+            f.seek(max(0, os.path.getsize(lp) - 600)); tail = f.read().decode("utf-8", "replace").strip().splitlines()
+        last = tail[-1][-240:] if tail else ""
+    st[iid] = {{"alive": alive, "returncode": rc, "started": meta.get("started"), "ended": ended, "last": last,
+               "finished_without_exit_code": (not alive and rc is None)}}
+    if not alive:
+        to_pack.append((iid, job_dir))
+n = 0
+if to_pack:
+    with tarfile.open({out_tar!r}, "w:gz") as tf:
+        for iid, job_dir in to_pack:
+            for r, dirs, files in os.walk(job_dir):
+                for fn in files:
+                    full = os.path.join(r, fn)
+                    rel = os.path.relpath(full, job_dir).replace(os.sep, "/")
+                    if rel in skip:
+                        continue
+                    if rel in uploaded:
+                        if hashlib.sha256(open(full, "rb").read()).hexdigest() == uploaded[rel]:
+                            continue
+                        tf.add(full, arcname=iid + "/_changed_inputs/" + rel)
+                    else:
+                        tf.add(full, arcname=iid + "/" + rel)
+                    n += 1
+            st[iid]["packed"] = True
+print("\\nFLEET_STATUS:" + json.dumps({{"items": st, "tar": {out_tar!r} if to_pack else None, "n_files": n, "vcpus": os.cpu_count()}}), flush=True)
+"""
