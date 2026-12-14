@@ -122,8 +122,11 @@ With `--resume-only` (RF-10) the VM gets `NLRHA_RESUME_ONLY=1`: it aggregates th
 Every VM runs with `SNL_AGG_ROUTE=local`, so a VM always aggregates where it runs and never hands the aggregation back
 (RF-4 b).
 
+On a tier-1 VM the `snl run` starts the NSP beside the NLRHA (RF-12 concurrent): 4 vCPUs push the four directions and
+the NLRHA pool gets the rest (4 of 8).
+
 **Tier 2.**
-1. VM `po` runs the other steps.
+1. VM `po` runs the other steps. It starts with the NLRHA shards (RF-12 concurrent), pushing its directions in parallel.
 2. VMs `n1` and `n2` each run half of the NLRHA suite (`SNL_NLRHA_ONLY_RECORDS` → `nlrha run --only-records`).
 3. When **both shards finished cleanly**, an aggregation VM `agg` receives the inputs, the `po` outputs and every
    record file. It runs `snl run --only nlrha --resume` with `NLRHA_RESUME_ONLY=1`.
@@ -144,9 +147,20 @@ their session folders.
     `snl report` (a render, no analysis). This is recorded as `sheet_rebuilt_locally`. If it fails, the run warns
     you to run `snl report <job>`.
 
-**NLRHA first (RF-21, the RF-12 order on offload).** When the steps include both the pushover and the NLRHA, tier 2
-first runs the RF-12 NSP higher-mode pre-check on this computer, with no push and no change to `snl_run.json`:
-`snl run --only pushover nlrha <pass-through> --rf12-precheck-only colab_offload/rf12_precheck.json`.
+**NSP concurrent with the NLRHA (RF-12, user decision 2026-12-14; the default).** When the steps include both the
+pushover and the NLRHA, tier 2 first runs the RF-12 NSP higher-mode pre-check on this computer (recorded and disclosed;
+no push, no change to `snl_run.json`). The `po` VM then starts with the shards whatever it found.
+- After the aggregation, if the merged NLRHA verdict is NOT ACCEPTABLE, the NSP result is **discarded**: "run
+  concurrently, discarded: NLRHA failed (RF-12)", recorded in the job's `snl_run.json` as `steps.pushover.superseded`
+  with `discarded: true`. It is never used as a pass, and the comparison sheet is rebuilt on this computer.
+- Otherwise the NSP keeps its own verdict.
+- The aggregation bundle is staged from the uploaded bundle itself, so a `po` VM that finished first and merged its DDM
+  block into `design/calc_package.json` does not stop the aggregation.
+- The run record holds `rf12.mode`, the pre-check and the decision.
+
+**NLRHA first (RF-21; now `-- --nsp-mode sequential`).** With `--nsp-mode sequential` in the pass-through, tier 2 keeps
+the earlier order. It first runs the RF-12 NSP higher-mode pre-check on this computer, with no push and no change to
+`snl_run.json`: `snl run --only pushover nlrha <pass-through> --rf12-precheck-only colab_offload/rf12_precheck.json`.
 - **Higher modes significant:** the `po` VM is **not** started next to the shards. The NLRHA shards and their
   aggregation run first. After the merged NLRHA verdict:
   - **NOT ACCEPTABLE:** the NSP is not run ("not run, superseded by the NLRHA failure", rule RF-12, in the job's

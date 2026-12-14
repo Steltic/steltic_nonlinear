@@ -85,6 +85,12 @@ def target_shortfall(run, disp, time_limit_policy="fail"):
         return dict(base, kind=SHORT_DRIFT_CAP,
                     text="analysis stopped at the drift cap (--max-drift) at V/Vmax = %.3f before the target displacement "
                          "(roof u = %.2f in < delta_t %.2f in)" % (r_end, base["u_end_in"], disp))
+    pl = run.get("plateau") or {}
+    if pl.get("accepted"):                                         # RF-B: said plainly, never extrapolated
+        return dict(base, kind=SHORT_NUMERICAL, plateau=True,
+                    text="push stopped at a plateau-accepted maximum (RF-B) at roof u = %.2f in (V/Vmax = %.3f) before the target "
+                         "displacement delta_t %.2f in: the curve beyond the stop was not computed and is not extrapolated; "
+                         "not evidence of collapse" % (base["u_end_in"], r_end, disp))
     return dict(base, kind=SHORT_NUMERICAL,
                 text="analysis stopped numerically at V/Vmax = %.3f before the target displacement (roof u = %.2f in < "
                      "delta_t %.2f in); a numerical stop above 0.8 Vmax is not evidence of collapse" % (r_end, base["u_end_in"], disp))
@@ -472,6 +478,17 @@ def nsp_target(run, basis, prm, hazard_factor, site_class="D"):
     out.update(torsion_ratio=tratio, torsion_status=tor.get("status"), torsion=tor, target_disp_in=dt,
                target_over_H=dt / run["H"], push_to_fraction_of_target=frac, reached_150pct=(u_end >= frac * dt),
                reached_target=(u_end >= dt), u_end_in=u_end)
+    pl = run.get("plateau") or {}
+    if pl.get("accepted"):                                         # RF-B: the stop against what the NSP needs, in plain words
+        need = frac * dt
+        out["plateau"] = dict(u_stop_in=pl.get("u_in"), V_over_Vmax=pl.get("V_over_Vmax"), slope_over_K0=pl.get("slope_over_K0"),
+                              required_u_in=need, short_of_required=bool(u_end < need), short_of_target=bool(u_end < dt))
+        out["plateau_note"] = (("push stopped at a plateau-accepted maximum at roof u = %.2f in, SHORT of the %.2f x delta_t = %.2f in "
+                                "the NSP needs (ASCE 41-23 7.4.3.2.1)%s; the curve beyond the stop was not computed and is not extrapolated"
+                                % (u_end, frac, need, (" and short of delta_t = %.2f in itself" % dt) if u_end < dt else ""))
+                               if u_end < need else
+                               "push stopped at a plateau-accepted maximum at roof u = %.2f in, beyond the %.2f x delta_t = %.2f in the NSP "
+                               "needs" % (u_end, frac, need))
     ide = idealize(u, V, out["target_disp_cm_in"])
     # Eq. (7-33) maximum strength ratio (NSP applicability, 7.3.2.1 item 1) with alpha_e from Eq. (7-34); the
     # higher-mode test (item 2) below -- `nsp_permitted` is True only when both pass (NL-R2-12).

@@ -202,6 +202,30 @@ The route, its source or reason and the ordinates are in `pushover_package.json`
 
 ## Scope fixes C1 (2026-12)
 
+**Plateau-accepted maximum (RF-B, user request 2026-12-14).** Ex8 loop 3 +X spent about 37 of its 64 min halving the
+step at the peak (roof 24.30 → 24.31 in, V/V<sub>max</sub> 0.999–1.000) and gained nothing.
+- **Rule.** Once V ≥ 0.98 V<sub>max</sub> and the secant tangent over the last ≥ 3 converged steps is ≤ 10 % of the initial
+  elastic stiffness K<sub>0</sub>, a stalled solver gets at most 3 consecutive step halvings, then the push stops there.
+  K<sub>0</sub> is the slope of the first push step. The window also reaches back at least one nominal step
+  dU<sub>0</sub> (H/1500): three tiny steps after a halving gave round-off slopes of −259 % to +61 % K<sub>0</sub> on
+  that curve.
+- **Why 10 %, not the proposed 5 %.** All four Ex8 loop 3 pushes stalled on the IMK hardening tangent (7.5–9 %
+  K<sub>0</sub>, V/V<sub>max</sub> ≥ 0.998) at the capping point, so 5 % would never have fired.
+- **Not affected.** A still-rising curve and a softening branch past the peak (V < 0.98 V<sub>max</sub>) keep the B11
+  rule (8 consecutive halvings). The tail ladder, the time limit and the shortfall rules are unchanged.
+- **Disclosure.** The stop reason, `directions.<d>.plateau` in the package and the report's settings item read
+  "plateau-accepted maximum (slope … % K0 ≤ 10 % K0 over the last n converged steps …)".
+  - A stop short of δ<sub>t</sub> is a numerical shortfall (NOT EVALUATED), worded as a plateau stop.
+  - A stop short of 1.5 δ<sub>t</sub> (7.4.3.2.1) is said plainly in `nsp.<level>.plateau_note`.
+  - The curve beyond the stop is never extrapolated.
+- **Settings:** `numerics.push_plateau` (true), `push_plateau_v_frac` (0.98), `push_plateau_slope_frac_k0` (0.10),
+  `push_plateau_steps` (3), `push_plateau_max_halvings` (3).
+
+**Directions in parallel (RF-A, user decision 2026-12-14).** `pushover run` pushes its directions at the same time, one
+process each (`--direction-workers`, default 0 = one per direction; 1 = one after another as before). Each direction's
+results are written as it finishes, in the order of `--dirs`, with the others marked pending. `snl run` passes
+`--direction-workers` from `--nsp-workers` (default 4) and runs the NSP beside the NLRHA (PRODUCT_DEFAULTS, RF-12).
+
 - **QD is the dead load (C1-15).** The NSP gravity QD is the recorded seismic weight less the HR seismic-weight-only
   partition allowance (cfg `seismic_mass_only`); `gravity_for_pushover.dead_load_basis = "seismic_weight"` restores the
   earlier QD. The applied basis is appended to `gravity_for_pushover.expr_used`.
@@ -213,6 +237,7 @@ python -m pushover inspect <package.zip | folder>
 python -m pushover run     <package.zip | folder> [--out DIR] [--dirs X Y] [--max-drift 0.08]
                                                   [--site-class D] [--params hinge_params.json] [--system SMF]
                                                   [--tail auto|fine_step|arclength|none] [--time-limit-s 7200] [--post-cap-ratio 0.5]
+                                                  [--direction-workers 0]
 ```
 
 ## Examples

@@ -724,12 +724,39 @@ def local_rf12_precheck(job: pathlib.Path, plan: dict, echo=print) -> dict:
     return dict(pre, where="local", returncode=rc)
 
 
+def bundle_members(tar_path) -> dict:
+    """RF-A: {rel: bytes} of an uploaded bundle (the inputs as uploaded, whatever happened to the local files since)."""
+    import tarfile
+    out = {}
+    with tarfile.open(tar_path, "r:gz") as tf:
+        for ti in tf.getmembers():
+            if ti.isfile():
+                out[ti.name] = tf.extractfile(ti).read()
+    return out
+
+
+def nsp_mode(plan: dict) -> str:
+    """RF-12: 'concurrent' (default since 2026-12-14) unless the pass-through asks `--nsp-mode sequential`."""
+    pt = list(plan.get("passthrough") or plan.get("remote_args") or [])
+    for i, t in enumerate(pt):
+        if t == "--nsp-mode" and i + 1 < len(pt):
+            return str(pt[i + 1])
+        if t.startswith("--nsp-mode="):
+            return t.split("=", 1)[1]
+    return "concurrent"
+
+
 def _rf12_supersede(job: pathlib.Path, pre: dict, decision: dict) -> None:
     """RF-21: record the NSP as superseded (rule RF-12) in the job's snl_run.json, as `snl run` does."""
     p = job / "snl_run.json"
     d = S.read_json(p, {}) or {}
-    d.setdefault("steps", {})["pushover"] = dict(returncode=None, seconds=0, skipped=decision["text"],
-                                                  superseded=dict(text=decision["text"], why=decision["why"], rule="RF-12"))
+    if decision.get("discard"):                                       # RF-12 concurrent: the NSP ran; its result is discarded
+        step = d.setdefault("steps", {}).setdefault("pushover", {})
+        step["superseded"] = dict(text=decision["text"], why=decision["why"], rule="RF-12", discarded=True)
+        step["concurrent"] = True
+    else:
+        d.setdefault("steps", {})["pushover"] = dict(returncode=None, seconds=0, skipped=decision["text"],
+                                                      superseded=dict(text=decision["text"], why=decision["why"], rule="RF-12"))
     d["nsp_precheck_rf12"] = pre
     d.setdefault("rf12", {})["decision"] = decision
     S.write_json(p, d)
@@ -799,7 +826,8 @@ def run(job, opts, client_factory=None, echo=print, attach=False) -> int:
                  % (free0, slots_info["limit"]))
     slots_info["tier_reason"] = tier_reason
     resume = not opts.no_resume
-    rf12 = {"applies": "tier 2: local pre-check (RF-21)" if tier == "2" else "tier 1: the remote `snl run` applies RF-12 itself"}
+    rf12 = {"applies": "tier 2: local pre-check (RF-21)" if tier == "2" else "tier 1: the remote `snl run` applies RF-12 itself",
+            "mode": nsp_mode(plan)}                                   # RF-12 concurrent (2026-12-14) unless --nsp-mode sequential
     if ctx.attach and prec.get("rf12"):
         rf12 = dict(prec["rf12"])                                 # RF-23: the interrupted run's RF-21 decision
     progress = dict(run_id=run_id, bundle_sha256=plan["bundle_sha256"], tier=tier, tier_reason=tier_reason, steps=steps,
@@ -836,14 +864,19 @@ def run(job, opts, client_factory=None, echo=print, attach=False) -> int:
             shards = [("n1", ",".join(map(str, range(1, half + 1)))), ("n2", ",".join(map(str, range(half + 1, n + 1))))]
             jobs = []
             other = [s for s in steps if s != "nlrha"]
-            if "pushover" in steps and "nlrha" in steps and "precheck" not in rf12:   # RF-21: the RF-12 order on offload
+            nsp_conc = rf12.get("mode") == "concurrent"              # a run recorded before the change re-attaches as it was launched
+            if "pushover" in steps and "nlrha" in steps and "precheck" not in rf12:   # RF-21: the pre-check on this computer (disclosed)
                 rf12["precheck"] = local_rf12_precheck(job, plan, echo)
                 S.write_json(_progress_path(job), dict(progress, rf12=rf12))
                 rf12["nlrha_first"] = bool(rf12["precheck"].get("nlrha_first"))
-                echo("[offload] RF-21: higher modes %s -> %s" % (rf12["precheck"].get("status"),
-                     "the NLRHA shards run first; the po VM (%s) is allocated only after the NLRHA verdict" % " ".join(other)
-                     if rf12["nlrha_first"] else "default order (po VM next to the NLRHA shards)"))
-            if other and not rf12.get("nlrha_first"):
+                if nsp_conc:
+                    echo("[offload] RF-12 concurrent: higher modes %s -> the po VM (%s) starts with the NLRHA shards; the NSP is discarded "
+                         "if the NLRHA is NOT ACCEPTABLE" % (rf12["precheck"].get("status"), " ".join(other)))
+                else:
+                    echo("[offload] RF-21: higher modes %s -> %s" % (rf12["precheck"].get("status"),
+                         "the NLRHA shards run first; the po VM (%s) is allocated only after the NLRHA verdict" % " ".join(other)
+                         if rf12["nlrha_first"] else "default order (po VM next to the NLRHA shards)"))
+            if other and (nsp_conc or not rf12.get("nlrha_first")):
                 jobs.append(("po", "snl-%s-po-%s" % (slug, run_id[-4:]), _snl_argv(plan, other, resume), dict(VM_ENV)))
             for role, recs in shards:
                 if recs:
@@ -885,7 +918,9 @@ def run(job, opts, client_factory=None, echo=print, attach=False) -> int:
                             po_merged = True
                         elif po_fut is not None and not po_fut.done():
                             echo("[offload] both NLRHA shards finished; aggregating now without waiting for the po VM (pushover/DDM still running)")
-                        members = B.staged_bytes(plan)
+                        # RF-A: the aggregation gets the inputs exactly as they were uploaded (read back from the bundle): a "po" VM
+                        # that finished first may already have merged its DDM block into design/calc_package.json here
+                        members = bundle_members(tar_path)
                         extra = {}
                         sources = [(r, pathlib.Path(by_role[r]["sdir"]) / "results") for r in ("po", "n1", "n2")
                                    if r in by_role and (r != "po" or po_ok)]
@@ -921,7 +956,16 @@ def run(job, opts, client_factory=None, echo=print, attach=False) -> int:
                             f.result()                           # the report is in ctx.reports either way
                         except Exception:                        # noqa: BLE001
                             pass
-                    if rf12.get("nlrha_first") and other:        # RF-21: the NSP (po VM) only after the NLRHA verdict
+                    if nsp_conc and "pushover" in other:         # RF-12 concurrent: discard the NSP when the NLRHA fails
+                        agg_done = bool(agg and not agg.get("error") and agg.get("remote_returncode") == 0 and agg.get("merged") is not None)
+                        nl_step = None
+                        if agg_done:
+                            nl_step = ((S.read_json(pathlib.Path(agg["sdir"]) / "results" / "snl_run.json", {}) or {}).get("steps") or {}).get("nlrha")
+                        from .. import workflow as WF
+                        dec = WF.rf12_discard(str(job), rf12.get("precheck"), nl_step)
+                        rf12["decision"] = dec
+                        echo("[offload] RF-12 concurrent: %s" % (("NLRHA NOT ACCEPTABLE -> NSP " + dec["text"]) if dec.get("discard") else dec["why"]))
+                    elif rf12.get("nlrha_first") and other:      # RF-21 (--nsp-mode sequential): the NSP (po VM) only after the NLRHA verdict
                         agg_done = bool(agg and not agg.get("error") and agg.get("remote_returncode") == 0 and agg.get("merged") is not None)
                         nl_step = None
                         if agg_done:
@@ -958,7 +1002,7 @@ def run(job, opts, client_factory=None, echo=print, attach=False) -> int:
             if agg_ok:
                 parts = ([pathlib.Path(po["sdir"]) / "results"] if po and not po.get("error") else []) + [pathlib.Path(agg["sdir"]) / "results"]
                 _merge_snl_run(job, parts)
-                if (rf12.get("decision") or {}).get("skip"):        # RF-21: the run record and the sheet show the NSP superseded
+                if (rf12.get("decision") or {}).get("skip") or (rf12.get("decision") or {}).get("discard"):   # RF-21 / RF-12: the run record and the sheet show the NSP superseded
                     _rf12_supersede(job, rf12["precheck"], rf12["decision"])
                     rf12["sheet_rebuilt_locally"] = rebuild_sheet(job, echo)
                     if not rf12["sheet_rebuilt_locally"].get("ok"):

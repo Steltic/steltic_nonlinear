@@ -10,7 +10,10 @@ When higher modes are significant and the NLRHA is NOT ACCEPTABLE, the NSP is su
 - otherwise the po VM runs the remaining steps (the DDM).
 In both cases the job's snl_run.json records the NSP as superseded and the sheet is rebuilt locally.
 
-When higher modes are not significant, the earlier flow (po next to the shards) is kept."""
+When higher modes are not significant, the earlier flow (po next to the shards) is kept.
+
+Since RF-12 concurrent (2026-12-14) this order is the `--nsp-mode sequential` option; these tests pass it. The default
+(concurrent) is tested in tests/test_rf_a_nsp_concurrent.py."""
 import json
 import os
 import sys
@@ -20,7 +23,7 @@ from snl.offload import cli as OC
 from snl.offload import runner as RN
 
 FAST = ["--checkpoint-interval-s", "3", "--poll-seconds", "1"]
-PT = ["--n-records", "4"]
+PT = ["--n-records", "4", "--nsp-mode", "sequential"]
 ORIG_PRECHECK = RN.local_rf12_precheck                   # the real one (the offload fixtures replace it per test)
 
 

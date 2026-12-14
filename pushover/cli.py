@@ -113,8 +113,10 @@ def _run(args):
     from . import params_schema as _PS                            # B35: the procedure groups the push uses
     for _g in ("nsp", "fema_p695", "gravity_for_pushover"):
         _PS.mark_used(prm, _g)
+    nw = getattr(args, "direction_workers", None)
+    workers = len(_dirs) if nw in (None, 0) else max(1, int(nw))   # RF-A: default one worker per direction
     runs, results, stats = run_directions(pkg, prm, _dirs, out, loads, gtable, PG, t0, max_drift=args.max_drift,
-                                          site_class=args.site_class, strategies=strategies,
+                                          site_class=args.site_class, strategies=strategies, workers=workers,
                                           params_src=args.params or os.path.join(os.path.dirname(__file__), "hinge_params.json"))
     if prm.get("_used_unverified"):
         from . import params_schema as PS
@@ -277,6 +279,12 @@ def _print_direction(pkg, d, run, R):
         print("  [%s solver] %d step halvings in total (max %d in a row)%s" % (d, hv["total"], hv.get("consecutive_peak", 0),
               ("; the pre-fix rule (9th halving in total) would have ended this push at roof u = %.2f in" % hv["legacy_stop_u_in"])
               if hv.get("legacy_stop_u_in") is not None else ""))
+    pl = run.get("plateau") or {}                                  # RF-B
+    if pl.get("accepted"):
+        print("  [%s plateau] %s" % (d, pl.get("text")))
+        for lvl, n in nsp.items():
+            if n.get("plateau_note"):
+                print("  %s[%s %s plateau] %s" % ("!! " if (n.get("plateau") or {}).get("short_of_required") else "", d, lvl, n["plateau_note"]))
     hm = nsp["BSE-1N"]["higher_modes"]                             # NL-R2-12: same ratios at both hazard levels (same shape)
     print("  [%s NSP 7.3.2.1] higher modes %s: %s; story shear ratio (90%%-mass CQC / mode 1) by story: %s -> %s"
           % (d, hm["status"].upper(), hm.get("reason", ""), " ".join("%d:%.2f" % (r["story"], r["ratio"]) for r in hm["ratios"]) or "-",
@@ -294,29 +302,92 @@ def _print_direction(pkg, d, run, R):
               "(--post-cap-ratio 0.5 = modelling change) or a larger --max-drift; see the skill's descending-branch protocol.")
 
 
+def _one_direction(job):
+    """RF-12 concurrent / RF-A: one push direction in its own process (OpenSees keeps one model per process): model,
+    push, accidental torsion and the per-direction results. Returns what the parent needs to write the outputs."""
+    pkg, prm, d, loads, gtable, PG, max_drift, site_class, strategies, push = job
+    from . import nonlinear_model as NM, torsion as TOR            # (acceptance rounding etc. reach the worker through os.environ)
+    try:
+        push = push or NM.pushover
+        hinges, stats = NM.build_nonlinear(pkg, prm, PG)
+        NM.mark_imk_numerics(prm, stats)
+        run = push(pkg, hinges, d, loads, prm, max_roof_drift=max_drift, gravity_table=gtable, tail_strategies=strategies)
+        d2 = run.get("direction", d)
+        run["torsion"] = TOR.for_run(pkg, prm, run)
+        R = _direction_results(pkg, prm, run, hinges, site_class)
+        return d, d2, run, R, stats, {k: v for k, v in prm.items() if k.startswith("_") or k == "numerics"}
+    finally:
+        for st in (sys.stdout, sys.stderr):                       # RF-F: a pool worker's buffered console is lost at exit
+            try:
+                st.flush()
+            except (OSError, ValueError, AttributeError):
+                pass
+
+
+def _merge_prm(prm, w):
+    """RF-A: fold a direction worker's run-time records into the parent's parameters (dicts merged, lists extended
+    without repeats, numerics replaced, anything else set when missing)."""
+    for k, v in (w or {}).items():
+        if k == "numerics":
+            prm[k] = v
+        elif isinstance(v, dict) and isinstance(prm.get(k), dict):
+            for kk, vv in v.items():
+                if isinstance(vv, list) and isinstance(prm[k].get(kk), list):
+                    prm[k][kk] = prm[k][kk] + [x for x in vv if x not in prm[k][kk]]
+                else:
+                    prm[k].setdefault(kk, vv)
+        elif isinstance(v, list) and isinstance(prm.get(k), list):
+            prm[k] = prm[k] + [x for x in v if x not in prm[k]]
+        else:
+            prm.setdefault(k, v)
+
+
 def run_directions(pkg, prm, dirs, out, loads, gtable, PG, t0, max_drift=0.08, site_class="D", strategies=("fine_step", "arclength"),
-                   params_src=None, push=None):
-    """Push each direction in turn. NL-R2-14 (user decision: no time limit): as soon as a direction finishes, its
-    results are written (pushover_report.html, pushover_package.json, curve_<d>.csv) with the directions still to run
-    marked pending, so a long or stuck later direction never holds back -- or loses -- the finished ones."""
+                   params_src=None, push=None, workers=1):
+    """Push each direction. NL-R2-14 (user decision: no time limit): as soon as a direction finishes, its results are
+    written (pushover_report.html, pushover_package.json, curve_<d>.csv) with the directions still to run marked
+    pending, so a long or stuck direction never holds back -- or loses -- the finished ones.
+    RF-A (user decision 2026-12-14): workers > 1 runs that many directions at once, one process each (spawn); the
+    results are collected as they finish and written in the order of `dirs`. workers = 1 is the earlier serial run."""
     from . import nonlinear_model as NM, report_supplement as RS, torsion as TOR
-    push = push or NM.pushover
+    push_fn = push or NM.pushover
     prm.setdefault("_site_class", str(site_class).upper())        # B26
     runs, results, stats = {}, {}, None
-    for i, d in enumerate(dirs):
+    workers = max(1, min(int(workers or 1), len(dirs)))
+    prm["_direction_workers"] = workers
+
+    def written(d, i_done):
+        order = {NM.direction_label(x): k for k, x in enumerate(dirs)}
+        ordered_runs = dict(sorted(runs.items(), key=lambda kv: order.get(kv[0], 99)))
+        ordered_res = {k: results[k] for k in ordered_runs}
+        pending = [NM.direction_label(x) for x in dirs if NM.direction_label(x) not in runs]
+        html = RS.write(out, pkg, prm, ordered_runs, ordered_res, gtable, stats, time.time() - t0, pending=pending)
+        print(">> [%s] results written (%s, pushover_package.json, curve_%s.csv)%s -- %.0f s elapsed"
+              % (d, html, d, ("; still to run: %s" % ", ".join(pending)) if pending else "", time.time() - t0), flush=True)
+        if i_done == 0 and params_src:
+            _copy_params(params_src, os.path.join(out, "hinge_params_used.json"))
+
+    if workers > 1:
+        import multiprocessing as mp
+        print(">> RF-A: %d push directions in parallel (%d worker processes, one direction each)" % (len(dirs), workers), flush=True)
+        jobs = [(pkg, prm, d, loads, gtable, PG, max_drift, site_class, strategies, push) for d in dirs]
+        with mp.get_context("spawn").Pool(workers) as pool:
+            for i, (d0, d, run, R, stats, prm_w) in enumerate(pool.imap_unordered(_one_direction, jobs)):
+                _merge_prm(prm, prm_w)                            # what the worker recorded in prm (B35 numerics, used params)
+                runs[d] = run; results[d] = R
+                _print_direction(pkg, d, run, R)
+                written(d, i)
+        runs = dict(sorted(runs.items(), key=lambda kv: [NM.direction_label(x) for x in dirs].index(kv[0])))
+        results = {k: results[k] for k in runs}
+    for i, d in enumerate(dirs if workers == 1 else []):
         hinges, stats = NM.build_nonlinear(pkg, prm, PG)
         NM.mark_imk_numerics(prm, stats)                          # B35: numerics.post_cap_ratio shapes the IMK backbones
-        run = push(pkg, hinges, d, loads, prm, max_roof_drift=max_drift, gravity_table=gtable, tail_strategies=strategies)
+        run = push_fn(pkg, hinges, d, loads, prm, max_roof_drift=max_drift, gravity_table=gtable, tail_strategies=strategies)
         d = run.get("direction", d)
         run["torsion"] = TOR.for_run(pkg, prm, run)               # B8: ASCE 41-23 7.2.4.2.3 item 3(b) (wipes the domain)
         runs[d] = run; results[d] = _direction_results(pkg, prm, run, hinges, site_class)
         _print_direction(pkg, d, run, results[d])
-        pending = list(dirs[i + 1:])
-        html = RS.write(out, pkg, prm, runs, results, gtable, stats, time.time() - t0, pending=pending)
-        print(">> [%s] results written (%s, pushover_package.json, curve_%s.csv)%s -- %.0f s elapsed"
-              % (d, html, d, ("; still to run: %s" % ", ".join(pending)) if pending else "", time.time() - t0), flush=True)
-        if i == 0 and params_src:
-            _copy_params(params_src, os.path.join(out, "hinge_params_used.json"))
+        written(d, i)
     md = multidirectional(pkg, prm)                               # B8: 7.2.6.1 concurrent forces (after all pushes)
     prm["_multidirectional"] = md
     axes = {NM.parse_direction(d)[0] for d in runs}
@@ -396,6 +467,8 @@ def main(argv=None):
     r.add_argument("--post-cap-ratio", type=float, help="RUNG 3 (modelling change, user consent): fraction of `a` over which hinges descend to residual (default 0.15; try 0.5)")
     r.add_argument("--plasticity", default="fibre", choices=["fibre", "fiber", "imk"], help="fibre=distributed forceBeamColumn (default); imk=concentrated ModIMK")
     r.add_argument("--member-nseg", type=int, default=4, help="member subdivisions (default 4 for fibre)")
+    r.add_argument("--direction-workers", type=int, default=0,
+                   help="RF-A: push directions run at once, one process each (default 0 = one per direction; 1 = one after another)")
     r.add_argument("--precheck", action="store_true", help="RF-12: only the ASCE 41-23 7.3.2.1 higher-mode test on the pushover model "
                    "(gravity + eigen, no push) -> <out>/nsp_precheck.json; `snl run` uses it to order the NSP and the NLRHA")
     i = sub.add_parser("inspect"); i.add_argument("package")
