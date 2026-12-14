@@ -1657,6 +1657,15 @@ instead of one or two VMs.
   - `recover` and `stop` handle `fleet:` VMs: finished items are pulled, and a VM with running items is left running.
 - **VM facts** (`remote.py`): `cpu_model` and `threads_per_core`. New `fleet_launch_script` / `fleet_poll_script` (one
   folder per item, idempotent launch, finished items packed at each poll).
+- **Pins** (`pins.py`, live smoke finding): the VM's `git fetch --depth 1 origin <sha>` needs the full sha (exit 128 with an
+  abbreviated one), so an abbreviated `--pin` or recorded pin is expanded from the local checkout, or refused.
+- **Live smoke findings (fixed):**
+  - a VM that cannot be prepared is not a refusal: a bootstrap command failure, or a second failure of the same class,
+    stops the run (`failed`, exit 1, `fleet.fatal`, `fleet.prepare_failures`); the type is not asked for again; the
+    run says when it is waiting with no VM;
+  - SIGTERM / Ctrl-Break are a cancel, so the record is written;
+  - `snl run` passes `--only-placements=-X` (the `=` form: argparse reads `-X` as an option);
+  - one `--record-budget-s` (the time limit wins, as before).
 - **Registry** (`slots.py`): per-type caps (`types`, `hold`, `type_refusal`). Holders live until stopped. Nested job
   folders are found (`settings.find_offload_registries`, also used by `sweep`).
 - **CLI** (`snl offload run`):

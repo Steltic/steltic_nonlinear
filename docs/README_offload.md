@@ -58,7 +58,7 @@ in `colab_offload/job_bundle_manifest.json` and in the run record.
 | Option | Meaning |
 |---|---|
 | `--only pushover nlrha ddm` | Steps to run. Default: all three. |
-| `--pin steltic_nonlinear=<sha>` / `--pin steltic=<sha>` | Commits the VM installs. Default: `JOB_RECORD.json` → `repositories`, or `offload_pins.json`. If neither is present, steltic_nonlinear defaults to the running checkout, and only when that checkout is clean and its commit is on `origin/main`. steltic (the HR engine) must be recorded or pinned whenever the VM needs it: for the DDM (it regenerates the load combinations) and for every HR package with a `cfg.py`, whatever the steps -- each step executes `cfg.py` through the HR engine, and without it the basis would come from fallbacks. Offload then passes `--steltic-engine` to every VM and the dry-run says so ("HR engine on the VM"). A missing pin is refused. |
+| `--pin steltic_nonlinear=<sha>` / `--pin steltic=<sha>` | Commits the VM installs. Default: `JOB_RECORD.json` → `repositories`, or `offload_pins.json`. If neither is present, steltic_nonlinear defaults to the running checkout, and only when that checkout is clean and its commit is on `origin/main`. steltic (the HR engine) must be recorded or pinned whenever the VM needs it: for the DDM (it regenerates the load combinations) and for every HR package with a `cfg.py`, whatever the steps -- each step executes `cfg.py` through the HR engine, and without it the basis would come from fallbacks. Offload then passes `--steltic-engine` to every VM and the dry-run says so ("HR engine on the VM"). A missing pin is refused. The VM fetches a commit only by its full 40-character sha, so an abbreviated pin is expanded here from the local checkout (steltic_nonlinear: the running code; steltic: `$STELTIC_ENGINE_DIR`) and refused when it does not resolve (RF-29 smoke finding). |
 | `--include-overlay <file or folder>` | Opt-in, repeatable. Uploaded under `overlays/NN/` and put first on `PYTHONPATH` on the VM. Listed and hashed in the manifest, and disclosed in `snl_summary.json`, `snl_run.json` and the banner of `four_analyses.html`. |
 | `--constraints <file>` | Package constraints for the VM. Default: `snl/offload/constraints.txt` (openseespy / numpy / scipy / matplotlib at the versions tested here). |
 | `--no-resume` | Do not upload NLRHA record checkpoints and do not pass `--resume`. |
@@ -143,7 +143,8 @@ trial saw. The allocator only expects them: the real limit is discovered from re
 - Allocation stops once the target is reached.
 
 **If the fleet is short**, the run starts with what it has, and a background top-up (`--topup-s`, default 600 s) keeps
-asking. A VM granted later joins the running fleet and takes queued work.
+asking. A VM granted later joins the running fleet and takes queued work. While it has no VM at all, the run says so once (the
+state of every type and when it gives up: `--alloc-wait-min`).
 
 **Why no separate probe.** Colab availability changes from minute to minute, so a probe's answer is stale by the time it
 is used.
@@ -159,6 +160,7 @@ seconds, outcome):
 | "Allocation refused (precondition failed)" (rc 1, 2.5–5 s) | A hard cap: the account has as many of this type as it may hold. | The type is skipped. Its cap is recorded in the slot registry as the number held at the refusal. It is asked for again only after one of the type is released. A type refused while **none** of it was held (an account-wide or temporary limit) is asked for again at the next top-up. |
 | "Backend returned HTTP 503 while allocating …" (rc 1, about 200 s) | A passing shortage. | One retry after `--retry-503-s` (default 60 s); then unavailable until the next top-up. |
 | No answer within `--new-timeout-s` (default 300 s; RF-26(c) watchdog), or "Allocation request … timed out" | Hung. | The type is skipped until the next top-up. `colab sessions` is checked; a VM assigned late is stopped. |
+| Granted, but the VM cannot be prepared (bootstrap or upload failed) | Not a refusal. | The VM is stopped and its type is not asked for again in this run. A **command** failure in the bootstrap (pin fetch, package install: `CalledProcessError`, non-zero exit status) fails the same way on every VM, so the run **stops at once**: status `failed`, exit 1, `fleet.fatal` and `fleet.prepare_failures` in the run record. So does a second prepare failure of the same phase and error class, or a run in which every type it may ask for has failed to prepare. |
 
 **Choosing the fastest slot** (`fleet.SHAPES` speed, relative per-worker speed of one NLRHA analysis):
 
@@ -239,6 +241,9 @@ on 2026-12-12 but not on 2026-12-14, and the G4 took 172 s to be granted. Treat 
 | `--new-timeout-s` | 300 | Bound on one `colab new`. |
 | `--fleet-poll-s` | 60 | Poll period. |
 | `--vm-lost-min` | 15 | Unreachable this long means the VM is lost and its items are requeued. |
+
+A SIGTERM or Ctrl-Break is a cancel: every VM is stopped and the run record is written. A hard kill cannot be caught;
+`colab_offload/run_in_progress.json` is then the partial record, and `snl offload attach` or `recover` take over.
 
 The run record holds a `fleet` block. It records the goal, the target, each VM (type, vCPU, CPU model, threads per
 core, speed and its basis, CU/h, granted and stopped times), the vCPUs granted, a CU estimate, every allocation

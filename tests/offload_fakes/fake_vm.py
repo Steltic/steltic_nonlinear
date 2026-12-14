@@ -41,6 +41,7 @@ class Server:
         self.type_caps = {}
         self.type_503 = {}
         self.type_hang = set()
+        self.type_timeout = set()
         self.type_of = {}                 # session -> type key
         self.lose = {}                    # type key -> polls after which the first VM of that type vanishes
         self.lost_by_type = {}
@@ -70,6 +71,13 @@ class FakeColab:
             key = next((k for k, v in F.SHAPES.items() if list(v["flags"]) == list(flags)), "?")
             self.s.calls.append((session, "new " + " ".join(flags)))
             held = sum(1 for n, t in self.s.type_of.items() if t == key and n in self.s.assigned)
+            if key in self.s.type_timeout:                        # the wall-clock bound passes (subprocess.TimeoutExpired)
+                import subprocess as _sp
+                self.s.new_log.append((session, key, "timeout"))
+                if self.s.hang_assigns:
+                    self.s.assigned[session] = "ep-" + session
+                    self.s.type_of[session] = key
+                raise _sp.TimeoutExpired(["colab", "new", "-s", session], timeout)
             if key in self.s.type_hang:
                 self.s.new_log.append((session, key, "hung"))
                 if self.s.hang_assigns:
@@ -155,6 +163,10 @@ class FakeColab:
             raise RuntimeError("exec on a session that is not assigned: %s" % session)
         if "# VM_BOOTSTRAP" in code:
             self.s.calls.append((session, "exec bootstrap"))
+            if self.s.fail_bootstrap == "git":                       # RF-29 smoke finding: a pin the VM cannot fetch
+                from snl.offload import colab as C
+                raise C.ColabError("colab exec -s %s failed (rc=1): CalledProcessError: Command '['git', 'fetch', '--depth', '1', "
+                                   "'origin', 'abc1234']' returned non-zero exit status 128." % session)
             if self.s.fail_bootstrap:
                 raise RuntimeError("bootstrap failed on the fake VM")
             from snl.offload import fleet as F

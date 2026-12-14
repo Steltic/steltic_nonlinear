@@ -158,6 +158,63 @@ def test_503_retried_once_hang_skipped_and_checked(capsys, fleet_env, fake_serve
     assert fake_server.assigned == {}
 
 
+def test_wall_clock_timeout_is_timed_out_and_a_late_vm_is_stopped(capsys, fleet_env, fake_server):
+    job = fleet_env(n=20)
+    fake_server.type_caps = {"g4": 0, "l4": 0}
+    fake_server.type_timeout = {"v5e1"}
+    fake_server.hang_assigns = True
+    rc = _run(job, "--goal", "fastest", "--type-cap", "hm=1", "--type-cap", "std=0", pt=("--n-records", "20"))
+    assert rc == 0, capsys.readouterr().out
+    v5 = [a for a in _rec(job)["fleet"]["allocator"]["attempts"] if a["type"] == "v5e1"]
+    assert v5[0]["outcome"] == "timed_out" and v5[0]["sessions_check"] == "listed" and "late_assignment_stopped_rc" in v5[0]
+    assert fake_server.assigned == {}
+
+
+def test_deterministic_bootstrap_failure_stops_the_fleet_and_writes_the_record(capsys, fleet_env, fake_server):
+    """Smoke finding: every VM failed the bootstrap (pin fetch, exit 128) and the run then waited with no VM. Now a
+    command failure in the bootstrap stops the run at once: status failed, exit 1, every VM stopped, record written."""
+    job = fleet_env(n=20)
+    fake_server.type_caps = {"g4": 0, "v5e1": 0, "l4": 0, "t4hm": 0, "t4": 0}
+    fake_server.fail_bootstrap = "git"
+    t0 = time.time()
+    rc = _run(job, "--goal", "fastest", pt=("--n-records", "20"))
+    out = capsys.readouterr().out
+    assert rc == 1, out
+    assert time.time() - t0 < 60 and "STOPPING" in out and "bootstrap" in out
+    rec = _rec(job)
+    assert rec["status"] == "failed" and rec["fleet"]["fatal"] and rec["fleet"]["prepare_failures"][0]["phase"] == "bootstrap"
+    assert any("fleet stopped" in w for w in rec["warnings"])
+    rounds = {a["round"] for a in rec["fleet"]["allocator"]["attempts"]}
+    assert rounds == {1}                                                                      # never asked again
+    assert fake_server.assigned == {} and rec["stop_confirmed_all"]
+
+
+def test_repeated_prepare_failure_of_one_class_stops_and_type_is_not_asked_again(capsys, fleet_env, fake_server):
+    job = fleet_env(n=10)
+    fake_server.type_caps = {"g4": 0, "v5e1": 0, "l4": 0, "t4hm": 0, "t4": 0}
+    fake_server.fail_bootstrap = True                                                         # not a command failure
+    rc = _run(job, "--goal", "fastest", "--type-cap", "hm=1", pt=("--n-records", "10"))
+    out = capsys.readouterr().out
+    assert rc == 1, out
+    rec = _rec(job)
+    pf = rec["fleet"]["prepare_failures"]
+    assert len(pf) == 2 and pf[0]["type"] != pf[1]["type"]                                    # hm, then std: the second stops it
+    assert rec["fleet"]["allocator"]["status"]["hm"]["state"] == "prep_failed"
+    assert fake_server.assigned == {}
+
+
+def test_sigterm_is_a_cancel_that_writes_the_record():
+    import signal
+    from snl.offload import fleet_run as FR
+    old = FR._trap_termination()
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            signal.raise_signal(signal.SIGTERM)
+    finally:
+        FR._restore_signals(old)
+    assert signal.getsignal(signal.SIGTERM) == old.get(signal.SIGTERM, signal.getsignal(signal.SIGTERM))
+
+
 def test_cost_goal_uses_cpu_types_only(fleet_env, fake_server, capsys):
     job = fleet_env(n=12)
     assert _run(job, "--goal", "cost", pt=("--n-records", "12")) == 0, capsys.readouterr().out
@@ -425,7 +482,7 @@ def test_snl_maps_fleet_item_env_to_nlrha_and_skips_the_sheet(tmp_path, monkeypa
     assert rc == 0
     nl = next(c for c in seen if "nlrha" in c)
     i = nl.index("--only-records")
-    assert nl[i + 1] == "3" and nl[nl.index("--only-placements") + 1] == "+X" and "--compute-only" in nl
+    assert nl[i + 1] == "3" and "--only-placements=+X" in nl and "--compute-only" in nl
     st = json.load(open(os.path.join(job, "snl_run.json")))
     assert st["fleet_item"]["compute_only"] is True
     assert not os.path.exists(os.path.join(job, "four_analyses.html")) or \
@@ -451,3 +508,54 @@ def test_nlrha_record_matches_reads_the_saved_key(tmp_path):
     assert not NC._record_matches(str(tmp_path / "none.pkl"), {"a": 1})
     (tmp_path / "bad.pkl").write_bytes(b"not a pickle")
     assert not NC._record_matches(str(tmp_path / "bad.pkl"), {"a": 1})
+
+
+# ------------------------------------------------------------------------------------------------ pins --------------
+def test_abbreviated_pin_is_expanded_or_refused(tmp_path, monkeypatch):
+    """Smoke finding: `git fetch --depth 1 origin <short sha>` fails on the VM (exit 128). Pins are expanded locally."""
+    import subprocess
+    from snl.offload import pins as P
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    g = lambda *a: subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True, check=True).stdout.strip()
+    g("init", "-q")
+    (repo / "f.txt").write_text("x")
+    g("add", "f.txt")
+    g("-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "-m", "c")
+    full = g("rev-parse", "HEAD")
+    assert P.full_sha("steltic_nonlinear", full[:9], repo=repo) == full
+    assert P.full_sha("steltic", full, repo=None) == full                                     # already full: unchanged
+    with pytest.raises(P.PinError, match="full 40-character sha"):
+        P.full_sha("steltic", "abcdef1", repo=repo)
+    monkeypatch.setenv("STELTIC_ENGINE_DIR", str(repo))
+    job = tmp_path / "job"
+    job.mkdir()
+    got = P.resolve(job, ["steltic_nonlinear=" + full[:8], "steltic=" + full[:10]], need_steltic=True, code_repo=repo)
+    assert got["steltic_nonlinear"]["sha"] == full and got["steltic"]["sha"] == full and got["steltic"]["given"] == full[:10]
+
+
+@pytest.mark.parametrize("placement", ["-X", "-Y", "+X", "centre"])
+def test_real_nlrha_parser_accepts_every_placement_from_snl(tmp_path, monkeypatch, placement):
+    """Smoke finding: `--only-placements -X` is read by argparse as an option (exit 2). snl passes the '=' form; the
+    command snl builds is parsed here by the real nlrha parser (the fake VM stub could not catch this)."""
+    import test_rf11_rf12 as T
+    from snl import cli
+    from nlrha import cli as NC
+    job = T._snl_job(tmp_path)
+    seen = []
+
+    def fake_run(cmd, log, env=None, cwd=None):
+        seen.append(list(cmd))
+        return T._fake(job, True, "ACCEPTABLE", [])(cmd, log, env, cwd)
+    monkeypatch.setattr(cli, "_run", fake_run)
+    monkeypatch.setenv("SNL_NLRHA_ONLY_RECORDS", "2")
+    monkeypatch.setenv("SNL_NLRHA_ONLY_PLACEMENTS", placement)
+    monkeypatch.setenv("SNL_NLRHA_COMPUTE_ONLY", "1")
+    assert cli.main(["run", job, "--only", "nlrha", "--no-criteria", "--parallel", "1", "--time-limit-s", "150",
+                     "--record-budget-s", "150"]) == 0
+    nl = next(c for c in seen if "nlrha" in c)
+    assert nl.count("--record-budget-s") == 1 and nl[nl.index("--record-budget-s") + 1] == "150.0"   # one flag; the time limit wins
+    got = {}
+    monkeypatch.setattr(NC, "cmd_run", lambda args: got.update(vars(args)))
+    NC.main(nl[nl.index("nlrha") + 1:])
+    assert got["only_placements"] == placement and got["only_records"] == "2" and got["compute_only"] is True

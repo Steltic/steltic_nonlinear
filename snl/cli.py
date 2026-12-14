@@ -259,10 +259,12 @@ def cmd_run(a):
             if getattr(a, "accidental_torsion", None): cmd += ["--accidental-torsion", a.accidental_torsion]   # B8
             if getattr(a, "max_records_per_event", None) is not None: cmd += ["--max-records-per-event", str(a.max_records_per_event)]  # B19 (0 = no limit)
             if os.environ.get("SNL_NLRHA_ONLY_RECORDS"): cmd += ["--only-records", os.environ["SNL_NLRHA_ONLY_RECORDS"]]   # offload tier 2: one shard of the suite
-            if os.environ.get("SNL_NLRHA_ONLY_PLACEMENTS"): cmd += ["--only-placements", os.environ["SNL_NLRHA_ONLY_PLACEMENTS"]]   # RF-29 fleet item
+            if os.environ.get("SNL_NLRHA_ONLY_PLACEMENTS"): cmd += ["--only-placements=" + os.environ["SNL_NLRHA_ONLY_PLACEMENTS"]]   # RF-29 fleet item; '=' form: "-X" is not an option
             if _env_on("SNL_NLRHA_COMPUTE_ONLY"): cmd += ["--compute-only"]                        # RF-29 fleet item: records only
             if os.environ.get("SNL_NLRHA_PLAN_ONLY"): cmd += ["--plan-only", os.environ["SNL_NLRHA_PLAN_ONLY"]]   # RF-29: the item list
-            if getattr(a, "time_limit_s", None) is not None: cmd += ["--record-budget-s", str(a.time_limit_s)]   # timelimit: per record
+            if getattr(a, "time_limit_s", None) is not None:                                       # timelimit: per record (wins, as before)
+                if "--record-budget-s" in cmd: cmd[cmd.index("--record-budget-s") + 1] = str(a.time_limit_s)   # one flag, not two
+                else: cmd += ["--record-budget-s", str(a.time_limit_s)]
         else:
             if not env.get("STELTIC_ENGINE_DIR"):
                 status["steps"][s] = dict(returncode=None, skipped="STELTIC_ENGINE_DIR / --steltic-engine not set (the DDM regenerates the load combinations with Steltic's design_pipeline)")

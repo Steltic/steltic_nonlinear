@@ -27,6 +27,7 @@ import math
 import os
 import pathlib
 import socket
+import subprocess
 import threading
 import time
 
@@ -319,7 +320,7 @@ class Allocator:
                 if held_now >= st.get("held_at_refusal", 0):
                     continue                                     # hard cap: retried only after a VM of the type was released
                 st.update(state="ok")
-            if st["state"] == "unavailable":
+            if st["state"] in ("unavailable", "prep_failed"):
                 continue
             if st["state"] == "retry_at" and now < st["at"]:
                 continue
@@ -337,6 +338,12 @@ class Allocator:
             if room <= 0:
                 return {}
         return out
+
+    def prep_failed(self, t, rec):
+        """A VM of type t was granted but could not be prepared: the type is not asked for again in this run (the
+        top-up never resets prep_failed)."""
+        with self.lock:
+            self.status[t] = {"state": "prep_failed", "since": S.utc_now(), "why": rec.get("error", "")[-200:]}
 
     def start(self):
         self.thread = threading.Thread(target=self._loop, name="fleet-allocator", daemon=True)
@@ -425,6 +432,8 @@ class Allocator:
                 rec["outcome"] = "failed"
         except C.ColabHung as ex:
             rec.update(rc=None, seconds=round(time.time() - t0, 1), outcome="hung", text=str(ex)[-300:])
+        except subprocess.TimeoutExpired as ex:                   # the wall-clock bound (--new-timeout-s)
+            rec.update(rc=None, seconds=round(time.time() - t0, 1), outcome="timed_out", text=("TimeoutExpired: %s" % ex)[-300:])
         except Exception as ex:                                   # noqa: BLE001
             rec.update(rc=None, seconds=round(time.time() - t0, 1), outcome="failed", text=("%s: %s" % (type(ex).__name__, ex))[-300:])
         self.attempts.append(rec)
@@ -445,7 +454,7 @@ class Allocator:
             else:
                 st.update(state="unavailable", why=rec["outcome"], since=S.utc_now())
             self.status[t] = st
-        if rec["outcome"] in ("hung", "timed_out"):
+        if rec["outcome"] in ("hung", "timed_out", "failed"):     # an unexplained end: was it assigned after all?
             self._late_assignment(cli, name, rec)
         if rec["outcome"] != "granted":
             with self.lock:
@@ -512,6 +521,8 @@ class Fleet:
         self.keep_for = set()             # item kinds still to come that need a VM after the queue empties (agg)
         self.events: list[dict] = []
         self.allocator: Allocator | None = None
+        self.prep_failures: list[dict] = []
+        self.fatal: str | None = None                         # the run cannot succeed (a deterministic prepare failure)
         self.t0 = time.time()
         self.po_folder = self.agg_folder = self.agg_tar = self.agg_uploaded = self.agg_failed = None
         self.po_after_agg = self.agg_po_included = False
@@ -543,12 +554,15 @@ class Fleet:
         with self.lock:
             self.vms[name] = vm
         o = self.opts
+        phase = "slot"
         try:
             self.slots.hold(name, job=self.job.name, shape_key=key, vcpu=vm.vcpu)
+            phase = "endpoint"
             vm.endpoint = cli.endpoint(name)
             self.reg.update(name, state="allocated", endpoint=vm.endpoint, shape=SHAPES[key]["label"], shape_key=key, vcpu=vm.vcpu)
             vm.report["timings"]["alloc_s"] = round(time.time() - vm.t_granted, 1)
             t = time.time()
+            phase = "bootstrap"
             boot = cli.exec_code(name, R.bootstrap_script(self.plan["pins"], self._constraints()), timeout=getattr(o, "bootstrap_timeout_s", 1800))
             vm.facts = R.parse_marker(boot.stdout, "VM_FACTS:") or {}
             vm.report.update(vm_facts=vm.facts, vm_freeze=R.parse_marker(boot.stdout, "VM_FREEZE:"), vm_code=R.parse_marker(boot.stdout, "VM_CODE:"))
@@ -557,6 +571,7 @@ class Fleet:
             vm.speed, vm.speed_basis, vm.speed_verified = speed_factor(key, vm.facts.get("cpu_model"))
             vm.report["timings"]["bootstrap_s"] = round(time.time() - t, 1)
             t = time.time()
+            phase = "upload"
             vm.report["upload"] = RN.upload_bundle(cli, name, self.tar_path, S.REMOTE_ROOT + "/job_bundle.tar.gz",
                                                    float(getattr(o, "upload_chunk_mb", RN.DEFAULT_UPLOAD_CHUNK_MB) or 0), self.echo)
             vm.report["timings"]["upload_s"] = round(time.time() - t, 1)
@@ -576,7 +591,30 @@ class Fleet:
             with self.lock:
                 vm.state = "failed"
             self.echo("[offload] fleet: %s could not be prepared (%s); stopping it" % (name, vm.report["error"][:200]))
+            self._prepare_failed(vm, key, phase, ex)
             self._stop_vm(vm)
+
+    def _prepare_failed(self, vm, key, phase, ex):
+        """Smoke finding (RF-29): a VM that cannot be prepared is not a refusal. A bootstrap that failed in a command
+        (pin fetch, pip install: CalledProcessError / non-zero exit status) fails the same way on every VM -> the run
+        stops (fatal). So does a second failure of the same phase and error class. The type is never asked for again
+        in this run (allocator state prep_failed)."""
+        if self.closed.is_set() or self.cancel.is_set():
+            return
+        text = "%s: %s" % (type(ex).__name__, ex)
+        rec = dict(vm=vm.name, type=key, phase=phase, error_class=type(ex).__name__, error=text[-600:], at=S.utc_now())
+        deterministic = phase == "bootstrap" and ("CalledProcessError" in text or "non-zero exit status" in text)
+        with self.lock:
+            self.prep_failures.append(rec)
+            same = [r for r in self.prep_failures if (r["phase"], r["error_class"]) == (phase, rec["error_class"])]
+            if self.fatal is None and (deterministic or len(same) >= 2):
+                self.fatal = ("%s could not be prepared (%s, %s)%s: %s" % (
+                    vm.name, phase, rec["error_class"],
+                    " -- a command in the VM bootstrap failed, which fails the same way on every VM" if deterministic
+                    else " -- %d VMs failed the same way" % len(same), text[-300:]))
+        self._event("prepare_failed", vm=vm.name, type=key, phase=phase, error_class=rec["error_class"], deterministic=deterministic)
+        if self.allocator is not None:
+            self.allocator.prep_failed(key, rec)
 
     def _constraints(self):
         return pathlib.Path(self.plan["constraints"]["path"]).read_text(encoding="utf-8")
@@ -858,7 +896,8 @@ class Fleet:
                    for vm in self.vms.values()]
             return dict(goal=self.goal, vms=vms, items={k: it.as_dict() for k, it in self.items.items()},
                         vcpu_peak=max([0] + [sum(v["vcpu"] for v in vms if v["state"] in ("ready",))]),
-                        events=self.events[-400:], allocator=self.allocator.summary() if self.allocator else None)
+                        events=self.events[-400:], allocator=self.allocator.summary() if self.allocator else None,
+                        prepare_failures=list(self.prep_failures), fatal=self.fatal)
 
     def counts(self) -> dict:
         with self.lock:

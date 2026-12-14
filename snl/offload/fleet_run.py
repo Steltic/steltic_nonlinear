@@ -91,6 +91,37 @@ def build_items(job, plan, nl_plan, other_steps, known) -> tuple[list, dict]:
     return items, info
 
 
+def _trap_termination() -> dict:
+    """SIGTERM (and SIGBREAK on Windows) become a cancel (KeyboardInterrupt), so the run's `finally` stops every VM and
+    writes offload_run_record.json. A hard kill (TerminateProcess, SIGKILL) cannot be caught: then
+    colab_offload/run_in_progress.json is the partial record, and `snl offload attach` / `recover` take over."""
+    import signal
+    old = {}
+    if threading.current_thread() is not threading.main_thread():
+        return old
+
+    def _raise(signum, frame):                                    # noqa: ARG001
+        raise KeyboardInterrupt("signal %s" % signum)
+    for name in ("SIGTERM", "SIGBREAK"):
+        sig = getattr(signal, name, None)
+        if sig is None:
+            continue
+        try:
+            old[sig] = signal.signal(sig, _raise)
+        except (ValueError, OSError):
+            pass
+    return old
+
+
+def _restore_signals(old: dict) -> None:
+    import signal
+    for sig, h in (old or {}).items():
+        try:
+            signal.signal(sig, h)
+        except (ValueError, OSError, TypeError):
+            pass
+
+
 def run_fleet(job, opts, client_factory, echo, goal_info, base_plan) -> int:
     from . import runner as RN
     from .. import workflow as WF
@@ -134,6 +165,7 @@ def run_fleet(job, opts, client_factory, echo, goal_info, base_plan) -> int:
     S.write_json(RN._progress_path(job), progress)
     t0 = time.time()
     status, rc, warnings = "complete", RN.RC_OK, []
+    old_sig = _trap_termination()                                 # smoke finding: a SIGTERM / Ctrl-Break still writes the record
     fleet = alloc = None
     merged = {"po": None, "agg": None}
     try:
@@ -183,7 +215,9 @@ def run_fleet(job, opts, client_factory, echo, goal_info, base_plan) -> int:
         _loop(job, plan, fleet, alloc, rf12, merged, warnings, echo, opts, tar_path)
         counts = fleet.counts()
         failed = [it.id for it in fleet.items.values() if it.state == "failed"]
-        if failed or counts.get("pending") or counts.get("running"):
+        if fleet.fatal:
+            status, rc = "failed", RN.RC_ERROR
+        elif failed or counts.get("pending") or counts.get("running"):
             status, rc = "incomplete", RN.RC_INCOMPLETE
             warnings.append("fleet run INCOMPLETE: item(s) %s did not finish (failed twice, or no VM could run them); "
                             "every finished record is merged in nlrha/records -- a re-run of the same command runs only the rest"
@@ -197,6 +231,7 @@ def run_fleet(job, opts, client_factory, echo, goal_info, base_plan) -> int:
         status, rc = "failed", RN.RC_ERROR
         warnings.append("%s: %s" % (type(ex).__name__, ex))
     finally:
+        _restore_signals(old_sig)
         if fleet is not None:
             fleet.closed.set()
         if alloc is not None:
@@ -219,7 +254,8 @@ def run_fleet(job, opts, client_factory, echo, goal_info, base_plan) -> int:
             "fleet": dict(target_workers=progress.get("target_workers"), items_info=progress.get("items_info"),
                           vms=[{k: v for k, v in vm.items() if k != "report"} for vm in snap.get("vms", [])],
                           vcpu_granted=sum(v["vcpu"] for v in snap.get("vms", [])), cu_estimate=cu,
-                          allocator=snap.get("allocator"), items=snap.get("items"), events=snap.get("events")),
+                          allocator=snap.get("allocator"), items=snap.get("items"), events=snap.get("events"),
+                          prepare_failures=snap.get("prepare_failures") or [], fatal=snap.get("fatal")),
             "slices": slices, "stop_confirmed_all": not unconfirmed, "warnings": warnings, "rf12": rf12,
             "merged": {k: (len(v) if isinstance(v, list) else v) for k, v in merged.items()},
             "left_running": [], "attached": adopt,
@@ -410,7 +446,12 @@ def _loop(job, plan, fleet, alloc, rf12, merged, warnings, echo, opts, tar_path)
     deadline_idle = 60.0 * float(getattr(opts, "alloc_wait_min", RN.DEFAULT_ALLOC_WAIT_MIN) or RN.DEFAULT_ALLOC_WAIT_MIN)
     t_no_vm = None
     decided = False
+    announced = None
     while not fleet.cancel.is_set():
+        if fleet.fatal:                                           # smoke finding: a failed prepare that will not heal
+            warnings.append("fleet stopped: " + fleet.fatal)
+            echo("[offload] fleet: STOPPING -- %s" % fleet.fatal)
+            break
         fleet.dispatch()
         fleet.poll()
         nl = [it for it in fleet.items.values() if it.kind == "nlrha"]
@@ -464,12 +505,22 @@ def _loop(job, plan, fleet, alloc, rf12, merged, warnings, echo, opts, tar_path)
             infl = len(alloc.inflight)
         if not usable and not infl and alloc.initial_done.is_set():
             t_no_vm = t_no_vm or time.time()
+            askable = [t for t, st in alloc.status.items() if st.get("state") != "prep_failed" and int(alloc.type_caps.get(t, 1)) != 0]
+            if not askable:
+                warnings.append("no machine type is left to ask for (every allowed type failed to prepare): %s"
+                                % ", ".join("%s %s" % (t, st["state"]) for t, st in alloc.status.items()))
+                break
+            if announced != "no_vm":                              # never silent while waiting with no VM
+                announced = "no_vm"
+                echo("[offload] fleet: no VM at the moment; the top-up asks again every %.0f s (types: %s); the run gives up "
+                     "after %.0f min without a VM" % (alloc.topup_s, ", ".join("%s %s" % (t, st["state"]) for t, st in alloc.status.items()),
+                                                       deadline_idle / 60))
             if time.time() - t_no_vm > deadline_idle:
                 warnings.append("no VM could be allocated for %.0f min (every type refused, unavailable or hung; see the allocation "
                                 "attempts in the run record)" % (deadline_idle / 60))
                 break
         else:
-            t_no_vm = None
+            t_no_vm, announced = None, None
         fleet.release_idle(keep_one=agg.state in ("blocked", "pending"))
         if fleet.cancel.wait(poll_s):
             break
