@@ -1442,3 +1442,68 @@ leaving the `with Pool()` block terminates the workers, so the buffered output o
   - A real spawn pool with stdout redirected to a file loses a worker line without the fix and keeps all 8 with it.
   - The format of the parent line, including a malformed result.
   - The flushes are present.
+
+## RF-A NSP concurrent with the NLRHA, push directions in parallel (user decision 2026-12-14)
+
+The user asked for the pushover to run alongside the NLRHA. On Ex8 the four push directions in series took about 4 h,
+longer than the NLRHA window.
+
+- `snl/cli.py` (`snl run`, default `--nsp-mode concurrent`):
+  - The RF-12 pre-check still runs first and is disclosed.
+  - The pushover then starts in the background (`_start` / `_finish`, process tree; console in
+    `snl_run_pushover.log`) and runs while the NLRHA runs.
+  - After the NLRHA, `workflow.rf12_discard` decides. On NOT ACCEPTABLE the NSP result is discarded, "run concurrently,
+    discarded: NLRHA failed (RF-12)" (`steps.pushover.superseded.discarded`), and a push still running is stopped. On
+    ACCEPTABLE, or an NLRHA that did not finish, the NSP keeps its verdict.
+  - `--nsp-mode sequential` keeps the RF-12 order.
+  - `--nsp-workers` (default 4) sets the push directions run at once. `workflow.worker_split` keeps the NLRHA pool at
+    `--parallel` when both fit in the CPU count, else gives it the CPU count minus the NSP workers (8 vCPUs: 4 + 4).
+- `pushover/cli.py`: `run_directions(workers=N)` pushes the directions in parallel, one spawn process each
+  (`_one_direction`: model, push, torsion, per-direction results). Results are written as they arrive, in `--dirs`
+  order. New option `--direction-workers` (default one per direction).
+- `snl/compare.py`: a discarded NSP is shown as "discarded" and never used (`snl report` keeps it).
+- `snl/offload/runner.py`:
+  - tier 2 starts the `po` VM with the shards (`rf12.mode = concurrent`, from the pass-through `--nsp-mode`) and
+    discards the NSP after the aggregation on NOT ACCEPTABLE (job `snl_run.json` + local sheet rebuild);
+  - the aggregation bundle is read back from the uploaded bundle (`bundle_members`). Before this, a `po` VM that
+    finished first and merged its DDM block into `design/calc_package.json` made the aggregation staging refuse
+    ("changed after the bundle was planned").
+- Tests: `tests/test_rf_a_nsp_concurrent.py` (11 functions, 12 cases), covering:
+  - the worker split;
+  - the discard rule;
+  - concurrent start, and the NSP kept on a pass;
+  - the NSP discarded and stopped on a fail, and kept by `snl report`;
+  - sequential mode;
+  - a real background start and stop;
+  - directions in separate processes that overlap, with the same curves as the serial run;
+  - the CLI default;
+  - tier 2: `po` allocated before `agg`, discard with the pre-check significant and not significant, the NSP kept on a
+    pass with the DDM merged.
+  - The RF-12 / RF-21 / RF-5 order tests now pass `--nsp-mode sequential`.
+
+## RF-B NSP plateau-accepted maximum (user request 2026-12-14)
+
+On Ex8 loop 3 the +X push spent about 37 of its 64 min halving the step at the peak (V/Vmax 0.999-1.000) and gained
+0.01 in of roof displacement.
+
+- `pushover/nonlinear_model.py`: `plateau_settings`, `initial_stiffness_K0` and `plateau_check`.
+  - Once V >= 0.98 Vmax and the secant tangent over the last >= 3 converged steps (and >= dU0) is <= 10 % K0, a stalled
+    push stops after 3 consecutive halvings.
+  - The maximum is accepted and recorded in `run["plateau"]` and the stop reason.
+  - The B11 rule elsewhere, the tail ladder, the time limit and every shortfall rule are unchanged.
+  - 10 % rather than the proposed 5 %: all four Ex8 loop 3 pushes stalled on a 7.5-9 % K0 hardening tangent, where 5 %
+    would never have fired.
+- `pushover/postprocess.py`:
+  - `target_shortfall` words a plateau stop before delta_t as such (numerical, NOT EVALUATED, never extrapolated);
+  - `nsp_target` adds `plateau` and `plateau_note`, which say whether the stop falls short of the required 1.5 delta_t.
+- `pushover/cli.py` and `pushover/report_supplement.py`: a console line, `directions.<d>.plateau` in the package, and
+  the settings item in the report.
+- Tests: `tests/test_rf_b_plateau.py` (10), covering:
+  - a plateauing stall stops at the 4th consecutive halving (more than 3), and the same stall without the rule at the 9th;
+  - a still-rising curve (elastic and early post-yield) is not cut short;
+  - an unstalled push is unchanged;
+  - synthetic curves: the 10 % / 5 % calibration, rising, softening past the peak, just past the peak;
+  - the window against round-off;
+  - settings validation;
+  - the plain shortfall statement;
+  - the report and package disclosure.

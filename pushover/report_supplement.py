@@ -487,6 +487,7 @@ def write(outdir, pkg, prm, runs, results, gravity_table, hinge_stats, elapsed_s
                                    acceptance={k: {kk: vv for kk, vv in a.items()} for k, a in R["acc"].items()},
                                    strength_loss_events=_sle_json(R.get("strength_loss")),
                                    axis=run.get("axis", d[:1]), sense=run.get("sense", 1), halvings=run.get("halvings"),   # B8 / B11
+                                   plateau=run.get("plateau"),                                                            # RF-B
                                    torsion=run.get("torsion"))
         with open(os.path.join(outdir, "curve_%s.csv" % d), "w") as f:
             f.write("roof_disp_in,base_shear_kip\n" + "\n".join("%.5f,%.3f" % (u, V) for u, V in zip(run["rec"]["u"], run["rec"]["V"])))
@@ -577,12 +578,16 @@ def _settings_item(prm, runs):
           (", the pre-fix total-count rule would have stopped at u = %.2f in" % r["halvings"]["legacy_stop_u_in"]) if (r.get("halvings") or {}).get("legacy_stop_u_in") is not None else "")
           for d, r in runs.items()]
     tb = prm.get("_time_limit_s", "—")
+    pls = [(d, r.get("plateau") or {}) for d, r in runs.items()]
+    rule = next((p.get("settings", {}).get("rule") for d, p in pls if p.get("settings")), None)
+    acc = ["%s: %s" % (d, p.get("text")) for d, p in pls if p.get("accepted")]
+    pl_txt = (" Plateau acceptance (RF-B): %s. %s" % (rule, ("Applied — " + "; ".join(acc) + ".") if acc else "Not triggered in any direction.")) if rule else ""
     return ("Procedure settings actually used: %s; tail strategies %s (%s); time limit per push direction %s (%s). Solver step halving: %s (stop after more than %s "
             "consecutive halvings)."
             % ("; ".join("%s = %s (%s)" % (k, v, how) for k, v, how in used) or "—", prm.get("_tail_strategies", "—"),
                prm.get("_tail_source", "—"), ("none" if tb is None else ("%s s" % tb if tb != "—" else tb)),
                prm.get("_time_limit_source", "—"), "; ".join(hv) or "—",
-               next(iter(((r.get("halvings") or {}).get("max_consecutive") for r in runs.values())), 8)))
+               next(iter(((r.get("halvings") or {}).get("max_consecutive") for r in runs.values())), 8))) + pl_txt
 
 
 # C1-21 (grounded: plan c1-SNL-001b q48, ASCE 41-23 Table 2-5 and its footnote): only the STRUCTURAL levels are evaluated

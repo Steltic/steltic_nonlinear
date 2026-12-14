@@ -13,6 +13,15 @@ either direction) the NSP is not permitted alone, so the NLRHA runs first; when 
 is not run for this design ("not run, superseded by the NLRHA failure"). When the NLRHA passes, or the pre-check
 says not significant or cannot be evaluated, the NSP runs as before (RF-5 still applies to it).
 
+RF-12 concurrent (user decision 2026-12-14, the default since then; `snl run --nsp-mode sequential` keeps the order
+above). The NSP starts at the same time as the NLRHA, its four push directions in parallel (one worker each), so it
+finishes inside the NLRHA window instead of after it. The pre-check still runs first and is disclosed. When the NLRHA
+verdict is NOT ACCEPTABLE the NSP result is discarded -- "run concurrently, discarded: NLRHA failed (RF-12)" -- and is
+never used as a pass (a push still running then is stopped). When the NLRHA passes, or did not finish cleanly, the NSP
+keeps its own verdict (RF-5 still applies to it). On a shared machine the NSP takes `nsp_workers` cores (default 4)
+and the NLRHA pool keeps --parallel only when both fit in the CPU count; otherwise it gets the CPU count minus the NSP
+workers (an 8-vCPU VM: 4 + 4).
+
 "Did not complete" = the pushover step returned an error, wrote no pushover_package.json, left a direction pending,
 or stopped before the target displacement at the time limit / as stuck (stopped_before_target, time_limit). A
 completed NSP keeps its own verdict (a completed NSP that fails is a failure, not superseded).
@@ -24,6 +33,9 @@ import os
 
 SUPERSEDED_TEXT = "not completed, superseded by the NLRHA failure"
 SKIPPED_TEXT = "not run, superseded by the NLRHA failure"         # RF-12
+DISCARDED_TEXT = "run concurrently, discarded: NLRHA failed (RF-12)"   # RF-12 concurrent (2026-12-14)
+NSP_DIRECTIONS = 4                                                   # X, X-, Y, Y- (ASCE 41-23 7.4.3.2.1 both senses)
+DEFAULT_NSP_WORKERS = 4
 HM_LIMIT = 1.30
 NOT_ALONE = ("permitted_with_LDP", "not_permitted")
 
@@ -139,3 +151,45 @@ def rf12_skip(job, pre, nl_step, nl=None):
                 why="higher modes significant (max storey-shear ratio %s > %.2f, ASCE 41-23 7.3.2.1): the NSP is not permitted alone "
                     "and the governing NLRHA is NOT ACCEPTABLE. The NSP is not run for this design and runs on the next design."
                     % (("%.2f" % r) if isinstance(r, (int, float)) else "?", HM_LIMIT))
+
+
+def worker_split(parallel, cpu_count=None, nsp_workers=None, n_dirs=NSP_DIRECTIONS, concurrent=True) -> dict:
+    """RF-12 concurrent: cores for the NSP push directions and for the NLRHA record pool. Concurrent on one machine: the
+    NSP takes min(n_dirs, nsp_workers or 4); the NLRHA keeps `parallel` when parallel + NSP <= CPU count, else gets the CPU
+    count minus the NSP workers (never below 1). NSP alone: min(n_dirs, nsp_workers or 4, parallel) directions at once."""
+    parallel = max(1, int(parallel or 1))
+    cpu = int(cpu_count or os.cpu_count() or parallel)
+    want = max(1, min(int(n_dirs), int(nsp_workers or DEFAULT_NSP_WORKERS)))
+    if not concurrent:
+        nw = max(1, min(want, parallel))
+        return dict(concurrent=False, nsp_workers=nw, nlrha_parallel=parallel, cpu_count=cpu,
+                    basis="NSP alone: %d push direction(s) at once (min of %d directions, --nsp-workers %d, --parallel %d)" % (nw, n_dirs, want, parallel))
+    if parallel + want <= cpu:
+        nl = parallel
+        why = "--parallel %d + %d NSP workers <= %d CPUs: the NLRHA pool keeps --parallel" % (parallel, want, cpu)
+    else:
+        nl = max(1, min(parallel, cpu - want))
+        why = ("--parallel %d + %d NSP workers > %d CPUs: the NLRHA pool gets %d while the NSP runs beside it (NSP workers do not "
+               "starve it)" % (parallel, want, cpu, nl))
+    return dict(concurrent=True, nsp_workers=want, nlrha_parallel=nl, cpu_count=cpu,
+                basis="NSP concurrent with the NLRHA: %d push direction(s) in parallel, NLRHA pool %d; %s" % (want, nl, why))
+
+
+def rf12_discard(job, pre, nl_step, nl=None):
+    """RF-12 concurrent: dict(discard=True, text, why, rule) when the concurrently run NSP is discarded (the NLRHA verdict
+    is NOT ACCEPTABLE), else dict(discard=False, why). Applies whatever the pre-check found (user decision 2026-12-14)."""
+    hm = (pre or {}).get("status") or "not checked"
+    if not nl_step or nl_step.get("returncode") != 0:
+        return dict(discard=False, why="NLRHA step did not finish cleanly (rc %s): the concurrently run NSP keeps its own verdict"
+                                       % (nl_step or {}).get("returncode"))
+    if nl is None:
+        from . import compare as _C
+        nl, _ = _C.nlrha_of_record(job)
+    failed, st = nlrha_failed(nl)
+    if not failed:
+        return dict(discard=False, why="NLRHA verdict %s: the concurrently run NSP keeps its own verdict" % (st or "not available"))
+    r = (pre or {}).get("max_ratio")
+    return dict(discard=True, text=DISCARDED_TEXT, rule="RF-12",
+                why=("the NSP ran concurrently with the NLRHA (user decision 2026-12-14) and the NLRHA verdict is NOT ACCEPTABLE: the NSP "
+                     "result is discarded and never used as a pass; it runs again on the next design. Pre-check: higher modes %s%s."
+                     % (hm, (" (max storey-shear ratio %.2f, limit %.2f)" % (r, HM_LIMIT)) if isinstance(r, (int, float)) else "")))

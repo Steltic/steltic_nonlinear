@@ -1999,6 +1999,69 @@ PUSH_MIN_STEP_FRACTION = 2.0 ** -16   # B11: absolute floor on the step, dU0 / 6
 LEGACY_TOTAL_HALVINGS = 8             # B11: the pre-fix rule stopped at the 9th halving counted over the WHOLE push
 
 
+# RF-B (user request 2026-12-14): plateau-accepted maximum. Ex8 loop 3 +X spent ~37 of its 64 min halving the step at
+# the peak (u 24.30 -> 24.31 in, V/Vmax 0.999-1.000) and gained nothing. Once the curve is at its maximum, a stalled
+# solver is given at most PLATEAU_MAX_HALVINGS consecutive halvings, then the push stops and the maximum is accepted
+# (disclosed; the descending-branch ladder and every shortfall rule are unchanged; nothing is extrapolated).
+# Values: Admin proposed 5 % K0; 10 % K0 is used because all four Ex8 loop 3 pushes stalled on a hardening tangent of
+# 7.5-9 % K0 at V/Vmax >= 0.998 (the IMK hardening up to the capping point, where the solver stops), so 5 % would never
+# have fired there. The slope window reaches back at least PLATEAU_MIN_STEPS converged steps AND at least one nominal
+# step dU0, because three tiny steps after a halving gave slopes of -259 % to +61 % K0 (round-off noise) on that curve.
+PLATEAU_V_FRAC = 0.98            # V >= 0.98 Vmax
+PLATEAU_SLOPE_FRAC_K0 = 0.10     # secant tangent <= 10 % of the initial elastic stiffness K0
+PLATEAU_MIN_STEPS = 3            # over the last >= 3 converged steps (and >= dU0 of roof displacement)
+PLATEAU_MAX_HALVINGS = 3         # at most 3 consecutive halvings on the plateau, then stop and accept the maximum
+
+
+def plateau_settings(prm) -> dict:
+    """RF-B: numerics.push_plateau (default true), push_plateau_v_frac, push_plateau_slope_frac_k0, push_plateau_steps,
+    push_plateau_max_halvings -- validated, never silently ignored."""
+    num = (prm or {}).get("numerics") or {}
+    cfg = dict(on=bool(num.get("push_plateau", True)), v_frac=float(num.get("push_plateau_v_frac", PLATEAU_V_FRAC)),
+               slope_frac_k0=float(num.get("push_plateau_slope_frac_k0", PLATEAU_SLOPE_FRAC_K0)),
+               steps=int(num.get("push_plateau_steps", PLATEAU_MIN_STEPS)), max_halvings=int(num.get("push_plateau_max_halvings", PLATEAU_MAX_HALVINGS)))
+    if not (0.5 <= cfg["v_frac"] <= 1.0):
+        raise ValueError("numerics.push_plateau_v_frac must be within 0.5-1.0, not %r" % cfg["v_frac"])
+    if not (0.0 <= cfg["slope_frac_k0"] < 1.0):
+        raise ValueError("numerics.push_plateau_slope_frac_k0 must be within 0-1, not %r" % cfg["slope_frac_k0"])
+    if cfg["steps"] < 1 or cfg["max_halvings"] < 0:
+        raise ValueError("numerics.push_plateau_steps must be >= 1 and push_plateau_max_halvings >= 0")
+    cfg["rule"] = ("plateau-accepted maximum: V >= %.2f Vmax and secant tangent <= %.0f%% K0 over the last >= %d converged steps "
+                   "(and >= one nominal step dU0); at most %d consecutive step halvings there, then the push stops"
+                   % (cfg["v_frac"], 100 * cfg["slope_frac_k0"], cfg["steps"], cfg["max_halvings"]))
+    return cfg
+
+
+def initial_stiffness_K0(u, V):
+    """RF-B: K0 = slope of the first converged push step from the gravity state (elastic), or None."""
+    if len(u) < 2 or u[1] - u[0] <= 0:
+        return None
+    return (V[1] - V[0]) / (u[1] - u[0])
+
+
+def plateau_check(u, V, Vmax, K0, dU0, cfg):
+    """RF-B: the plateau measurements at the last converged point, or None when the curve is not on its plateau
+    (still rising faster than the cutoff, below v_frac * Vmax -- e.g. a softening branch past the peak -- or too few
+    points). Pure function of the recorded curve."""
+    n = len(u)
+    if not cfg.get("on") or not K0 or K0 <= 0 or Vmax <= 0 or n < cfg["steps"] + 1:
+        return None
+    if V[-1] < cfg["v_frac"] * Vmax:
+        return None
+    j = n - 1 - cfg["steps"]
+    while j > 0 and u[-1] - u[j] < dU0:
+        j -= 1
+    du = u[-1] - u[j]
+    if du <= 0:
+        return None
+    slope = (V[-1] - V[j]) / du
+    if slope > cfg["slope_frac_k0"] * K0:
+        return None
+    return dict(u_in=round(float(u[-1]), 5), V_kip=round(float(V[-1]), 3), Vmax_kip=round(float(Vmax), 3), V_over_Vmax=round(float(V[-1] / Vmax), 5),
+                slope_kip_per_in=round(float(slope), 3), K0_kip_per_in=round(float(K0), 3), slope_over_K0=round(float(slope / K0), 5),
+                window_steps=n - 1 - j, window_u_in=round(float(du), 5))
+
+
 def parse_direction(direction):
     """B8: push label -> (axis 'X'|'Y', sense +1|-1). 'X', 'X+', '+X' -> ('X', 1); 'X-', '-X' -> ('X', -1).
     ASCE 41-23 7.4.3.2.1 (grounded: plan nlfix-nsp-001 q20r1) requires the seismic forces in both the positive and the
@@ -2102,6 +2165,8 @@ def pushover(pkg, hinges, direction, loads, prm, max_roof_drift=0.08, dU0=None, 
     stop_reason = "reached max roof drift %.1f%% of H" % (100 * max_roof_drift)
     guard = _Guard(t_entry, time_limit(prm), stall_window(prm), STALL_MIN_ADVANCE_FRAC * dU0)     # timelimit
     guard.seen(rec["u"][-1])
+    plat_cfg = plateau_settings(prm)                            # RF-B
+    plateau = dict(accepted=False, settings={k: v for k, v in plat_cfg.items()})
     while rec["u"][-1] < umax * (1.0 - 1e-6):                  # relative tolerance: a step landing on the cap within round-off stops there
         if guard.stop(rec["u"][-1]):                             # timelimit: the state reached is the result
             stop_reason = guard.text
@@ -2113,6 +2178,17 @@ def pushover(pkg, hinges, direction, loads, prm, max_roof_drift=0.08, dU0=None, 
                 halv["legacy_stop_u_in"] = rec["u"][-1]
             progress("push", step, rec["u"][-1], rec["V"][-1], Vmax, "not converged: step halved (%d in a row, %d in total), dU %.3g in"
                      % (halv["consecutive"], halv["total"], dU))
+            if plat_cfg["on"] and halv["consecutive"] > plat_cfg["max_halvings"]:     # RF-B: stalled at the maximum
+                pl = plateau_check(rec["u"], rec["V"], Vmax, initial_stiffness_K0(rec["u"], rec["V"]), dU0, plat_cfg)
+                if pl is not None:
+                    plateau.update(pl, accepted=True, halvings_at_stop=halv["consecutive"], elapsed_s=round(time.time() - t_entry, 1),
+                                   text=("plateau-accepted maximum (slope %.1f%% K0 <= %.0f%% K0 over the last %d converged steps, %.3f in; "
+                                         "V/Vmax %.3f): stopped after %d consecutive step halvings at roof u = %.2f in"
+                                         % (100 * pl["slope_over_K0"], 100 * plat_cfg["slope_frac_k0"], pl["window_steps"], pl["window_u_in"],
+                                            pl["V_over_Vmax"], halv["consecutive"], pl["u_in"])))
+                    stop_reason = ("solver non-convergence at roof u=%.2f in (after %d consecutive step halvings, %d in total); %s"
+                                   % (rec["u"][-1], halv["consecutive"], halv["total"], plateau["text"]))
+                    break
             if halv["consecutive"] > max_consec or halv["total"] > max_total or dU < dU_floor * (1.0 - 1e-9):
                 why = ("total halvings above the %d runaway cap" % max_total) if halv["total"] > max_total else \
                       ("step below dU0/65536" if dU < dU_floor * (1.0 - 1e-9) else "consecutive limit %d" % max_consec)
@@ -2172,7 +2248,7 @@ def pushover(pkg, hinges, direction, loads, prm, max_roof_drift=0.08, dU0=None, 
     ops.wipeAnalysis()
     if verbose:
         print("[pushover %s] done: %d steps, roof u %.2f in, elapsed %s" % (direction, len(rec["u"]) - 1, rec["u"][-1], progress.elapsed()), flush=True)
-    return dict(direction=direction, axis=axis, sense=sgn, halvings=halv, col_fc_meta=col_meta, H=H, col_tags=cols, tail=tail, elapsed_s=round(time.time() - progress.t0, 1),
+    return dict(direction=direction, axis=axis, sense=sgn, halvings=halv, plateau=plateau, col_fc_meta=col_meta, H=H, col_tags=cols, tail=tail, elapsed_s=round(time.time() - progress.t0, 1),
                 gravity_table_QG=[r["QG_kip"] for r in (gravity_table or [])], heights=[lv[0][1]] + [lv[i][1] - lv[i - 1][1] for i in range(1, len(lv))],
                 pattern=pat, rec=rec, hinge_tags=hz, stop_reason=stop_reason, Vmax=Vmax, roof_node=roof,
                 n_moment_frame_members=moment_frame_members(pkg), monitored=kinds, analysis_objects=dict(an.issued),

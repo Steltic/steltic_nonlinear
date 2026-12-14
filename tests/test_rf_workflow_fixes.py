@@ -199,7 +199,7 @@ def test_nsp_failure_never_skips_the_nlrha_and_superseded_is_recorded(tmp_path, 
         return dict(returncode=0, seconds=0, log=log)
     monkeypatch.setattr(cli, "_run", fake_run)
     monkeypatch.setattr("snl.compare.build", lambda job, **k: "skipped")
-    rc = cli.main(["run", job, "--only", "pushover", "nlrha", "--no-criteria"])
+    rc = cli.main(["run", job, "--only", "pushover", "nlrha", "--no-criteria", "--nsp-mode", "sequential"])     # RF-5 in the sequential order (RF-12 concurrent: tests/test_rf_a_nsp_concurrent.py)
     st = json.load(open(os.path.join(job, "snl_run.json")))
     assert order == ["pushover", "nlrha"]
     assert st["steps"]["pushover"]["superseded"]["text"] == "not completed, superseded by the NLRHA failure"

@@ -234,9 +234,9 @@ def build(job, out_name="four_analyses.html", title=None, not_evaluated=None, su
     if superseded is None:                                         # `snl report`: the RF-12 decision of the last snl run
         _sp = ((((_load_json(os.path.join(job, "snl_run.json")) or {}).get("steps") or {}).get("pushover") or {}).get("superseded") or {})
         if _sp.get("rule") == "RF-12":
-            superseded = dict(superseded=True, skipped=True, **_sp)
-    if superseded and superseded.get("skipped"):                   # RF-12: the NSP was not run -- never show an older package
-        po = None
+            superseded = dict(dict(superseded=True, skipped=not _sp.get("discarded")), **_sp)
+    if superseded and (superseded.get("skipped") or superseded.get("discarded")):   # RF-12: not run / run concurrently and discarded --
+        po = None                                                                    # never shown, never used as a pass
     if po:
         _PF.augment_package(po)                                  # DC / LtdS limits for packages written before them
     nl, nl_stage = nlrha_of_record(job)                             # B6: the mesh-ladder analysis of record, when there is one
@@ -348,6 +348,8 @@ def build(job, out_name="four_analyses.html", title=None, not_evaluated=None, su
         po_vl = superseded["text"] + ((" · " + po_vl) if po_vl else "")
         if superseded.get("skipped"):
             po_v, po_foot = "not run", ""
+        elif superseded.get("discarded"):                          # RF-12 concurrent: the NSP ran, its result is not used
+            po_v, po_foot = "discarded", ""
         po_foot = "<b>NSP %s</b> (workflow rule %s): %s " % (html.escape(superseded["text"]), html.escape(superseded.get("rule") or "RF-5"),
                                                             html.escape(superseded["why"])) + po_foot
         summary["pushover"] = dict(summary.get("pushover") or {}, status=superseded["text"], superseded=dict(superseded))

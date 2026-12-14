@@ -84,6 +84,40 @@ def _run(cmd, log, env=None, cwd=None):
     return out
 
 
+def _start(cmd, log, env=None, cwd=None):
+    """RF-12 concurrent: start a step in the background with its own console log; _finish collects it."""
+    from .offload import colab as _CO                               # kill_tree / process-group start (also used for colab)
+    print(">>", " ".join(cmd), "(concurrent; console in %s)" % os.path.basename(log), flush=True)
+    lf = open(log, "a", encoding="utf-8")
+    lf.write("\n$ " + " ".join(cmd) + "\n"); lf.flush()
+    p = subprocess.Popen(cmd, stdout=lf, stderr=subprocess.STDOUT, env=env, cwd=cwd, **_CO._tree_kw())
+    return dict(proc=p, lf=lf, log=log, start=lf.tell(), t0=time.time(), cmd=cmd)
+
+
+def _finish(h, stop=False):
+    """Wait for (or, stop=True, stop) a step started by _start; the same result dict as _run (+ stopped)."""
+    from .offload import colab as _CO
+    p = h["proc"]
+    stopped = False
+    if stop and p.poll() is None:
+        _CO.kill_tree(p)
+        stopped = True
+    rc = p.wait()
+    h["lf"].close()
+    out = dict(returncode=None if stopped else rc, seconds=round(time.time() - h["t0"]), log=h["log"])
+    if stopped:
+        out["stopped"] = "stopped while running (its result was going to be discarded)"
+    elif rc != 0:
+        try:
+            with open(h["log"], encoding="utf-8", errors="replace") as lf:
+                lf.seek(h["start"]); why = _not_evaluated(lf.read())
+        except OSError:
+            why = None
+        if why:
+            out["not_evaluated"] = why
+    return out
+
+
 def cmd_run(a):
     job = _unpack(a.package, a.out)
     from pushover import user_designed as UD                      # user-designed building (HR build-only mode)
@@ -163,19 +197,37 @@ def cmd_run(a):
         return cmd
     from . import workflow as _WF
     pre = None
+    # RF-12 concurrent (user decision 2026-12-14): the NSP runs at the same time as the NLRHA unless --nsp-mode sequential
+    concurrent = (getattr(a, "nsp_mode", "concurrent") == "concurrent" and "pushover" in steps and "nlrha" in steps
+                  and not os.environ.get("SNL_NLRHA_ONLY_RECORDS") and not getattr(a, "aggregate_only", False))
+    split = _WF.worker_split(a.parallel, nsp_workers=getattr(a, "nsp_workers", None), concurrent=concurrent)
+    if "pushover" in steps:
+        status["nsp_workers"] = split
     if "pushover" in steps and "nlrha" in steps and not os.environ.get("SNL_NLRHA_ONLY_RECORDS"):
         pre = _nsp_precheck(job, _po_cmd() + ["--precheck"], log, env)           # RF-12: order the NSP and the NLRHA
         status["nsp_precheck_rf12"] = pre
-        steps = _WF.rf12_order(steps, pre)
-        print(">> RF-12 pre-check: higher modes %s -> step order %s" % (pre.get("status"), " -> ".join(steps)), flush=True)
+        if concurrent:
+            status["rf12"] = dict(mode="concurrent", split=split)
+            print(">> RF-12 pre-check: higher modes %s -> NSP CONCURRENT with the NLRHA (user decision 2026-12-14; discarded if the NLRHA "
+                  "fails). %s" % (pre.get("status"), split["basis"]), flush=True)
+        else:
+            steps = _WF.rf12_order(steps, pre)
+            print(">> RF-12 pre-check: higher modes %s -> step order %s" % (pre.get("status"), " -> ".join(steps)), flush=True)
     if getattr(a, "rf12_precheck_only", None):                     # RF-21: `snl offload run` orders its VMs with this
         out = pre or dict(status="not_applicable", nlrha_first=False,
                           reason="the pre-check needs both the pushover and the NLRHA in the steps")
         with open(a.rf12_precheck_only, "w", encoding="utf-8") as f:
-            json.dump(dict(out, order=steps), f, indent=1, default=str)
+            json.dump(dict(out, order=_WF.rf12_order(steps, pre), nsp_mode="concurrent" if concurrent else "sequential"), f, indent=1, default=str)
         print(">> RF-21: pre-check only, written to %s (no step run)" % a.rf12_precheck_only, flush=True)
         return 0
+    po_bg = None
+    if concurrent:                                                 # RF-12 concurrent: the NSP starts with the NLRHA
+        po_bg = _start(_po_cmd() + ["--direction-workers", str(split["nsp_workers"])], os.path.join(job, "snl_run_pushover.log"), env=env)
+        with open(log, "a", encoding="utf-8") as lf:
+            lf.write("\n[RF-12 concurrent] pushover started beside the NLRHA; its console is in snl_run_pushover.log (%s)\n" % split["basis"])
     for s in steps:
+        if s == "pushover" and concurrent:
+            continue                                               # started above; collected right after the NLRHA
         if s == "pushover":
             if pre and pre.get("nlrha_first"):
                 sk = _WF.rf12_skip(job, pre, status["steps"].get("nlrha"))
@@ -184,9 +236,9 @@ def cmd_run(a):
                     status["steps"]["pushover"] = dict(returncode=None, seconds=0, skipped=sk["text"], superseded=dict(text=sk["text"], why=sk["why"], rule="RF-12"))
                     print("   pushover -> %s: %s" % (sk["text"].upper(), sk["why"]), flush=True)
                     continue
-            cmd = _po_cmd()
+            cmd = _po_cmd() + ["--direction-workers", str(split["nsp_workers"])]
         elif s == "nlrha":
-            cmd = [py, "-m", "nlrha", "run", job, "--parallel", str(a.parallel), "--dt", str(a.dt), "--integrator", a.integrator, "--n", str(a.n_records)] + site + params
+            cmd = [py, "-m", "nlrha", "run", job, "--parallel", str(split["nlrha_parallel"] if concurrent else a.parallel), "--dt", str(a.dt), "--integrator", a.integrator, "--n", str(a.n_records)] + site + params
             if a.records_set: cmd += ["--records-set"] + list(a.records_set)
             if a.target: cmd += ["--target", a.target]
             cmd += route_args                                                                      # C1-10 (includes --site-hazard)
@@ -226,11 +278,28 @@ def cmd_run(a):
         _ne = status["steps"][s].get("not_evaluated")
         print("   %s -> %s (%s s)" % (s, ("NOT EVALUATED: " + _ne) if _ne else "rc %s" % status["steps"][s]["returncode"],
                                      status["steps"][s]["seconds"]), flush=True)
+        if s == "nlrha" and po_bg is not None:                     # RF-12 concurrent: collect (or stop) the NSP, then decide
+            dec = _WF.rf12_discard(job, pre, status["steps"]["nlrha"])
+            po_res = _finish(po_bg, stop=bool(dec.get("discard")))
+            po_bg = None
+            po_res.update(concurrent=True, workers=split)
+            status.setdefault("rf12", {})["decision"] = dec
+            if dec.get("discard"):
+                po_res["superseded"] = dict(text=dec["text"], why=dec["why"], rule="RF-12", discarded=True,
+                                            **({"stopped_early": True} if po_res.get("stopped") else {}))
+                print("   pushover -> %s%s: %s" % (dec["text"].upper(), " (stopped while running)" if po_res.get("stopped") else "", dec["why"]), flush=True)
+            status["steps"]["pushover"] = po_res
+            _ne = po_res.get("not_evaluated")
+            print("   pushover -> %s (%s s, concurrent; snl_run_pushover.log)" % (("NOT EVALUATED: " + _ne) if _ne else "rc %s" % po_res["returncode"],
+                                                                                po_res["seconds"]), flush=True)
+    if po_bg is not None:                                          # the NLRHA was not reached (never expected): collect the NSP
+        status["steps"]["pushover"] = dict(_finish(po_bg), concurrent=True, workers=split)
     not_evaluated = {k: v["not_evaluated"] for k, v in status["steps"].items() if v.get("not_evaluated")}
     # RF-5: an NSP that did not complete, where the NLRHA governs and fails, is superseded (not a failure of this loop)
     superseded = None
     if (status["steps"].get("pushover") or {}).get("superseded", {}).get("rule") == "RF-12":
-        superseded = dict(superseded=True, skipped=True, **status["steps"]["pushover"]["superseded"])   # RF-12: NSP not run
+        _sp = status["steps"]["pushover"]["superseded"]                # RF-12: NSP not run, or run concurrently and discarded
+        superseded = dict(dict(superseded=True, skipped=not _sp.get("discarded")), **_sp)
     elif "pushover" in status["steps"] and "nlrha" in status["steps"]:
         superseded = _WF.nsp_superseded(job, step=status["steps"]["pushover"])
         status["steps"]["pushover"]["nsp_rule_rf5"] = superseded
@@ -482,6 +551,12 @@ def main(argv=None):
     from pushover import acceptance_rounding as _AR
     _AR.add_argument(r)                                                                     # B29
     r.add_argument("--tail", choices=["auto", "fine_step", "arclength", "none"]); r.add_argument("--time-limit-s", type=float, help="wall-clock limit (s) of one analysis: one push direction, one NLRHA record, one DDM sweep (default 7200; 0 = none). The state reached at the limit is the result"); r.add_argument("--post-cap-ratio", type=float, help="tail-protocol rung 3 (disclosed modelling change)")
+    r.add_argument("--nsp-mode", default="concurrent", choices=["concurrent", "sequential"],
+                   help="RF-12 (user decision 2026-12-14): concurrent (default) starts the NSP with the NLRHA and discards it if the NLRHA "
+                        "is NOT ACCEPTABLE; sequential = the earlier order (NLRHA first when higher modes are significant, NSP not run on a fail)")
+    r.add_argument("--nsp-workers", type=int, default=None,
+                   help="push directions run in parallel, one worker each (default 4 = all four; on a shared machine the NLRHA pool is "
+                        "reduced only when --parallel + this exceeds the CPU count)")
     r.add_argument("--rf12-precheck-only", metavar="JSON", default=None,
                    help="RF-21: run only the RF-12 NSP higher-mode pre-check, write its result to JSON and stop (used by `snl offload run` tier 2; snl_run.json is not touched)")
     r.add_argument("--no-block", action="store_true", help="DDM: do not write the ddm_analysis block into calc_package.json")

@@ -146,7 +146,7 @@ def test_snl_run_nlrha_first_and_nsp_not_run_when_it_fails(tmp_path, monkeypatch
     from snl import cli
     job = _snl_job(tmp_path); calls = []
     monkeypatch.setattr(cli, "_run", _fake(job, True, "NOT ACCEPTABLE", calls))
-    rc = cli.main(["run", job, "--only", "pushover", "nlrha", "--no-criteria"])
+    rc = cli.main(["run", job, "--only", "pushover", "nlrha", "--no-criteria", "--nsp-mode", "sequential"])
     st = json.load(open(os.path.join(job, "snl_run.json")))
     assert calls[0][-1] == "--precheck" and [c[0] for c in calls[1:]] == ["nlrha"]           # the push never ran
     assert st["steps"]["pushover"]["superseded"]["rule"] == "RF-12" and st["nsp_precheck_rf12"]["nlrha_first"]
@@ -165,11 +165,11 @@ def test_snl_run_nlrha_first_then_nsp_when_it_passes_and_default_order_otherwise
     job = _snl_job(tmp_path); calls = []
     monkeypatch.setattr(cli, "_run", _fake(job, True, "ACCEPTABLE", calls))
     monkeypatch.setattr("snl.compare.build", lambda job, **k: "skipped")
-    cli.main(["run", job, "--only", "pushover", "nlrha", "--no-criteria"])
+    cli.main(["run", job, "--only", "pushover", "nlrha", "--no-criteria", "--nsp-mode", "sequential"])
     assert [c[0] for c in calls[1:]] == ["nlrha", "pushover"]
     job2 = _snl_job(tmp_path / "b"); calls2 = []
     monkeypatch.setattr(cli, "_run", _fake(job2, False, "NOT ACCEPTABLE", calls2))
-    cli.main(["run", job2, "--only", "pushover", "nlrha", "--no-criteria"])
+    cli.main(["run", job2, "--only", "pushover", "nlrha", "--no-criteria", "--nsp-mode", "sequential"])
     assert [c[0] for c in calls2[1:]] == ["pushover", "nlrha"]
 
 
