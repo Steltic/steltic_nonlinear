@@ -1416,3 +1416,10 @@ fires only when the exec exits, so it never ran; the run stalled until the proce
   - no bypass of the wrapper.
 - Not included: `snl offload attach` adopting a run that has no `run_in_progress.json` (runs started before PR #33).
   It is still open.
+
+## RF-E memory-flat pushover test skipped off Linux
+
+`tests/test_nl_pushover_fixes.py::test_static_analysis_reuses_objects_memory_flat` reads the resident memory from
+`/proc/self/status`. It failed on every Windows full-suite run (FileNotFoundError) and was carried as a known baseline
+failure. It is now skipped when the platform is not Linux or `/proc/self/status` is absent, and the skip reason says so.
+It still runs on Linux (the Colab VMs and CI).

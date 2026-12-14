@@ -460,6 +460,8 @@ def _rss_mb():
     return int(open("/proc/self/status").read().split("VmRSS:")[1].split()[0]) / 1024.0
 
 
+@pytest.mark.skipif(not (sys.platform.startswith("linux") and os.path.exists("/proc/self/status")),
+                    reason="RF-E: measures resident memory from /proc/self/status, which exists only on Linux")
 def test_static_analysis_reuses_objects_memory_flat():
     """4.5k-DOF cantilever, 600 displacement-controlled steps through the pushover's step function, with a
     step change every 50 steps. Re-issuing the integrator each step grew RSS ~0.19 MB/step at this size
