@@ -811,7 +811,7 @@ def _base_connections_html(acc):
         return ""
     H = ["<h3>Force-controlled — column-base connections (%s): every action force-controlled, linear elastic base springs</h3>"
          % (bc.get("action_class") or "critical")]
-    H.append('<p class="note">%s. Grounded: %s. %s%s</p>' % (bc.get("basis") or "", bc.get("grounded") or "", " ".join(notes),
+    H.append('<p class="note">%s. %s. Grounded: %s. %s%s</p>' % (bc.get("basis") or "", bc.get("strength_basis") or "", bc.get("grounded") or "", " ".join(notes),
              (" <b>Open force-controlled items (never a pass):</b> %s." % "; ".join(bc["open_items"])) if bc.get("open_items") else ""))
     if rows:
         H.append("<table><tr><th>base node</th><th>column</th><th>K<sub>θ</sub> (kip-in/rad) · basis</th><th>check</th><th>demand</th><th>φB R<sub>n</sub></th>"

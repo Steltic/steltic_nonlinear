@@ -301,11 +301,10 @@ concurrent instant (P, M per axis, resultant V) of the largest flexure, anchor-s
 - Eqs. 16.4-1 and 16.4-2, with D and 0.5 L split from the gravity state.
 - Exception 2 (Eqs. 16.4-3 and 16.4-4, E_mc = 1.1 R_y F_y Z of the column) for an axis whose column end above the
   base carries a modelled flexural hinge. The lower result is used.
-- Action class `force_controlled.action_class.base_connections`, default critical, with the component phi:
-  - connection flexure: phiMn / M_lower of the HR design;
-  - anchor rods: 0.75;
-  - stress block: phi_bearing q.
-  Ordinary uses 0.9 and Noncritical 1.0.
+- Strength: phi B R_n as printed in 16.4.2.1, R_n nominal (AISC 360-22 with specified properties), B = 1.0.
+  Action class `force_controlled.action_class.base_connections`, default critical: each limit state at its own
+  AISC 360-22 phi (J8 bearing 0.65, F11 plate 0.90, J3.7 rods 0.75, J2 weld 0.75) inside the stress block at the
+  concurrent axial force. Ordinary uses 0.9 R_n and Noncritical 1.0 R_n.
 
 Results:
 

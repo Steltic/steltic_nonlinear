@@ -23,15 +23,20 @@ shears and the spring moments):
     interpolated in the block's M_P grid (the minimum over all flexural limit states of the HR stress block);
   * anchor-rod shear: resultant base shear vs the anchor_rod_shear component (J3.7 / Table J3.2);
   * combined tension and shear per rod, AISC 360-22 J3.8 (Eq. J3-2, J3-3a as printed): rod tension from the
-    contract's closed-form stress block (q = q_lower), summed over the two axes (conservative: biaxial bending puts the
-    corner rods in both groups), shear shared equally by all rods;
+    contract's stress block (bearing stress at the strength level of the check), summed over the two axes
+    (conservative: biaxial bending puts the corner rods in both groups), shear shared equally by all rods;
   * components the block marks not_evaluated (concrete-governed anchorage, ACI 318 not in the local corpus) are OPEN
     force-controlled items: never a pass (the NLRHA verdict cannot be ACCEPTABLE while one is open).
-NLRHA (ASCE 7-22 16.4.2.1): Eqs. (16.4-1) / (16.4-2) on the suite mean of the record instants, phi B Rn with phi of the
-action class (Critical: the material standard's phi as combined by the HR design strength -- rho = phiMn / M_lower at
-the HR design axial loads, see `phi_flexure`; anchor rods 0.75); Exception 2 (Eqs. 16.4-3 / 16.4-4) for the flexure of
-an axis whose column end above has a flexural hinge (the base moment is limited by that yield mechanism): E_mc =
-1.1 Ry Fy Z of the column (AISC 341-22 D2.6c(b)(1), alpha_s = 1.0), and the check takes the lower of the two.
+NLRHA (ASCE 7-22 16.4.2.1, as printed): Eqs. (16.4-1) / (16.4-2) on the suite mean of the record instants against
+phi B R_n, R_n = the NOMINAL strength of the material standard (AISC 360-22 equations with the specified material
+properties -- the block's lower level, AISC 342-22 A5.2a), B = 1.0 (the permitted value). phi by action class:
+Critical = the material standard's phi of each limit state (AISC 360-22 J8 bearing 0.65, F1/F11 plate flexure 0.90,
+J3.7 rods 0.75, J2 weld 0.75; the HR export's components[].Q_design.phi), applied component by component inside the
+stress block (`conn_moment`, the same printed equations as the HR design, re-evaluated at the concurrent axial force);
+Ordinary 0.9 and Noncritical 1.0 times R_n = M_nominal(P) (the block's M_P lower column). Exception 2 (Eqs. 16.4-3 /
+16.4-4) for the flexure of an axis whose column end above has a flexural hinge (the base moment is limited by that
+yield mechanism): E_mc = 1.1 Ry Fy Z of the column (AISC 341-22 D2.6c(b)(1), alpha_s = 1.0), and the check takes the
+lower of the two.
 NSP (ASCE 41-23 7.5.3.2.3 Eq. 7-41): Q_UF = gamma chi (Q_E - Q_G) + Q_G <= Q_CL (no phi), gamma chi as in
 pushover.column_fc (Table 7-8, chi, cap 1.5, repeated with 1.0).
 """
@@ -48,9 +53,14 @@ XYZ_TOL_IN = 1.0
 K_COMMENTARY = "commentary C-C5-1, no design authority"
 CLASS_BASIS = ("AISC 342-22 C5.4a (no nonlinear table for column bases), C5.5 (linear m only; concrete-governed anchor "
                "modes force-controlled), C5.4b.1 / C5.3b.2 (QCL); ASCE 41-23 7.5.1.1 (no criteria -> force-controlled)")
-GROUNDED = "QFM plans rf-c3-SNL-003, rf-c3-SNL-004, rf-c3-SNL-005 (PDF readings); contract RF-31 r2d"
+GROUNDED = ("QFM plans rf-c3-SNL-003, rf-c3-SNL-004, rf-c3-SNL-005 (PDF readings); contract RF-31 r2d; ASCE 7-22 "
+            "16.4.2.1 strength term phi B R_n (R_n nominal per the material standard, phi by class, B = 1.0): plan "
+            "nlfix-nlrha-001 q1 (pdf 250-251); AISC 360-22 phi: the component phi of the HR export")
+STRENGTH_BASIS = ("NLRHA: phi B R_n of ASCE 7-22 16.4.2.1 as printed -- R_n nominal (AISC 360-22, specified properties), "
+                  "B = 1.0; Critical: each limit state at its own AISC 360-22 phi (J8 bearing, F11 plate, J3.7 rods, J2 weld) "
+                  "inside the stress block at the concurrent axial force; Ordinary 0.9 R_n, Noncritical 1.0 R_n. "
+                  "NSP: Q_CL (lower bound = specified properties, AISC 342-22 A5.2a), no phi")
 PHI_ROD = 0.75                   # AISC 360-22 J3.7 / J3-3a (the HR export: components[].Q_design.phi)
-PHI_BEARING = 0.65               # AISC 360-22 J8 (the HR export: concrete_bearing Q_design.phi)
 NOT_IN_CORPUS = "ACI 318 not in corpus"
 
 
@@ -196,14 +206,13 @@ def _node_info(pkg, n, ent):
             continue
         ax = ent["axes"][a]
         grid = sorted([[float(r[0]), float(r[1]), float(r[2]), float(r[3])] for r in (ax.get("M_P") or []) if None not in r[:2]])
-        rho, rho_basis = phi_flexure(ax, grid)
-        brg = next((c for c in comps if c.get("action") == "bearing" and c.get("axis") == a), None)
-        phi_brg = _num(((brg or {}).get("Q_design") or {}).get("phi")) or PHI_BEARING
+        mech = _mech(ent, a, ent.get("column_section") or pkg.schedule.get(e["tag"], {}).get("section"))
+        phm = _phi_map(comps, a)
         axes[a] = dict(dof=int(ent["dof_map"][a]), K=float(ax["K_rot_kipin_per_rad"]), K_kind=ax.get("K_basis_kind"),
                        K_source=ax.get("K_source"), K_basis=ax.get("K_basis"), P_ref=_num(ax.get("P_ref_kip")),
                        M_lower_ref=_num(ax.get("M_lower_kipin")), M_upper=_num(ax.get("M_upper_kipin")),
                        governing=ax.get("governing_component"), grid=grid, stress_block=dict(ax.get("stress_block") or {}),
-                       rho=rho, rho_basis=rho_basis, phi_bearing=phi_brg, design_DC=_num((ax.get("design_check") or {}).get("DC")),
+                       mech=mech, phi_map=phm, design_DC=_num((ax.get("design_check") or {}).get("DC")),
                        Mu_basis=(ax.get("design_check") or {}).get("Mu_basis"))
     shear = next((c for c in comps if c.get("action") == "anchor_shear" and c.get("status") == "evaluated"), None)
     j38 = next((c for c in comps if c.get("action") == "anchor_tension_shear" and c.get("status") == "evaluated"), None)
@@ -218,27 +227,207 @@ def _node_info(pkg, n, ent):
                 shear=(dict(Q_lower=_num((shear.get("Q_lower_bound") or {}).get("value")), phi=_num((shear.get("Q_design") or {}).get("phi")) or PHI_ROD,
                             clause=shear.get("clause")) if shear else None),
                 j38=j, components=comps,
-                not_evaluated=[c for c in comps if c.get("status") == "not_evaluated"])
+                not_evaluated=[c for c in comps if c.get("status") == "not_evaluated"]
+                + [dict(name="connection_flexure_design_strength", axis=a, status="not_evaluated",
+                        reason="geometry incomplete in the export: phi R_n of the Critical connection flexure (ASCE 7-22 "
+                               "16.4.2.1, component phi of AISC 360-22) not computable")
+                   for a, ax in axes.items() if not ax.get("mech")])
 
 
-def phi_flexure(ax, grid):
-    """(rho, basis): the resistance factor of the connection flexure for a Critical action -- phiMn / M_lower at the HR
-    design axial loads (design_check.cases), i.e. the component phi of AISC 360-22 J8 / F1 / J3.7 / J2.4 as combined by
-    the HR stress block; the smallest over the design cases. Without design cases: 0.65 (the smallest component phi,
-    J8), disclosed. The J3.8 rod tension uses the stress block on phi_bearing x q_lower for a Critical action (as the HR
-    design: AISC 360-22 J8 phi = 0.65) and on the class phi x q_lower otherwise (Q_CL: q_lower)."""
-    rows = []
-    for c in ((ax.get("design_check") or {}).get("cases") or []):
-        P, pM = _num(c.get("Pu_kip")), _num(c.get("phiMn_kipin"))
-        if P is None or not pM:
-            continue
-        ML, _ = m_lower(grid, P)
-        if ML:
-            rows.append((pM / ML, P))
-    if rows:
-        r, P = min(rows)
-        return min(r, 1.0), "phiMn / M_lower = %.3f at the HR design axial load %.0f kip (component phi as combined by the HR design)" % (r, P)
-    return 0.65, "no HR design case: the smallest component phi (AISC 360-22 J8 bearing, 0.65) taken (disclosed)"
+# ------------------------------------------------------------------------------------------------ printed strength
+PHI_CRITICAL = {"bearing": 0.65, "flexure": 0.90, "rod": 0.75, "weld": 0.75}   # AISC 360-22 J8, F1, J3.7, J2 (fallback)
+_PHI_OF = {"concrete_bearing": "bearing", "plate_flexure_compression_side": "flexure", "plate_flexure_tension_side": "flexure",
+           "anchor_rod_tension": "rod", "weld": "weld"}
+
+
+def _phi_map(comps, axis):
+    """{bearing, flexure, rod, weld: phi} of one axis from the export's components[].Q_design.phi (material standard)."""
+    out = dict(PHI_CRITICAL)
+    for c in comps:
+        k = _PHI_OF.get(c.get("name"))
+        ph = _num((c.get("Q_design") or {}).get("phi"))
+        if k and c.get("axis") == axis and ph:
+            out[k] = ph
+    return out
+
+
+def _mech(ent, axis, section):
+    """Nominal (specified-property) data of one axis for the stress-block strength, from the export's geometry; None
+    when the geometry is incomplete."""
+    from . import sections_db as SDB
+    g = ent.get("geometry") or {}
+    gx = (g.get("axes") or {}).get(axis) or {}
+    pl, rd, wd, cc = (g.get(k) or {} for k in ("plate", "rods", "weld", "concrete"))
+    vals = dict(L=_num(gx.get("L")), W=_num(gx.get("W")), f=_num(gx.get("f")), n_t=_num(gx.get("n_t")), m=_num(gx.get("m")),
+                x=_num(gx.get("x")), b_t=_num(gx.get("b_t")), t=_num(gx.get("t")), Fy_plate=_num(pl.get("Fy_ksi")),
+                Fu_rod=_num(rd.get("Fu_ksi")), Ab=_num(g.get("rod_Ab_in2")), fc=_num(cc.get("fc_ksi")),
+                A21=_num(g.get("A2_over_A1_used")) or _num(cc.get("A2_over_A1")) or 1.0)
+    if any(v is None for v in vals.values()):
+        return None
+    vals["fp"] = min(0.85 * vals["fc"] * math.sqrt(max(vals["A21"], 1.0)), 1.7 * vals["fc"])     # J8-1 / J8-2
+    vals["weld_type"] = str(wd.get("type") or "fillet")
+    vals["w"], vals["FEXX"] = _num(wd.get("w_in")), _num(wd.get("FEXX_ksi"))
+    try:
+        vals["sec"] = SDB.props(section)
+    except Exception:                                                     # noqa: BLE001
+        vals["sec"] = None
+    vals["axis"] = axis
+    return vals
+
+
+def _sigma_plate(mx, R, Fy):
+    """Bearing stress (ksi) at which the compression-side plate cantilever m reaches Fy t^2/4 per unit width (F11-1)."""
+    mp = Fy * mx["t"] ** 2 / 4.0
+    r = R / mx["W"]
+    if r * mx["m"] <= mp:
+        return math.inf
+    s_long = 2.0 * mp / mx["m"] ** 2
+    s_short = r * r / (2.0 * (r * mx["m"] - mp))
+    return s_long if R / (s_long * mx["W"]) >= mx["m"] else s_short
+
+
+def _moment(mx, P, T, sigma):
+    R = P + T
+    if R <= 0:
+        return None
+    Y = R / (sigma * mx["W"])
+    if Y > mx["L"] or (T > 0 and Y > mx["L"] / 2.0 + mx["f"]):
+        return None
+    return R * (mx["L"] - Y) / 2.0 + T * mx["f"]
+
+
+def _t_geo(mx, P, sig):
+    lim = mx["L"] / 2.0 + mx["f"]
+
+    def Y(T):
+        R = P + T
+        return R / (sig(R) * mx["W"]) if R > 0 else 0.0
+    lo, hi = max(0.0, -P), max(1.0, abs(P)) * 4.0
+    for _ in range(60):
+        if Y(hi) > lim:
+            break
+        hi *= 2.0
+    else:
+        return None
+    for _ in range(80):
+        mid = (lo + hi) / 2
+        if Y(mid) > lim:
+            hi = mid
+        else:
+            lo = mid
+    return lo
+
+
+def _capacity(mx, P, T_cap, sig):
+    """max over 0 <= T <= T_cap of the stress-block moment at axial P (the contract's mechanics)."""
+    best = (0.0, 0.0, None)
+    T_lo = max(0.0, -P) + 1e-9
+    T_geo = _t_geo(mx, P, sig)
+    T_hi = min(T_cap, T_geo) if T_geo is not None else T_cap
+    if not math.isfinite(T_hi):
+        return best
+    if T_hi < T_lo:
+        if P > 0:
+            s = sig(P)
+            M0 = _moment(mx, P, 0.0, s)
+            return (M0, 0.0, s) if M0 is not None else best
+        return best
+    pts = [T_lo + (T_hi - T_lo) * i / 120.0 for i in range(121)]
+    if P > 0:
+        pts = [0.0] + pts
+    for T in pts:
+        s = sig(P + T)
+        M = _moment(mx, P, T, s)
+        if M is not None and M > best[0]:
+            best = (M, T, s)
+    if best[2] is not None and T_hi > T_lo:
+        h = (T_hi - T_lo) / 120.0
+        a, b = max(T_lo, best[1] - h), min(T_hi, best[1] + h)
+        g = (math.sqrt(5) - 1) / 2
+        for _ in range(40):
+            c, d = b - g * (b - a), a + g * (b - a)
+            if (_moment(mx, P, c, sig(P + c)) or 0.0) >= (_moment(mx, P, d, sig(P + d)) or 0.0):
+                b = d
+            else:
+                a = c
+        T = (a + b) / 2
+        s = sig(P + T)
+        M = _moment(mx, P, T, s)
+        if M is not None and M > best[0]:
+            best = (M, T, s)
+    return best
+
+
+def _weld_moment(mx, P, phi_w=1.0):
+    """Fillet weld moment strength (J2.4, Table J2.5 Fnw = 0.60 FEXX, Eq. J2-5 factor 1.5); None for CJP (base metal)."""
+    if mx["weld_type"] in ("cjp", "CJP", "cjp_groove", "CJP groove") or mx["FEXX"] is None or mx["w"] is None or not mx["sec"]:
+        return None
+    sec = mx["sec"]
+    d, bf, tf, tw, A = sec["d"], sec["bf"], sec["tf"], sec["tw"], sec["A"]
+    q = 0.60 * mx["FEXX"] * phi_w * 0.707 * mx["w"] * 1.5
+    up = max(0.0, -P)
+    if mx["axis"] == "strong":
+        return max(0.0, (q * (2.0 * bf - tw) - up * bf * tf / A) * (d - tf))
+    L_tot = 4.0 * bf - 2.0 * tw
+    S_w = 2.0 * (bf ** 3 / 12.0 + (bf ** 3 - tw ** 3) / 12.0) / (bf / 2.0)
+    return max(0.0, (q - up / L_tot) * S_w)
+
+
+def _sig_fn(mx, ph):
+    fp, Fyp = mx["fp"] * ph["bearing"], mx["Fy_plate"] * ph["flexure"]
+    return lambda R: min(fp, _sigma_plate(mx, R, Fyp))
+
+
+def conn_moment(mx, P, ph):
+    """Connection flexural strength (kip-in) at axial P (compression +) with every limit state at R_n of AISC 360-22
+    (specified properties) times its own phi `ph` ({bearing, flexure, rod, weld}; all 1.0 = R_n). Returns (M, governing)."""
+    Ts = {"anchor_rod_tension": mx["n_t"] * 0.75 * mx["Fu_rod"] * mx["Ab"] * ph["rod"],                 # J3-1, Table J3.2
+          "plate_flexure_tension_side": mx["Fy_plate"] * ph["flexure"] * mx["t"] ** 2 / 4.0 * mx["b_t"] / mx["x"]}  # F11-1
+    Tcap = min(Ts.values())
+    M, Tst, s = _capacity(mx, P, Tcap, _sig_fn(mx, ph))
+    gov = None
+    if s is not None:
+        gov = min(Ts, key=Ts.get) if Tst >= Tcap * 0.995 else ("concrete_bearing" if s >= mx["fp"] * ph["bearing"] * 0.999
+                                                                 else "plate_flexure_compression_side")
+    Mw = _weld_moment(mx, P, ph["weld"])
+    if Mw is not None and Mw < M:
+        M, gov = Mw, "weld"
+    return M, gov
+
+
+def rod_tension_block(mx, M, P, ph):
+    """Rod-group tension (kip) for (M, P) from the stress block with the bearing stress at the level `ph`
+    (the contract's closed form, iterated on sigma(R))."""
+    if M <= 0:
+        return 0.0
+    sig = _sig_fn(mx, ph)
+    T = 0.0
+    for _ in range(60):
+        q = sig(max(P + T, 1e-9)) * mx["W"]
+        if P > 0 and M <= P * (mx["L"] - P / q) / 2.0:
+            return 0.0
+        a = mx["L"] / 2.0 + mx["f"]
+        disc = a * a - 2.0 * (M + P * mx["f"]) / q
+        if disc < 0:
+            return math.inf
+        Tn = q * (a - math.sqrt(disc)) - P
+        if abs(Tn - T) < 1e-6:
+            return max(Tn, 0.0)
+        T = Tn
+    return max(T, 0.0)
+
+
+def design_moment(ax, P, phi=None):
+    """phi B R_n of the connection flexure at P (B = 1.0): phi None (Critical) = each limit state's own phi via
+    conn_moment; a number = phi x M_nominal(P) from the block's M_P grid (lower = specified = nominal)."""
+    if phi is None:
+        key = round(P, 1)
+        c = ax.setdefault("_cache", {})
+        if key not in c:
+            c[key] = conn_moment(ax["mech"], P, ax["phi_map"])[0]
+        return c[key], False
+    ML, clamped = m_lower(ax["grid"], P)
+    return float(phi) * (ML or 0.0), clamped
 
 
 def m_lower(grid, P):
@@ -347,26 +536,28 @@ def forces(ops, pl, reactions=True):
 def check_instant(info, P1, P2, M1, M2, V, phi=None, M_exc=None):
     """Force-controlled D/C of one base at one (factored) demand state.
     P1 / M1: the gravity-adding equation (16.4-1 / Eq. 7-41 with the full gravity), P2 / M2: the counteracting one
-    (16.4-2); M1, M2 = {axis: moment}; V = factored resultant shear. phi: None = each component's phi (a Critical
-    action of 16.4.2.1: rho for the flexure, 0.75 for the anchor rods); a number = that factor for every check (Ordinary
-    0.9, Noncritical 1.0, NSP Q_CL: 1.0). M_exc = (M3, M4, axes): Exception 2 moments for every axis (the qualifying
+    (16.4-2); M1, M2 = {axis: moment}; V = factored resultant shear. phi: None = a Critical action of 16.4.2.1: every
+    limit state at its own material-standard phi (flexure through conn_moment, rods 0.75); a number = that factor times
+    R_n for every check (Ordinary 0.9, Noncritical 1.0, NSP Q_CL: 1.0). M_exc = (M3, M4, axes): Exception 2 moments for every axis (the qualifying
     `axes` carry E_mc, the others the standard moments) or None. Returns {check: dict(DC, ...)}."""
     def fphi(component_phi):
         return component_phi if phi is None else float(phi)
+    def level(ax):
+        return ax["phi_map"] if phi is None else {k: float(phi) for k in PHI_CRITICAL}
     rows = {}
     for a, ax in info["axes"].items():
+        if phi is None and not ax.get("mech"):
+            continue                                                 # open item (_node_info): phi R_n not computable
         best = None
         for P, M, lbl in ((P1, M1, "gravity adding"), (P2, M2, "gravity counteracting")):
-            ML, clamped = m_lower(ax["grid"], P)
-            cap = fphi(ax["rho"]) * (ML or 0.0)
+            cap, clamped = design_moment(ax, P, phi)
             dc = (M[a] / cap) if cap > 0 else math.inf
             if best is None or dc > best["DC"]:
                 best = dict(DC=dc, M=M[a], P=P, cap=cap, clamped=clamped, eq=lbl)
         if M_exc is not None and a in M_exc[2]:
             ex = None
             for P, M in ((P1, M_exc[0]), (P2, M_exc[1])):
-                ML, clamped = m_lower(ax["grid"], P)
-                cap = fphi(ax["rho"]) * (ML or 0.0)
+                cap, clamped = design_moment(ax, P, phi)
                 dc = (M[a] / cap) if cap > 0 else math.inf
                 if ex is None or dc > ex["DC"]:
                     ex = dict(DC=dc, M=M[a], P=P, cap=cap, clamped=clamped)
@@ -388,9 +579,14 @@ def check_instant(info, P1, P2, M1, M2, V, phi=None, M_exc=None):
                 T = 0.0
                 for a, ax in info["axes"].items():
                     sb = ax["stress_block"]
-                    if sb.get("N_in") and a in M:                   # stress block on phi_bearing q (the HR design basis)
-                        q = float(sb["q_lower_kip_per_in"]) * fphi(ax.get("phi_bearing", PHI_BEARING))
-                        T += rod_tension(sb, M[a], P, q=q) / max(int(sb.get("n_tension") or 1), 1)
+                    if a not in M:
+                        continue
+                    nt = max(int(sb.get("n_tension") or (ax.get("mech") or {}).get("n_t") or 1), 1)
+                    if ax.get("mech"):                               # stress block at the strength level of the check
+                        T += rod_tension_block(ax["mech"], M[a], P, level(ax)) / nt
+                    elif sb.get("N_in"):
+                        q = float(sb["q_lower_kip_per_in"]) * level(ax)["bearing"]
+                        T += rod_tension(sb, M[a], P, q=q) / nt
                 dc = (T / cap) if cap > 0 else math.inf
                 if out is None or dc > out["DC"]:
                     out = dict(DC=dc, T_rod=T, P=P)
@@ -542,7 +738,7 @@ def nlrha_rows(pkg, prm, runs, all_results, frac_D, SMS, Ie, gamma, suite_stat, 
             continue
         gk, gdc = governing(checks)
         rows.append(dict(node=n, ele=info["column"], section=info["section"], z_in=float(info["xyz"][2]), connection_id=info["connection_id"],
-                         axes={a: dict(K=ax["K"], K_kind=ax["K_kind"], K_source=ax["K_source"], rho=ax["rho"], rho_basis=ax["rho_basis"],
+                         axes={a: dict(K=ax["K"], K_kind=ax["K_kind"], K_source=ax["K_source"], phi=(ax["phi_map"] if cls == "critical" else phi),
                                        design_DC=ax["design_DC"]) for a, ax in info["axes"].items()},
                          checks=checks, DC=gdc, governing=gk, action_class=cls, exception_2_axes=ex_axes,
                          Emc=Emc or None, open_items=[c["name"] + " (" + str(c.get("axis")) + ")" for c in info["not_evaluated"]],

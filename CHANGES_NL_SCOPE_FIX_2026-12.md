@@ -1567,9 +1567,13 @@ rf-c3-SNL-003, -004, -005, PDF readings):
   Eqs. 16.4-1 and 16.4-2 with D and 0.5 L split from Q_ns as for the columns.
   - Exception 2 (Eqs. 16.4-3 and 16.4-4, E_mc = 1.1 R_y F_y Z of the column, AISC 341-22 D2.6c(b)(1)) applies to an
     axis whose column end above the base carries a modelled flexural hinge. The lower of the two checks is used.
-  - Action class `force_controlled.action_class.base_connections` defaults to critical, with the component phi
-    of AISC 360-22: flexure uses rho = phiMn / M_lower of the HR design cases; anchor rods use 0.75; the J3.8 stress
-    block is taken on phi_bearing q. Ordinary uses 0.9 and Noncritical 1.0.
+  - Strength side as printed in 16.4.2.1 (plan nlfix-nlrha-001 q1): phi B R_n, R_n = nominal strength of the
+    material standard (AISC 360-22 with the specified properties, the block's lower level), B = 1.0. Action class
+    `force_controlled.action_class.base_connections` defaults to critical: every limit state at its own AISC 360-22
+    phi (J8 bearing 0.65, F11 plate 0.90, J3.7 rods 0.75, J2 weld 0.75, read from the export) inside the stress block
+    at the concurrent axial force (`conn_moment`, the contract's mechanics on the exported geometry; reproduces the
+    HR design phiMn and the nominal M_P grid). Ordinary is 0.9 R_n and Noncritical 1.0 R_n. A base whose exported
+    geometry is incomplete gets an open item for the Critical flexure instead of a check.
   - Per-record exceedances count under 16.4.1.1 item 3, Critical and Ordinary only.
   - Base-connection failures enter `force_controlled_ok`.
 - **NSP** (`pushover.nonlinear_model.pushover`, `pushover.cli.base_connections_nsp`). Base forces are recorded at
@@ -1595,13 +1599,14 @@ rf-c3-SNL-003, -004, -005, PDF readings):
   enter the NLRHA record key, so a changed HR design re-runs the saved records.
 - Not changed. The elastic models (`build_elastic`, the P-G replay) and the DDM (`steltic_ddm.model_gmnia`) keep the
   package fixity. Disclosed as open; not in this scope.
-- Tests: `tests/test_rf32_base_connections.py`, 23 tests. The block fixture
+- Tests: `tests/test_rf32_base_connections.py`, 24 tests. The block fixture
   `tests/fixtures/base_conn_block_3a948bb.json` comes from the HR engine at 3a948bb. Coverage:
   - plan, missing, schema, rigid mode and per-node rejections;
   - spring DOF release, and M = K_theta x theta in OpenSees;
   - builder stats;
   - rod tension and J3.8 against the HR design numbers;
-  - the M_lower grid, rho, critical vs Q_CL, Exception 2, and a hand calculation of 16.4-1 and 16.4-2;
+  - the printed strength (phiMn and rod tension of every HR design case, the nominal grid), incomplete geometry,
+    critical vs ordinary vs Q_CL, Exception 2, and a hand calculation of 16.4-1 and 16.4-2;
   - the NLRHA rows, verdict and item-3 hits, the noncritical class, redesign rows, and unchanged column checks;
   - Eq. 7-41 and the NSP level verdict;
   - a short NLRHA and push on the frame;

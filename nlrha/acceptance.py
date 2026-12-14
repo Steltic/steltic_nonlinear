@@ -1540,7 +1540,7 @@ def _evaluate_core(results, pkg, ch16, PG16, grav_split, SMS, Ie=1.0, phi_col=No
         worst_FC_DC_ebf_braces=(max((r["DC"] for r in brace_fc), default=None)),
         worst_FC_DC_base_connections=(max((r["DC"] for r in base_fc), default=None)),                      # RF-32
         base_connections=dict(action_class=(cls_base if base_fc else None), n=len(base_fc), open_items=base_open, notes=base_notes,
-                              basis=_BCN.CLASS_BASIS, grounded=_BCN.GROUNDED),
+                              basis=_BCN.CLASS_BASIS, strength_basis=_BCN.STRENGTH_BASIS, grounded=_BCN.GROUNDED),
         worst_FC_DC_default=(max((r.get("DC_default_group_max", r["DC"]) for r in col_table), default=None)),
         FC_exception_2=_exc2_summary(col_table, ex2_on, ex2_note, snow_basis),
         # NL-R2-16 (round 4, Ch. 16 column check): AISC 342-22 C3.4a.2b (C3-9, m = 1) -- informative unless the switch says verdict

@@ -160,7 +160,6 @@ def test_rod_tension_matches_the_hr_stress_block():
     for case in ax["design_check"]["cases"]:
         T = BC.rod_tension(sb, ax["design_check"]["Mu_kipin"], case["Pu_kip"], q=q)
         assert T == pytest.approx(case["rod_group_tension_kip"], abs=0.6)
-    assert BC.plan(_pkg())["nodes"][0]["axes"]["strong"]["phi_bearing"] == 0.65
     assert BC.rod_tension(sb, 100.0, 300.0) == 0.0                                    # small moment: no uplift
     assert BC.rod_tension(sb, 1e7, 300.0) == math.inf                                  # beyond the bearing capacity
 
@@ -183,10 +182,37 @@ def test_m_lower_interpolation_and_clamp():
     assert BC.m_lower(grid, grid[-1][0] + 500.0) == (grid[-1][1], True)
 
 
-def test_flexure_phi_is_the_hr_combined_component_phi():
-    ax = BC.plan(_pkg())["nodes"][0]["axes"]["strong"]
-    r = [c["phiMn_kipin"] / BC.m_lower(ax["grid"], c["Pu_kip"])[0] for c in _strong0()["design_check"]["cases"]]
-    assert ax["rho"] == pytest.approx(min(r)) and ax["rho"] < 0.9 and "phiMn / M_lower" in ax["rho_basis"]
+def test_printed_strength_reproduces_the_hr_design_and_nominal_grid():
+    """16.4.2.1 phi B R_n of a Critical connection flexure: R_n by AISC 360-22 with the specified properties, each limit
+    state at its own phi (J8 0.65, F11 0.90, J3.7 0.75, J2 0.75), re-evaluated at the concurrent P. Reproduces the HR
+    design strength phiMn at every HR design axial load and, with phi = 1, the nominal (lower) M_P grid."""
+    pl = BC.plan(_pkg())
+    for n, info in pl["nodes"].items():
+        for a, ax in info["axes"].items():
+            src = FIX["block"]["by_node"][str(n)]["axes"][a]
+            assert ax["phi_map"] == {"bearing": 0.65, "flexure": 0.9, "rod": 0.75, "weld": 0.75}
+            for c in src["design_check"]["cases"]:
+                M, gov = BC.conn_moment(ax["mech"], c["Pu_kip"], ax["phi_map"])
+                assert M == pytest.approx(c["phiMn_kipin"], abs=0.2) and gov == c["governing_component"]
+                T = BC.rod_tension_block(ax["mech"], src["design_check"]["Mu_kipin"], c["Pu_kip"], ax["phi_map"])
+                assert T == pytest.approx(c["rod_group_tension_kip"], abs=0.1)
+            one = {k: 1.0 for k in BC.PHI_CRITICAL}
+            for P, ML, *_ in src["M_P"]:
+                assert BC.conn_moment(ax["mech"], P, one)[0] == pytest.approx(ML, abs=0.2)
+    # the weak axis at Pu = 300 is weld-governed: a single back-calculated factor could not represent it
+    assert BC.conn_moment(pl["nodes"][0]["axes"]["weak"]["mech"], 300.0, pl["nodes"][0]["axes"]["weak"]["phi_map"])[1] == "weld"
+
+
+def test_incomplete_geometry_is_an_open_item_for_the_critical_flexure():
+    def strip(b):
+        b["by_node"]["0"]["geometry"]["axes"]["weak"].pop("t")
+    info = BC.plan(_pkg(mutate=strip))["nodes"][0]
+    assert info["axes"]["weak"]["mech"] is None and info["axes"]["strong"]["mech"]
+    assert any(c["name"] == "connection_flexure_design_strength" and c["axis"] == "weak" for c in info["not_evaluated"])
+    M = {"strong": 1000.0, "weak": 500.0}
+    rows = BC.check_instant(info, 300.0, 250.0, M, M, 10.0)
+    assert "flexure_strong" in rows and "flexure_weak" not in rows
+    assert "flexure_weak" in BC.check_instant(info, 300.0, 250.0, M, M, 10.0, phi=1.0)        # Q_CL from the grid
 
 
 # --------------------------------------------------------------------------- checks
@@ -195,8 +221,12 @@ def test_check_instant_critical_vs_qcl():
     M = {"strong": 3000.0, "weak": 1000.0}
     crit = BC.check_instant(info, 300.0, 250.0, M, M, 20.0)
     qcl = BC.check_instant(info, 300.0, 250.0, M, M, 20.0, phi=1.0)
-    rho = info["axes"]["strong"]["rho"]
-    assert crit["flexure_strong"]["DC"] == pytest.approx(qcl["flexure_strong"]["DC"] / rho)
+    ax = info["axes"]["strong"]
+    P = crit["flexure_strong"]["P"]
+    assert crit["flexure_strong"]["cap"] == pytest.approx(BC.conn_moment(ax["mech"], P, ax["phi_map"])[0])
+    assert qcl["flexure_strong"]["cap"] == pytest.approx(BC.m_lower(ax["grid"], qcl["flexure_strong"]["P"])[0])
+    ordn = BC.check_instant(info, 300.0, 250.0, M, M, 20.0, phi=0.9)
+    assert ordn["flexure_strong"]["DC"] == pytest.approx(qcl["flexure_strong"]["DC"] / 0.9)
     assert crit["anchor_rod_shear"]["DC"] == pytest.approx(20.0 / (0.75 * info["shear"]["Q_lower"]))
     assert qcl["anchor_rod_shear"]["DC"] == pytest.approx(20.0 / info["shear"]["Q_lower"])
     # the counteracting state (less axial force) governs the flexure when M_lower falls with P
@@ -206,8 +236,9 @@ def test_check_instant_critical_vs_qcl():
     big = {"strong": 6000.0, "weak": 3000.0}
     jb = BC.check_instant(info, 50.0, 50.0, big, big, 20.0)["anchor_rod_tension_shear_J3_8"]
     sbS, sbW = info["axes"]["strong"]["stress_block"], info["axes"]["weak"]["stress_block"]
-    qS, qW = 0.65 * sbS["q_lower_kip_per_in"], 0.65 * sbW["q_lower_kip_per_in"]
-    T = BC.rod_tension(sbS, 6000.0, 50.0, q=qS) / sbS["n_tension"] + BC.rod_tension(sbW, 3000.0, 50.0, q=qW) / sbW["n_tension"]
+    aS, aW = info["axes"]["strong"], info["axes"]["weak"]
+    T = (BC.rod_tension_block(aS["mech"], 6000.0, 50.0, aS["phi_map"]) / sbS["n_tension"]
+         + BC.rod_tension_block(aW["mech"], 3000.0, 50.0, aW["phi_map"]) / sbW["n_tension"])
     assert jb["T_rod"] == pytest.approx(T) and jb["DC"] > j["DC"]
     k, dc = BC.governing(crit)
     assert dc == max(v["DC"] for v in crit.values())
