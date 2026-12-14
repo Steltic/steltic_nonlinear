@@ -444,8 +444,9 @@ def _loop(job, plan, fleet, alloc, rf12, merged, warnings, echo, opts, tar_path)
     po = fleet.items.get("po")
     poll_s = fleet.poll_s
     deadline_idle = 60.0 * float(getattr(opts, "alloc_wait_min", RN.DEFAULT_ALLOC_WAIT_MIN) or RN.DEFAULT_ALLOC_WAIT_MIN)
-    t_no_vm = None
-    decided = False
+    t_usable = time.time()        # smoke finding: the no-VM deadline runs from the last moment a VM was usable (or the
+    decided = False               # start); requests in flight do not reset it -- a type that keeps answering 503 slowly
+    #                               would otherwise hold the run open indefinitely
     announced = None
     while not fleet.cancel.is_set():
         if fleet.fatal:                                           # smoke finding: a failed prepare that will not heal
@@ -503,24 +504,23 @@ def _loop(job, plan, fleet, alloc, rf12, merged, warnings, echo, opts, tar_path)
         with fleet.lock:
             usable = [vm for vm in fleet.vms.values() if vm.state in ("ready", "provisioning")]
             infl = len(alloc.inflight)
-        if not usable and not infl and alloc.initial_done.is_set():
-            t_no_vm = t_no_vm or time.time()
+        if usable:
+            t_usable, announced = time.time(), None
+        elif alloc.initial_done.is_set() or infl:
             askable = [t for t, st in alloc.status.items() if st.get("state") != "prep_failed" and int(alloc.type_caps.get(t, 1)) != 0]
-            if not askable:
+            if not askable and not infl:
                 warnings.append("no machine type is left to ask for (every allowed type failed to prepare): %s"
                                 % ", ".join("%s %s" % (t, st["state"]) for t, st in alloc.status.items()))
                 break
-            if announced != "no_vm":                              # never silent while waiting with no VM
+            if announced != "no_vm" and alloc.initial_done.is_set():   # never silent while waiting with no VM
                 announced = "no_vm"
                 echo("[offload] fleet: no VM at the moment; the top-up asks again every %.0f s (types: %s); the run gives up "
-                     "after %.0f min without a VM" % (alloc.topup_s, ", ".join("%s %s" % (t, st["state"]) for t, st in alloc.status.items()),
-                                                       deadline_idle / 60))
-            if time.time() - t_no_vm > deadline_idle:
-                warnings.append("no VM could be allocated for %.0f min (every type refused, unavailable or hung; see the allocation "
-                                "attempts in the run record)" % (deadline_idle / 60))
+                     "%.0f min after the last usable VM (--alloc-wait-min)" % (
+                         alloc.topup_s, ", ".join("%s %s" % (t, st["state"]) for t, st in alloc.status.items()), deadline_idle / 60))
+            if time.time() - t_usable > deadline_idle:
+                warnings.append("no usable VM for %.0f min (every type refused, unavailable, hung or still answering; see the "
+                                "allocation attempts in the run record)" % (deadline_idle / 60))
                 break
-        else:
-            t_no_vm, announced = None, None
         fleet.release_idle(keep_one=agg.state in ("blocked", "pending"))
         if fleet.cancel.wait(poll_s):
             break

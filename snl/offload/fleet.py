@@ -270,7 +270,22 @@ class VM:
         return dict(session=self.name, type=self.key, label=SHAPES[self.key]["label"], vcpu=self.vcpu, cu_h=self.cu_h,
                     speed=self.speed, speed_basis=self.speed_basis, speed_verified=self.speed_verified,
                     cpu_model=(self.facts or {}).get("cpu_model"), threads_per_core=(self.facts or {}).get("threads_per_core"),
-                    ram_gb=(self.facts or {}).get("ram_gb"), state=self.state, endpoint=self.endpoint)
+                    ram_gb=(self.facts or {}).get("ram_gb"), state=self.state, endpoint=self.endpoint,
+                    granted=_iso(self.t_granted), ready=_iso(self.t_ready),
+                    ready_after_grant_s=round(self.t_ready - self.t_granted, 1) if self.t_ready else None)
+
+
+def _iso(t):
+    import datetime as _dt
+    return _dt.datetime.fromtimestamp(t, _dt.timezone.utc).isoformat(timespec="seconds") if t else None
+
+
+def _short(rec) -> str:
+    """The console line of a refused request: its first sentence (the full text stays in the attempts log). A 503 is
+    named a capacity shortage -- the CLI's longer advice (new accounts, terms of service) reads like a different fault."""
+    text = " ".join((rec.get("text") or "").replace("[colab]", " ").split())
+    first = text.split(". ")[0].rstrip(".")[:200]
+    return ("capacity shortage (HTTP 503): " + first) if rec.get("outcome") == "http_503" else first
 
 
 # --------------------------------------------------------------------------------------------- the allocator ------
@@ -438,7 +453,7 @@ class Allocator:
             rec.update(rc=None, seconds=round(time.time() - t0, 1), outcome="failed", text=("%s: %s" % (type(ex).__name__, ex))[-300:])
         self.attempts.append(rec)
         self.echo("[offload] fleet: %s %s -> %s (%.0f s)%s" % (SHAPES[t]["label"], name, rec["outcome"].upper(), rec["seconds"],
-                                                              "" if rec["outcome"] == "granted" else ": " + rec["text"][:160]))
+                                                              "" if rec["outcome"] == "granted" else ": " + _short(rec)))
         with self.lock:
             st = self.status.get(t, {"state": "ok"})
             if rec["outcome"] == "granted":
@@ -658,7 +673,7 @@ class Fleet:
                 if not cands:
                     continue
                 vm = max(cands, key=lambda v: (v.speed, free[v.name], -v.cu_h)) if it.kind != "agg" else \
-                    min(cands, key=lambda v: (v.cu_h, -v.vcpu))
+                    min(cands, key=lambda v: (v.cu_h, -v.speed, -v.vcpu))
                 width = vm.vcpu if it.kind == "agg" else want
                 it.width = width
                 free[vm.name] -= width
@@ -854,7 +869,7 @@ class Fleet:
             idle = [vm for vm in self.vms.values() if vm.state == "ready" and not vm.running and not vm.unreceived]
             if pend or not idle:
                 return
-            idle.sort(key=lambda v: (v.cu_h, -v.vcpu))
+            idle.sort(key=lambda v: (v.cu_h, -v.speed, -v.vcpu))       # cheapest; among equals the faster host (smoke)
             drop = idle[1:] if keep_one else idle
         for vm in drop:
             self.echo("[offload] fleet: %s idle, no work left for it: stopping" % vm.name)

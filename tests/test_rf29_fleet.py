@@ -215,6 +215,41 @@ def test_sigterm_is_a_cancel_that_writes_the_record():
     assert signal.getsignal(signal.SIGTERM) == old.get(signal.SIGTERM, signal.getsignal(signal.SIGTERM))
 
 
+def test_no_vm_deadline_counts_time_with_slow_503_requests_in_flight(capsys, fleet_env, fake_server):
+    """Smoke finding: each 503 is in flight about 200 s, and the no-VM deadline was reset while a request was in
+    flight, so --alloc-wait-min never fired. It now runs from the last usable VM (or the start)."""
+    job = fleet_env(n=3)
+    fake_server.type_503 = {"g4": 999}
+    fake_server.type_503_delay_s = 1.0
+    t0 = time.time()
+    rc = _run(job, "--goal", "fastest", "--fleet-types", "g4", "--alloc-wait-min", "0.05", "--topup-s", "0.5",
+              pt=("--n-records", "3"))
+    out = capsys.readouterr().out
+    assert rc == 6, out
+    assert time.time() - t0 < 30
+    rec = _rec(job)
+    assert any("no usable VM" in w for w in rec["warnings"]) and rec["status"] == "incomplete"
+    assert "capacity shortage (HTTP 503)" in out and fake_server.assigned == {}
+
+
+def test_vm_record_names_and_times_and_agg_kept_on_the_faster_equal_cost_vm():
+    class O:
+        fleet_poll_s = 1; vm_lost_min = 1
+    items = [F.Item("agg", "agg", 8, est_s=10)]
+    fl = F.Fleet(job=pathlib.Path("."), plan={"job_name": "j", "remote_args": [], "pins": {}, "pythonpath": []}, tar_path="x",
+                 uploaded={}, opts=O(), client_factory=None, reg=None, slots=None, run_id="r", goal="fastest", items=items)
+    xeon, amd = F.VM("xeon", "hm", None, "."), F.VM("amd", "hm", None, ".")
+    xeon.speed, amd.speed = 0.8, 1.0
+    for v in (xeon, amd):
+        v.state, v.t_ready = "ready", v.t_granted + 5
+        fl.vms[v.name] = v
+    fl._launch = lambda vm, its: len(its)
+    fl.dispatch()
+    assert fl.items["agg"].vm == "amd"
+    d = amd.describe()
+    assert d["session"] == "amd" and d["granted"] and d["ready_after_grant_s"] == 5.0
+
+
 def test_cost_goal_uses_cpu_types_only(fleet_env, fake_server, capsys):
     job = fleet_env(n=12)
     assert _run(job, "--goal", "cost", pt=("--n-records", "12")) == 0, capsys.readouterr().out

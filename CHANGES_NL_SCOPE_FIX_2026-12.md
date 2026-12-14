@@ -1666,6 +1666,10 @@ instead of one or two VMs.
   - SIGTERM / Ctrl-Break are a cancel, so the record is written;
   - `snl run` passes `--only-placements=-X` (the `=` form: argparse reads `-X` as an option);
   - one `--record-budget-s` (the time limit wins, as before).
+  - the no-VM deadline (`--alloc-wait-min`) runs from the last usable VM: a type answering 503 after about 200 s no
+    longer holds a run open indefinitely;
+  - console lines are line-buffered (a redirected log shows them at once); a 503 is echoed as "capacity shortage";
+  - the aggregation stays on the faster of equal-cost idle VMs; VM records carry granted / ready times.
 - **Registry** (`slots.py`): per-type caps (`types`, `hold`, `type_refusal`). Holders live until stopped. Nested job
   folders are found (`settings.find_offload_registries`, also used by `sweep`).
 - **CLI** (`snl offload run`):

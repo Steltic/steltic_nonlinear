@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = pathlib.Path(__file__).resolve().parent
 GUARD = HERE / "guard"
@@ -42,6 +43,7 @@ class Server:
         self.type_503 = {}
         self.type_hang = set()
         self.type_timeout = set()
+        self.type_503_delay_s = 0.0
         self.type_of = {}                 # session -> type key
         self.lose = {}                    # type key -> polls after which the first VM of that type vanishes
         self.lost_by_type = {}
@@ -90,6 +92,7 @@ class FakeColab:
                 return self._cp(1, "[colab] Allocation refused (precondition failed). This can mean too many active sessions, or a "
                                    "temporary usage or capacity limit for the requested runtime.")
             if self.s.type_503.get(key):
+                time.sleep(self.s.type_503_delay_s)               # a real 503 answers after about 200 s
                 self.s.type_503[key] -= 1
                 self.s.new_log.append((session, key, "503"))
                 return self._cp(1, "[colab] Backend returned HTTP 503 while allocating %s. Otherwise, capacity for this runtime may be "

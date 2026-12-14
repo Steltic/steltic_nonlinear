@@ -64,6 +64,11 @@ def _plan(a, passthrough):
 
 
 def main(argv=None) -> int:
+    for stream in (sys.stdout, sys.stderr):                       # smoke finding: a redirected log must show each line at once
+        try:
+            stream.reconfigure(line_buffering=True)
+        except (AttributeError, ValueError):
+            pass
     argv = list(sys.argv[1:] if argv is None else argv)
     argv, passthrough = _split(argv)
     ap = argparse.ArgumentParser(prog="snl offload", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
