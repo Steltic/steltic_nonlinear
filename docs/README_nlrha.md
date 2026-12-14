@@ -290,6 +290,35 @@ no-live suite:
 The per-record item-3 list is stored in full: `per_record[].fc_exceedance` and `verdict.fc_per_record.records`. The
 record's `flags` keep the 3-line display form, so the counts and the verdict are unchanged.
 
+## Column bases (RF-32)
+
+The base springs of the HR `base_connections` block (see docs/README_pushover.md, "Column bases") are in every record
+model. `run_record` stores the gravity state `base_grav` and, at every committed step, `base_env`: per base, the
+concurrent instant (P, M per axis, resultant V) of the largest flexure, anchor-shear and J3.8 utilisation.
+
+`acceptance` checks each base by ASCE 7-22 16.4.2.1 on the suite statistic:
+
+- Eqs. 16.4-1 and 16.4-2, with D and 0.5 L split from the gravity state.
+- Exception 2 (Eqs. 16.4-3 and 16.4-4, E_mc = 1.1 R_y F_y Z of the column) for an axis whose column end above the
+  base carries a modelled flexural hinge. The lower result is used.
+- Action class `force_controlled.action_class.base_connections`, default critical, with the component phi:
+  - connection flexure: phiMn / M_lower of the HR design;
+  - anchor rods: 0.75;
+  - stress block: phi_bearing q.
+  Ordinary uses 0.9 and Noncritical 1.0.
+
+Results:
+
+- The rows are in `force_controlled_base_connections`, and `verdict.worst_FC_DC_base_connections` gives the worst.
+- Failures count in `force_controlled_ok`, and per record under 16.4.1.1 item 3 (Critical and Ordinary).
+- Concrete-governed anchorage without a source-backed strength stays open: the verdict is INCOMPLETE and the open
+  items are listed, never a pass.
+- `redesign.suite_targets` lists `force_controlled_base_connection` and `base_connection_not_evaluated` rows beside
+  the column targets.
+- The block enters the record key.
+
+The DDM keeps the package fixity (open item).
+
 ## Design criteria document (16.1.4)
 
 `python -m nlrha criteria <package> [--project ..] [--engineer ..] [--reviewer ..] [--params ..]` writes

@@ -1488,8 +1488,8 @@ def build_nonlinear(pkg, prm, PG, verbose=True, member_nseg=None, plasticity=Non
     MG.clear_native_releases()                                 # RF-20
     for t, xyz in m.nodes.items():
         ops.node(t, *xyz)
-    for t, fl in m.fixes.items():
-        ops.fix(t, *fl)
+    from . import base_connections as BCN                  # RF-32: fixed bases of the HR block -> elastic rotational springs
+    _bc_plan = BCN.apply_fixes(ops, pkg, prm)
     tiny = 1e-8 * min((v[0] for v in m.masses.values() if v[0] > 0), default=1.0)   # R2 patch (NL-R2-01b): masters carry explicit 0.0 masses when the CoM node holds the mass
     for t in m.nodes:
         ops.mass(t, *([tiny] * 6))
@@ -1520,6 +1520,7 @@ def build_nonlinear(pkg, prm, PG, verbose=True, member_nseg=None, plasticity=Non
             beam_side[nj] = bn
             ops.node(bn, *m.nodes[nj])
             ops.mass(bn, *([tiny] * 6))
+    stats["base_connections"] = BCN.summary(_bc_plan)      # RF-32
     ctx = element_context(pkg, prm)
     from . import joint_modifiers as JM                     # RF-22: C5.4a.1.a.1 (a), (b), (d) per FR hinge end
     jplan = JM.plan(pkg, prm, PG)
@@ -2134,6 +2135,10 @@ def pushover(pkg, hinges, direction, loads, prm, max_roof_drift=0.08, dU0=None, 
     from . import column_fc as CFC                                # B7: concurrent column end forces at every step
     col_meta = CFC.column_meta(pkg, axis)
     rec = dict(u=[], V=[], story_u=[], hinge_pl=[], hinge_M=[], col_N=[], col_PM=[])
+    from . import base_connections as BCN                         # RF-32: elastic base springs of the HR block
+    bplan = BCN.plan(pkg, prm)
+    if bplan["nodes"]:
+        rec["base_F"] = []
     hz = sorted(hinges)
     B = [max(hinges[t]["spec"].b_pl, 1e-9) for t in hz]
     A = [max(hinges[t]["spec"].a_pl, 1e-9) for t in hz]
@@ -2158,6 +2163,8 @@ def pushover(pkg, hinges, direction, loads, prm, max_roof_drift=0.08, dU0=None, 
         rec["brace_b_ratio"].append(max([abs(pl[i]) / B[i] for i in range(len(pl)) if not grav[i]] or [0.0]))
         rec["col_N"].append([ops.eleResponse(c, "localForce")[0] for c in cols])
         rec["col_PM"].append(CFC.record(col_meta))
+        if bplan["nodes"]:                                        # RF-32: base connection forces (reactions already formed)
+            rec["base_F"].append({str(n): [P, M, V] for n, (P, M, V) in BCN.forces(ops, bplan, reactions=False).items()})
         if ebf_tags:                                              # axial force, + tension (first entry = gravity state)
             rec["ebf_N"].append([(ops.eleResponse(b, "axialForce") or [0.0])[0] for b in ebf_tags])
     snapshot()

@@ -1,0 +1,2276 @@
+{
+ "block": {
+  "schema": "steltic.base_conn/1",
+  "units": {
+   "length": "in",
+   "force": "kip",
+   "moment": "kip-in",
+   "stress": "ksi",
+   "rotational_stiffness": "kip-in/rad"
+  },
+  "source": {
+   "engine": "steltic",
+   "rev": "3a948bb",
+   "rule": "base_connections.base_connection_block: every column-base node (lower node of a column element restrained by ops.fix) takes the one base record whose section / node_tags admit it; fixity per column axis from the restrained rotational DOF and the column orientation; strengths by the stress-block equilibrium with the J8 / F11-1 / J3.7 / J3.8 / J2.4 component limits"
+  },
+  "classification": "Nonlinear procedures: every column-base connection action (concrete bearing, base-plate flexure, anchor-rod tension, shear and combined tension-shear, concrete-governed anchorage, column-to-plate weld) is FORCE-controlled: AISC 342-22 has no nonlinear modelling parameters or acceptance criteria for column bases (C5.5 gives the PR end-plate m for linear procedures only; ASCE 41-23 7.5.1.1), checked against the lower-bound strength QCL (C5.4b.1, C5.3b.2); C5.5: anchor-rod limit states governed by the concrete are force-controlled. The base is not a fuse: the spring is linear elastic with no strength cap and the base hinge stays in the column.",
+  "stiffness_method": "K_theta = MCE/0.005 rad (AISC 342-22 commentary Eq. C-C5-1, cited by commentary C5.2b for column bases; no design authority) unless the record supplies a tested or user-supplied value with its source (C5.2b: testing or analysis)",
+  "basis": "AISC 341-22 D2.6 required strengths (D2.6a axial, D2.6b shear, D2.6c flexure); AISC 360-22 J8, F11-1, J3.7 / Table J3.2, J3.8, J2.4 / Table J2.5 / Eq. J2-5; AISC 342-22 A5.2a material properties, C5.2b, C5.3a.3, C5.3b.2, C5.4b.1, C5.4b.3, C5.5; stress-block equilibrium",
+  "note": "Built by base_connections.base_connection_block(pkg, cfg) from the agent's column-base records (connections[i].geometry) and the analysis model; edit the records, never this block.",
+  "by_node": {
+   "0": {
+    "column_tag": 1,
+    "column_section": "W14X90",
+    "xyz_in": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "strong_dir": "X",
+    "dof_map": {
+     "strong": 5,
+     "weak": 4
+    },
+    "fixity": {
+     "strong": "fixed",
+     "weak": "fixed"
+    },
+    "status": "designed",
+    "connection_id": "conn-base-col-W14X90",
+    "geometry": {
+     "type": "exposed_base_plate",
+     "section": "W14X90",
+     "plate": {
+      "N_in": 24.0,
+      "B_in": 22.0,
+      "t_in": 2.5,
+      "grade": "A572 Gr. 50",
+      "Fy_ksi": 50.0,
+      "Fu_ksi": 65.0,
+      "Ry": 1.1,
+      "Rt": 1.2,
+      "R_basis": "test value"
+     },
+     "rods": {
+      "n_total": 8,
+      "dia_in": 1.25,
+      "grade": "F1554 Gr. 55",
+      "Fy_ksi": 55.0,
+      "Fu_ksi": 75.0,
+      "Ry": 1.0,
+      "Rt": 1.0,
+      "R_basis": "test value",
+      "threads_excluded": false,
+      "layout": {
+       "strong": {
+        "n_tension": 4,
+        "f_in": 9.5
+       },
+       "weak": {
+        "n_tension": 2,
+        "f_in": 9.0
+       }
+      }
+     },
+     "weld": {
+      "type": "fillet",
+      "w_in": 0.5,
+      "FEXX_ksi": 70.0
+     },
+     "concrete": {
+      "fc_ksi": 4.0,
+      "A2_over_A1": 2.0
+     },
+     "column": {
+      "Fy_ksi": 50.0,
+      "Ry": 1.1,
+      "R_basis": "test value"
+     },
+     "plate_cantilevers": {
+      "strong": {
+       "m_in": 5.35,
+       "x_in": 2.86,
+       "b_t_in": 22.0
+      },
+      "weak": {
+       "m_in": 5.2,
+       "x_in": 3.2,
+       "b_t_in": 24.0
+      }
+     },
+     "A2_over_A1_used": 2.0,
+     "rod_Ab_in2": 1.2272,
+     "axes": {
+      "strong": {
+       "L": 24.0,
+       "W": 22.0,
+       "t": 2.5,
+       "f": 9.5,
+       "n_t": 4.0,
+       "m": 5.35,
+       "x": 2.86,
+       "b_t": 22.0
+      },
+      "weak": {
+       "L": 22.0,
+       "W": 24.0,
+       "t": 2.5,
+       "f": 9.0,
+       "n_t": 2.0,
+       "m": 5.2,
+       "x": 3.2,
+       "b_t": 24.0
+      }
+     }
+    },
+    "axes": {
+     "strong": {
+      "P_ref_kip": 300.0,
+      "K_rot_kipin_per_rad": 1593536.0,
+      "K_basis_kind": "commentary_C-C5-1",
+      "K_source": "commentary C-C5-1, no design authority",
+      "K_rot_override": null,
+      "MCE_used_kipin": 7967.7,
+      "K_basis": "K_theta = MCE/0.005 = 7968/0.005 (AISC 342-22 commentary Eq. C-C5-1, cited by commentary C5.2b for column bases; no design authority), MCE = expected flexural strength at P_ref = 300.0 kip",
+      "M_expected_kipin": 7967.7,
+      "M_lower_kipin": 7967.7,
+      "M_upper_kipin": 7967.7,
+      "governing_component": "anchor_rod_tension",
+      "M_P": [
+       [
+        -248.5,
+        2950.9,
+        2950.9,
+        2950.9
+       ],
+       [
+        36.4,
+        5911.7,
+        5911.7,
+        5911.7
+       ],
+       [
+        300.0,
+        7967.7,
+        7967.7,
+        7967.7
+       ],
+       [
+        321.4,
+        8105.8,
+        8105.8,
+        8105.8
+       ],
+       [
+        606.3,
+        8453.0,
+        8453.0,
+        9531.7
+       ],
+       [
+        891.3,
+        8453.0,
+        8453.0,
+        10190.3
+       ],
+       [
+        1176.2,
+        8453.0,
+        8453.0,
+        10081.3
+       ],
+       [
+        1461.2,
+        8453.0,
+        8453.0,
+        9204.6
+       ],
+       [
+        1746.1,
+        7560.7,
+        7560.7,
+        7560.7
+       ],
+       [
+        2031.0,
+        5154.6,
+        5154.6,
+        5154.6
+       ]
+      ],
+      "M_P_columns": [
+       "P_kip",
+       "M_lower_kipin",
+       "M_expected_kipin",
+       "M_upper_kipin"
+      ],
+      "stress_block": {
+       "N_in": 24.0,
+       "f_in": 9.5,
+       "n_tension": 4,
+       "q_lower_kip_per_in": 105.78,
+       "q_expected_kip_per_in": 105.78
+      },
+      "design_check": {
+       "Mu_kipin": 9498.5,
+       "Mu_basis": "AISC 341-22 D2.6c(b)(1): 1.1RyFyZ/alpha_s of the column (Ry 1.10, Fy 50.0 ksi, Z 157.0 in3, alpha_s = 1.0 LRFD)",
+       "cases": [
+        {
+         "Pu_kip": 300.0,
+         "phiMn_kipin": 6182.5,
+         "governing_component": "anchor_rod_tension",
+         "rod_group_tension_kip": 480.3,
+         "DC": 1.536
+        },
+        {
+         "Pu_kip": -50.0,
+         "phiMn_kipin": 3672.9,
+         "governing_component": "anchor_rod_tension",
+         "rod_group_tension_kip": 556.4,
+         "DC": 2.586
+        }
+       ],
+       "DC": 2.586
+      }
+     },
+     "weak": {
+      "P_ref_kip": 300.0,
+      "K_rot_kipin_per_rad": 624308.0,
+      "K_basis_kind": "commentary_C-C5-1",
+      "K_source": "commentary C-C5-1, no design authority",
+      "K_rot_override": null,
+      "MCE_used_kipin": 3121.5,
+      "K_basis": "K_theta = MCE/0.005 = 3122/0.005 (AISC 342-22 commentary Eq. C-C5-1, cited by commentary C5.2b for column bases; no design authority), MCE = expected flexural strength at P_ref = 300.0 kip",
+      "M_expected_kipin": 3121.5,
+      "M_lower_kipin": 3121.5,
+      "M_upper_kipin": 5229.7,
+      "governing_component": "weld",
+      "M_P": [
+       [
+        -124.3,
+        1393.0,
+        1393.0,
+        1393.0
+       ],
+       [
+        145.2,
+        3121.5,
+        3121.5,
+        4010.7
+       ],
+       [
+        300.0,
+        3121.5,
+        3121.5,
+        5229.7
+       ],
+       [
+        414.6,
+        3121.5,
+        3121.5,
+        5998.4
+       ],
+       [
+        684.0,
+        3121.5,
+        3121.5,
+        7357.2
+       ],
+       [
+        953.4,
+        3121.5,
+        3121.5,
+        8087.0
+       ],
+       [
+        1222.8,
+        3121.5,
+        3121.5,
+        8188.0
+       ],
+       [
+        1492.2,
+        3121.5,
+        3121.5,
+        7660.0
+       ],
+       [
+        1761.6,
+        3121.5,
+        3121.5,
+        6503.1
+       ],
+       [
+        2031.0,
+        3121.5,
+        3121.5,
+        4717.3
+       ]
+      ],
+      "M_P_columns": [
+       "P_kip",
+       "M_lower_kipin",
+       "M_expected_kipin",
+       "M_upper_kipin"
+      ],
+      "stress_block": {
+       "N_in": 22.0,
+       "f_in": 9.0,
+       "n_tension": 2,
+       "q_lower_kip_per_in": 115.4,
+       "q_expected_kip_per_in": 115.4
+      },
+      "design_check": {
+       "Mu_kipin": 4573.8,
+       "Mu_basis": "AISC 341-22 D2.6c(b)(1): 1.1RyFyZ/alpha_s of the column (Ry 1.10, Fy 50.0 ksi, Z 75.6 in3, alpha_s = 1.0 LRFD)",
+       "cases": [
+        {
+         "Pu_kip": 300.0,
+         "phiMn_kipin": 2341.2,
+         "governing_component": "weld",
+         "rod_group_tension_kip": 123.5,
+         "DC": 1.954
+        },
+        {
+         "Pu_kip": -50.0,
+         "phiMn_kipin": 1501.8,
+         "governing_component": "anchor_rod_tension",
+         "rod_group_tension_kip": 272.7,
+         "DC": 3.046
+        }
+       ],
+       "DC": 3.046
+      }
+     }
+    },
+    "components": [
+     {
+      "name": "anchor_rod_tension",
+      "axis": "strong",
+      "action": "anchor_tension",
+      "limit_state": "tension rupture of the anchor rods",
+      "clause": "AISC 360-22 J3.7 Eq. J3-1, Table J3.2 threaded parts Fnt = 0.75Fu",
+      "governed_by_concrete": false,
+      "classification": "force",
+      "classification_basis": "AISC 342-22 C5.4b.1, C5.4b.3, C5.5; ASCE 41-23 7.5.1.1 (no nonlinear acceptance criteria for column bases)",
+      "status": "evaluated",
+      "Q_lower_bound": {
+       "value": 276.12,
+       "unit": "kip (rod group, 4 rods)"
+      },
+      "Q_expected": {
+       "value": 276.12,
+       "unit": "kip (rod group, 4 rods)"
+      },
+      "Q_design": {
+       "phi": 0.75,
+       "value": 207.09,
+       "unit": "kip (rod group, 4 rods)"
+      },
+      "M_lower_kipin": 7967.7,
+      "M_expected_kipin": 7967.7,
+      "P_ref_kip": 300.0
+     },
+     {
+      "name": "concrete_bearing",
+      "axis": "strong",
+      "action": "bearing",
+      "limit_state": "concrete bearing under the stress block",
+      "clause": "AISC 360-22 J8 Eq. J8-1 / J8-2 (0.85f'c sqrt(A2/A1) <= 1.7f'c)",
+      "governed_by_concrete": true,
+      "classification": "force",
+      "classification_basis": "AISC 342-22 C5.4b.1, C5.4b.3, C5.5; ASCE 41-23 7.5.1.1 (no nonlinear acceptance criteria for column bases)",
+      "status": "evaluated",
+      "Q_lower_bound": {
+       "value": 4.81,
+       "unit": "ksi"
+      },
+      "Q_expected": {
+       "value": 4.81,
+       "unit": "ksi"
+      },
+      "Q_design": {
+       "phi": 0.65,
+       "value": 3.13,
+       "unit": "ksi"
+      },
+      "M_lower_kipin": 21599.1,
+      "M_expected_kipin": 21599.1,
+      "P_ref_kip": 300.0
+     },
+     {
+      "name": "plate_flexure_compression_side",
+      "axis": "strong",
+      "action": "flexure",
+      "limit_state": "base-plate yielding on the compression side (cantilever m)",
+      "clause": "AISC 360-22 F11.1 Eq. F11-1 per unit width",
+      "governed_by_concrete": false,
+      "classification": "force",
+      "classification_basis": "AISC 342-22 C5.4b.1, C5.4b.3, C5.5; ASCE 41-23 7.5.1.1 (no nonlinear acceptance criteria for column bases)",
+      "status": "evaluated",
+      "Q_lower_bound": {
+       "value": 5.46,
+       "unit": "ksi (bearing stress at plate yield, block longer than m)"
+      },
+      "Q_expected": {
+       "value": 6.0,
+       "unit": "ksi (bearing stress at plate yield, block longer than m)"
+      },
+      "Q_design": {
+       "phi": 0.9,
+       "value": 4.91,
+       "unit": "ksi (bearing stress at plate yield, block longer than m)"
+      },
+      "M_lower_kipin": 24907.6,
+      "M_expected_kipin": 27683.4,
+      "P_ref_kip": 300.0
+     },
+     {
+      "name": "plate_flexure_tension_side",
+      "axis": "strong",
+      "action": "flexure",
+      "limit_state": "base-plate yielding on the tension side (rod line to x)",
+      "clause": "AISC 360-22 F11.1 Eq. F11-1 per unit width over b_t",
+      "governed_by_concrete": false,
+      "classification": "force",
+      "classification_basis": "AISC 342-22 C5.4b.1, C5.4b.3, C5.5; ASCE 41-23 7.5.1.1 (no nonlinear acceptance criteria for column bases)",
+      "status": "evaluated",
+      "Q_lower_bound": {
+       "value": 600.96,
+       "unit": "kip (rod-group force)"
+      },
+      "Q_expected": {
+       "value": 661.06,
+       "unit": "kip (rod-group force)"
+      },
+      "Q_design": {
+       "phi": 0.9,
+       "value": 540.87,
+       "unit": "kip (rod-group force)"
+      },
+      "M_lower_kipin": 12683.9,
+      "M_expected_kipin": 13447.1,
+      "P_ref_kip": 300.0
+     },
+     {
+      "name": "weld",
+      "axis": "strong",
+      "action": "weld",
+      "limit_state": "column-to-plate fillet weld rupture",
+      "clause": "AISC 360-22 J2.4, Table J2.5 (Fnw = 0.60FEXX), Eq. J2-5 (1.5, transverse)",
+      "governed_by_concrete": false,
+      "classification": "force",
+      "classification_basis": "AISC 342-22 C5.4b.1, C5.4b.3, C5.5; ASCE 41-23 7.5.1.1 (no nonlinear acceptance criteria for column bases)",
+      "status": "evaluated",
+      "Q_lower_bound": {
+       "value": 8453.04,
+       "unit": "kip-in"
+      },
+      "Q_expected": {
+       "value": 8453.04,
+       "unit": "kip-in"
+      },
+      "Q_design": {
+       "phi": 0.75,
+       "value": 6339.78,
+       "unit": "kip-in"
+      },
+      "M_lower_kipin": 8453.0,
+      "M_expected_kipin": 8453.0,
+      "P_ref_kip": 300.0
+     },
+     {
+      "name": "anchor_concrete_tension",
+      "axis": "strong",
+      "action": "anchor_concrete_tension",
+      "limit_state": "concrete breakout / pullout / side-face blowout of the tension rods (ACI 318 Ch. 17)",
+      "clause": "ACI 318-19 Ch. 17",
+      "governed_by_concrete": true,
+      "classification": "force",
+      "classification_basis": "AISC 342-22 C5.4b.1, C5.4b.3, C5.5; ASCE 41-23 7.5.1.1 (no nonlinear acceptance criteria for column bases); C5.5: anchor-rod limit states governed by the concrete",
+      "status": "not_evaluated",
+      "reason": "ACI 318 not in corpus",
+      "Q_lower_bound": null,
+      "Q_expected": null,
+      "Q_design": null
+     },
+     {
+      "name": "anchor_rod_tension",
+      "axis": "weak",
+      "action": "anchor_tension",
+      "limit_state": "tension rupture of the anchor rods",
+      "clause": "AISC 360-22 J3.7 Eq. J3-1, Table J3.2 threaded parts Fnt = 0.75Fu",
+      "governed_by_concrete": false,
+      "classification": "force",
+      "classification_basis": "AISC 342-22 C5.4b.1, C5.4b.3, C5.5; ASCE 41-23 7.5.1.1 (no nonlinear acceptance criteria for column bases)",
+      "status": "evaluated",
+      "Q_lower_bound": {
+       "value": 138.06,
+       "unit": "kip (rod group, 2 rods)"
+      },
+      "Q_expected": {
+       "value": 138.06,
+       "unit": "kip (rod group, 2 rods)"
+      },
+      "Q_design": {
+       "phi": 0.75,
+       "value": 103.54,
+       "unit": "kip (rod group, 2 rods)"
+      },
+      "M_lower_kipin": 5229.7,
+      "M_expected_kipin": 5229.7,
+      "P_ref_kip": 300.0
+     },
+     {
+      "name": "concrete_bearing",
+      "axis": "weak",
+      "action": "bearing",
+      "limit_state": "concrete bearing under the stress block",
+      "clause": "AISC 360-22 J8 Eq. J8-1 / J8-2 (0.85f'c sqrt(A2/A1) <= 1.7f'c)",
+      "governed_by_concrete": true,
+      "classification": "force",
+      "classification_basis": "AISC 342-22 C5.4b.1, C5.4b.3, C5.5; ASCE 41-23 7.5.1.1 (no nonlinear acceptance criteria for column bases)",
+      "status": "evaluated",
+      "Q_lower_bound": {
+       "value": 4.81,
+       "unit": "ksi"
+      },
+      "Q_expected": {
+       "value": 4.81,
+       "unit": "ksi"
+      },
+      "Q_design": {
+       "phi": 0.65,
+       "value": 3.13,
+       "unit": "ksi"
+      },
+      "M_lower_kipin": 20380.0,
+      "M_expected_kipin": 20380.0,
+      "P_ref_kip": 300.0
+     },
+     {
+      "name": "plate_flexure_compression_side",
+      "axis": "weak",
+      "action": "flexure",
+      "limit_state": "base-plate yielding on the compression side (cantilever m)",
+      "clause": "AISC 360-22 F11.1 Eq. F11-1 per unit width",
+      "governed_by_concrete": false,
+      "classification": "force",
+      "classification_basis": "AISC 342-22 C5.4b.1, C5.4b.3, C5.5; ASCE 41-23 7.5.1.1 (no nonlinear acceptance criteria for column bases)",
+      "status": "evaluated",
+      "Q_lower_bound": {
+       "value": 5.78,
+       "unit": "ksi (bearing stress at plate yield, block longer than m)"
+      },
+      "Q_expected": {
+       "value": 6.36,
+       "unit": "ksi (bearing stress at plate yield, block longer than m)"
+      },
+      "Q_design": {
+       "phi": 0.9,
+       "value": 5.2,
+       "unit": "ksi (bearing stress at plate yield, block longer than m)"
+      },
+      "M_lower_kipin": 25036.7,
+      "M_expected_kipin": 27810.4,
+      "P_ref_kip": 300.0
+     },
+     {
+      "name": "plate_flexure_tension_side",
+      "axis": "weak",
+      "action": "flexure",
+      "limit_state": "base-plate yielding on the tension side (rod line to x)",
+      "clause": "AISC 360-22 F11.1 Eq. F11-1 per unit width over b_t",
+      "governed_by_concrete": false,
+      "classification": "force",
+      "classification_basis": "AISC 342-22 C5.4b.1, C5.4b.3, C5.5; ASCE 41-23 7.5.1.1 (no nonlinear acceptance criteria for column bases)",
+      "status": "evaluated",
+      "Q_lower_bound": {
+       "value": 585.94,
+       "unit": "kip (rod-group force)"
+      },
+      "Q_expected": {
+       "value": 644.53,
+       "unit": "kip (rod-group force)"
+      },
+      "Q_design": {
+       "phi": 0.9,
+       "value": 527.34,
+       "unit": "kip (rod-group force)"
+      },
+      "M_lower_kipin": 11618.0,
+      "M_expected_kipin": 12325.2,
+      "P_ref_kip": 300.0
+     },
+     {
+      "name": "weld",
+      "axis": "weak",
+      "action": "weld",
+      "limit_state": "column-to-plate fillet weld rupture",
+      "clause": "AISC 360-22 J2.4, Table J2.5 (Fnw = 0.60FEXX), Eq. J2-5 (1.5, transverse)",
+      "governed_by_concrete": false,
+      "classification": "force",
+      "classification_basis": "AISC 342-22 C5.4b.1, C5.4b.3, C5.5; ASCE 41-23 7.5.1.1 (no nonlinear acceptance criteria for column bases)",
+      "status": "evaluated",
+      "Q_lower_bound": {
+       "value": 3121.54,
+       "unit": "kip-in"
+      },
+      "Q_expected": {
+       "value": 3121.54,
+       "unit": "kip-in"
+      },
+      "Q_design": {
+       "phi": 0.75,
+       "value": 2341.15,
+       "unit": "kip-in"
+      },
+      "M_lower_kipin": 3121.5,
+      "M_expected_kipin": 3121.5,
+      "P_ref_kip": 300.0
+     },
+     {
+      "name": "anchor_concrete_tension",
+      "axis": "weak",
+      "action": "anchor_concrete_tension",
+      "limit_state": "concrete breakout / pullout / side-face blowout of the tension rods (ACI 318 Ch. 17)",
+      "clause": "ACI 318-19 Ch. 17",
+      "governed_by_concrete": true,
+      "classification": "force",
+      "classification_basis": "AISC 342-22 C5.4b.1, C5.4b.3, C5.5; ASCE 41-23 7.5.1.1 (no nonlinear acceptance criteria for column bases); C5.5: anchor-rod limit states governed by the concrete",
+      "status": "not_evaluated",
+      "reason": "ACI 318 not in corpus",
+      "Q_lower_bound": null,
+      "Q_expected": null,
+      "Q_design": null
+     },
+     {
+      "name": "anchor_rod_shear",
+      "axis": "shear",
+      "action": "anchor_shear",
+      "limit_state": "shear rupture of the anchor rods (threads not excluded)",
+      "clause": "AISC 360-22 J3.7 Eq. J3-1, Table J3.2 threaded parts Fnv = 0.450Fu",
+      "governed_by_concrete": false,
+      "classification": "force",
+      "classification_basis": "AISC 342-22 C5.4b.1, C5.4b.3, C5.5; ASCE 41-23 7.5.1.1 (no nonlinear acceptance criteria for column bases)",
+      "status": "evaluated",
+      "Q_lower_bound": {
+       "value": 331.3,
+       "unit": "kip"
+      },
+      "Q_expected": {
+       "value": 331.3,
+       "unit": "kip"
+      },
+      "Q_design": {
+       "phi": 0.75,
+       "value": 248.5,
+       "unit": "kip"
+      }
+     },
+     {
+      "name": "anchor_concrete_shear",
+      "axis": "shear",
+      "action": "anchor_concrete_shear",
+      "limit_state": "concrete breakout / pryout of the anchors in shear (ACI 318 Ch. 17)",
+      "clause": "ACI 318-19 Ch. 17",
+      "governed_by_concrete": true,
+      "classification": "force",
+      "classification_basis": "AISC 342-22 C5.4b.1, C5.4b.3, C5.5; ASCE 41-23 7.5.1.1 (no nonlinear acceptance criteria for column bases); C5.5: anchor-rod limit states governed by the concrete",
+      "status": "not_evaluated",
+      "reason": "ACI 318 not in corpus",
+      "Q_lower_bound": null,
+      "Q_expected": null,
+      "Q_design": null
+     },
+     {
+      "name": "anchor_rod_tension_shear",
+      "axis": "both",
+      "action": "anchor_tension_shear",
+      "limit_state": "combined tension and shear per rod (bearing-type)",
+      "clause": "AISC 360-22 J3.8 (Eq. J3-2, J3-3a), Table J3.2 threaded parts",
+      "governed_by_concrete": false,
+      "classification": "force",
+      "classification_basis": "AISC 342-22 C5.4b.1, C5.4b.3, C5.5; ASCE 41-23 7.5.1.1 (no nonlinear acceptance criteria for column bases)",
+      "status": "evaluated",
+      "Fnt_kip_per_rod": {
+       "lower_bound": 69.03,
+       "expected": 69.03
+      },
+      "Fnv_kip_per_rod": {
+       "lower_bound": 41.42,
+       "expected": 41.42
+      },
+      "phi": 0.75,
+      "Ab_in2": 1.2272,
+      "n_total": 8,
+      "interaction": "Rn = F'nt Ab (J3-2); F'nt = 1.3Fnt - Fnt/(phi Fnv) frv <= Fnt (J3-3a, LRFD as printed); values above are nominal (no phi); V shared equally by n_total rods; rod tension from the stress block (axes.<axis>.stress_block)",
+      "Q_lower_bound": {
+       "value": 69.03,
+       "unit": "kip per rod (Fnt Ab, no shear)"
+      },
+      "Q_expected": {
+       "value": 69.03,
+       "unit": "kip per rod (Fnt Ab, no shear)"
+      },
+      "Q_design": {
+       "phi": 0.75,
+       "value": 51.77,
+       "unit": "kip per rod"
+      },
+      "design_check": {
+       "strong": {
+        "rows": [
+         {
+          "Pu_kip": 300.0,
+          "Tu_per_rod_kip": 120.08,
+          "frv_ksi": 11.28,
+          "Fnt_prime_ksi": 48.07,
+          "phiRn_per_rod_kip": 44.24,
+          "DC": 2.714
+         },
+         {
+          "Pu_kip": -50.0,
+          "Tu_per_rod_kip": 139.1,
+          "frv_ksi": 11.28,
+          "Fnt_prime_ksi": 48.07,
+          "phiRn_per_rod_kip": 44.24,
+          "DC": 3.144
+         }
+        ],
+        "DC": 3.144
+       },
+       "weak": {
+        "rows": [
+         {
+          "Pu_kip": 300.0,
+          "Tu_per_rod_kip": 61.75,
+          "frv_ksi": 5.43,
+          "Fnt_prime_ksi": 56.25,
+          "phiRn_per_rod_kip": 51.77,
+          "DC": 1.193
+         },
+         {
+          "Pu_kip": -50.0,
+          "Tu_per_rod_kip": 136.35,
+          "frv_ksi": 5.43,
+          "Fnt_prime_ksi": 56.25,
+          "phiRn_per_rod_kip": 51.77,
+          "DC": 2.634
+         }
+        ],
+        "DC": 2.634
+       }
+      }
+     }
+    ],
+    "shear_check": {
+     "strong": {
+      "Vu_kip": 110.7,
+      "Vu_basis": "AISC 341-22 D2.6b(b)(1) 2RyFyZ/(alpha_s H), H = 156.0 in",
+      "phiVn_kip": 248.5,
+      "DC": 0.445,
+      "concrete_anchorage": "not_evaluated (ACI 318 not in corpus)"
+     },
+     "weak": {
+      "Vu_kip": 53.3,
+      "Vu_basis": "AISC 341-22 D2.6b(b)(1) 2RyFyZ/(alpha_s H), H = 156.0 in",
+      "phiVn_kip": 248.5,
+      "DC": 0.215,
+      "concrete_anchorage": "not_evaluated (ACI 318 not in corpus)"
+     }
+    },
+    "default_used": [
+     "concrete.expected_factor"
+    ],
+    "not_evaluated": [
+     "concrete-governed anchorage in tension and shear (ACI 318 not in corpus)",
+     "footing / pedestal (out of scope)"
+    ]
+   },
+   "100": {
+    "column_tag": 2,
+    "column_section": "W14X90",
+    "xyz_in": [
+     360.0,
+     0.0,
+     0.0
+    ],
+    "strong_dir": "X",
+    "dof_map": {
+     "strong": 5,
+     "weak": 4
+    },
+    "fixity": {
+     "strong": "fixed",
+     "weak": "pinned"
+    },
+    "status": "designed",
+    "connection_id": "conn-base-col-W14X90",
+    "geometry": {
+     "type": "exposed_base_plate",
+     "section": "W14X90",
+     "plate": {
+      "N_in": 24.0,
+      "B_in": 22.0,
+      "t_in": 2.5,
+      "grade": "A572 Gr. 50",
+      "Fy_ksi": 50.0,
+      "Fu_ksi": 65.0,
+      "Ry": 1.1,
+      "Rt": 1.2,
+      "R_basis": "test value"
+     },
+     "rods": {
+      "n_total": 8,
+      "dia_in": 1.25,
+      "grade": "F1554 Gr. 55",
+      "Fy_ksi": 55.0,
+      "Fu_ksi": 75.0,
+      "Ry": 1.0,
+      "Rt": 1.0,
+      "R_basis": "test value",
+      "threads_excluded": false,
+      "layout": {
+       "strong": {
+        "n_tension": 4,
+        "f_in": 9.5
+       },
+       "weak": {
+        "n_tension": 2,
+        "f_in": 9.0
+       }
+      }
+     },
+     "weld": {
+      "type": "fillet",
+      "w_in": 0.5,
+      "FEXX_ksi": 70.0
+     },
+     "concrete": {
+      "fc_ksi": 4.0,
+      "A2_over_A1": 2.0
+     },
+     "column": {
+      "Fy_ksi": 50.0,
+      "Ry": 1.1,
+      "R_basis": "test value"
+     },
+     "plate_cantilevers": {
+      "strong": {
+       "m_in": 5.35,
+       "x_in": 2.86,
+       "b_t_in": 22.0
+      },
+      "weak": {
+       "m_in": 5.2,
+       "x_in": 3.2,
+       "b_t_in": 24.0
+      }
+     },
+     "A2_over_A1_used": 2.0,
+     "rod_Ab_in2": 1.2272,
+     "axes": {
+      "strong": {
+       "L": 24.0,
+       "W": 22.0,
+       "t": 2.5,
+       "f": 9.5,
+       "n_t": 4.0,
+       "m": 5.35,
+       "x": 2.86,
+       "b_t": 22.0
+      }
+     }
+    },
+    "axes": {
+     "strong": {
+      "P_ref_kip": 300.0,
+      "K_rot_kipin_per_rad": 1593536.0,
+      "K_basis_kind": "commentary_C-C5-1",
+      "K_source": "commentary C-C5-1, no design authority",
+      "K_rot_override": null,
+      "MCE_used_kipin": 7967.7,
+      "K_basis": "K_theta = MCE/0.005 = 7968/0.005 (AISC 342-22 commentary Eq. C-C5-1, cited by commentary C5.2b for column bases; no design authority), MCE = expected flexural strength at P_ref = 300.0 kip",
+      "M_expected_kipin": 7967.7,
+      "M_lower_kipin": 7967.7,
+      "M_upper_kipin": 7967.7,
+      "governing_component": "anchor_rod_tension",
+      "M_P": [
+       [
+        -248.5,
+        2950.9,
+        2950.9,
+        2950.9
+       ],
+       [
+        36.4,
+        5911.7,
+        5911.7,
+        5911.7
+       ],
+       [
+        300.0,
+        7967.7,
+        7967.7,
+        7967.7
+       ],
+       [
+        321.4,
+        8105.8,
+        8105.8,
+        8105.8
+       ],
+       [
+        606.3,
+        8453.0,
+        8453.0,
+        9531.7
+       ],
+       [
+        891.3,
+        8453.0,
+        8453.0,
+        10190.3
+       ],
+       [
+        1176.2,
+        8453.0,
+        8453.0,
+        10081.3
+       ],
+       [
+        1461.2,
+        8453.0,
+        8453.0,
+        9204.6
+       ],
+       [
+        1746.1,
+        7560.7,
+        7560.7,
+        7560.7
+       ],
+       [
+        2031.0,
+        5154.6,
+        5154.6,
+        5154.6
+       ]
+      ],
+      "M_P_columns": [
+       "P_kip",
+       "M_lower_kipin",
+       "M_expected_kipin",
+       "M_upper_kipin"
+      ],
+      "stress_block": {
+       "N_in": 24.0,
+       "f_in": 9.5,
+       "n_tension": 4,
+       "q_lower_kip_per_in": 105.78,
+       "q_expected_kip_per_in": 105.78
+      },
+      "design_check": {
+       "Mu_kipin": 9498.5,
+       "Mu_basis": "AISC 341-22 D2.6c(b)(1): 1.1RyFyZ/alpha_s of the column (Ry 1.10, Fy 50.0 ksi, Z 157.0 in3, alpha_s = 1.0 LRFD)",
+       "cases": [
+        {
+         "Pu_kip": 300.0,
+         "phiMn_kipin": 6182.5,
+         "governing_component": "anchor_rod_tension",
+         "rod_group_tension_kip": 480.3,
+         "DC": 1.536
+        },
+        {
+         "Pu_kip": -50.0,
+         "phiMn_kipin": 3672.9,
+         "governing_component": "anchor_rod_tension",
+         "rod_group_tension_kip": 556.4,
+         "DC": 2.586
+        }
+       ],
+       "DC": 2.586
+      }
+     }
+    },
+    "components": [
+     {
+      "name": "anchor_rod_tension",
+      "axis": "strong",
+      "action": "anchor_tension",
+      "limit_state": "tension rupture of the anchor rods",
+      "clause": "AISC 360-22 J3.7 Eq. J3-1, Table J3.2 threaded parts Fnt = 0.75Fu",
+      "governed_by_concrete": false,
+      "classification": "force",
+      "classification_basis": "AISC 342-22 C5.4b.1, C5.4b.3, C5.5; ASCE 41-23 7.5.1.1 (no nonlinear acceptance criteria for column bases)",
+      "status": "evaluated",
+      "Q_lower_bound": {
+       "value": 276.12,
+       "unit": "kip (rod group, 4 rods)"
+      },
+      "Q_expected": {
+       "value": 276.12,
+       "unit": "kip (rod group, 4 rods)"
+      },
+      "Q_design": {
+       "phi": 0.75,
+       "value": 207.09,
+       "unit": "kip (rod group, 4 rods)"
+      },
+      "M_lower_kipin": 7967.7,
+      "M_expected_kipin": 7967.7,
+      "P_ref_kip": 300.0
+     },
+     {
+      "name": "concrete_bearing",
+      "axis": "strong",
+      "action": "bearing",
+      "limit_state": "concrete bearing under the stress block",
+      "clause": "AISC 360-22 J8 Eq. J8-1 / J8-2 (0.85f'c sqrt(A2/A1) <= 1.7f'c)",
+      "governed_by_concrete": true,
+      "classification": "force",
+      "classification_basis": "AISC 342-22 C5.4b.1, C5.4b.3, C5.5; ASCE 41-23 7.5.1.1 (no nonlinear acceptance criteria for column bases)",
+      "status": "evaluated",
+      "Q_lower_bound": {
+       "value": 4.81,
+       "unit": "ksi"
+      },
+      "Q_expected": {
+       "value": 4.81,
+       "unit": "ksi"
+      },
+      "Q_design": {
+       "phi": 0.65,
+       "value": 3.13,
+       "unit": "ksi"
+      },
+      "M_lower_kipin": 21599.1,
+      "M_expected_kipin": 21599.1,
+      "P_ref_kip": 300.0
+     },
+     {
+      "name": "plate_flexure_compression_side",
+      "axis": "strong",
+      "action": "flexure",
+      "limit_state": "base-plate yielding on the compression side (cantilever m)",
+      "clause": "AISC 360-22 F11.1 Eq. F11-1 per unit width",
+      "governed_by_concrete": false,
+      "classification": "force",
+      "classification_basis": "AISC 342-22 C5.4b.1, C5.4b.3, C5.5; ASCE 41-23 7.5.1.1 (no nonlinear acceptance criteria for column bases)",
+      "status": "evaluated",
+      "Q_lower_bound": {
+       "value": 5.46,
+       "unit": "ksi (bearing stress at plate yield, block longer than m)"
+      },
+      "Q_expected": {
+       "value": 6.0,
+       "unit": "ksi (bearing stress at plate yield, block longer than m)"
+      },
+      "Q_design": {
+       "phi": 0.9,
+       "value": 4.91,
+       "unit": "ksi (bearing stress at plate yield, block longer than m)"
+      },
+      "M_lower_kipin": 24907.6,
+      "M_expected_kipin": 27683.4,
+      "P_ref_kip": 300.0
+     },
+     {
+      "name": "plate_flexure_tension_side",
+      "axis": "strong",
+      "action": "flexure",
+      "limit_state": "base-plate yielding on the tension side (rod line to x)",
+      "clause": "AISC 360-22 F11.1 Eq. F11-1 per unit width over b_t",
+      "governed_by_concrete": false,
+      "classification": "force",
+      "classification_basis": "AISC 342-22 C5.4b.1, C5.4b.3, C5.5; ASCE 41-23 7.5.1.1 (no nonlinear acceptance criteria for column bases)",
+      "status": "evaluated",
+      "Q_lower_bound": {
+       "value": 600.96,
+       "unit": "kip (rod-group force)"
+      },
+      "Q_expected": {
+       "value": 661.06,
+       "unit": "kip (rod-group force)"
+      },
+      "Q_design": {
+       "phi": 0.9,
+       "value": 540.87,
+       "unit": "kip (rod-group force)"
+      },
+      "M_lower_kipin": 12683.9,
+      "M_expected_kipin": 13447.1,
+      "P_ref_kip": 300.0
+     },
+     {
+      "name": "weld",
+      "axis": "strong",
+      "action": "weld",
+      "limit_state": "column-to-plate fillet weld rupture",
+      "clause": "AISC 360-22 J2.4, Table J2.5 (Fnw = 0.60FEXX), Eq. J2-5 (1.5, transverse)",
+      "governed_by_concrete": false,
+      "classification": "force",
+      "classification_basis": "AISC 342-22 C5.4b.1, C5.4b.3, C5.5; ASCE 41-23 7.5.1.1 (no nonlinear acceptance criteria for column bases)",
+      "status": "evaluated",
+      "Q_lower_bound": {
+       "value": 8453.04,
+       "unit": "kip-in"
+      },
+      "Q_expected": {
+       "value": 8453.04,
+       "unit": "kip-in"
+      },
+      "Q_design": {
+       "phi": 0.75,
+       "value": 6339.78,
+       "unit": "kip-in"
+      },
+      "M_lower_kipin": 8453.0,
+      "M_expected_kipin": 8453.0,
+      "P_ref_kip": 300.0
+     },
+     {
+      "name": "anchor_concrete_tension",
+      "axis": "strong",
+      "action": "anchor_concrete_tension",
+      "limit_state": "concrete breakout / pullout / side-face blowout of the tension rods (ACI 318 Ch. 17)",
+      "clause": "ACI 318-19 Ch. 17",
+      "governed_by_concrete": true,
+      "classification": "force",
+      "classification_basis": "AISC 342-22 C5.4b.1, C5.4b.3, C5.5; ASCE 41-23 7.5.1.1 (no nonlinear acceptance criteria for column bases); C5.5: anchor-rod limit states governed by the concrete",
+      "status": "not_evaluated",
+      "reason": "ACI 318 not in corpus",
+      "Q_lower_bound": null,
+      "Q_expected": null,
+      "Q_design": null
+     },
+     {
+      "name": "anchor_rod_shear",
+      "axis": "shear",
+      "action": "anchor_shear",
+      "limit_state": "shear rupture of the anchor rods (threads not excluded)",
+      "clause": "AISC 360-22 J3.7 Eq. J3-1, Table J3.2 threaded parts Fnv = 0.450Fu",
+      "governed_by_concrete": false,
+      "classification": "force",
+      "classification_basis": "AISC 342-22 C5.4b.1, C5.4b.3, C5.5; ASCE 41-23 7.5.1.1 (no nonlinear acceptance criteria for column bases)",
+      "status": "evaluated",
+      "Q_lower_bound": {
+       "value": 331.3,
+       "unit": "kip"
+      },
+      "Q_expected": {
+       "value": 331.3,
+       "unit": "kip"
+      },
+      "Q_design": {
+       "phi": 0.75,
+       "value": 248.5,
+       "unit": "kip"
+      }
+     },
+     {
+      "name": "anchor_concrete_shear",
+      "axis": "shear",
+      "action": "anchor_concrete_shear",
+      "limit_state": "concrete breakout / pryout of the anchors in shear (ACI 318 Ch. 17)",
+      "clause": "ACI 318-19 Ch. 17",
+      "governed_by_concrete": true,
+      "classification": "force",
+      "classification_basis": "AISC 342-22 C5.4b.1, C5.4b.3, C5.5; ASCE 41-23 7.5.1.1 (no nonlinear acceptance criteria for column bases); C5.5: anchor-rod limit states governed by the concrete",
+      "status": "not_evaluated",
+      "reason": "ACI 318 not in corpus",
+      "Q_lower_bound": null,
+      "Q_expected": null,
+      "Q_design": null
+     },
+     {
+      "name": "anchor_rod_tension_shear",
+      "axis": "both",
+      "action": "anchor_tension_shear",
+      "limit_state": "combined tension and shear per rod (bearing-type)",
+      "clause": "AISC 360-22 J3.8 (Eq. J3-2, J3-3a), Table J3.2 threaded parts",
+      "governed_by_concrete": false,
+      "classification": "force",
+      "classification_basis": "AISC 342-22 C5.4b.1, C5.4b.3, C5.5; ASCE 41-23 7.5.1.1 (no nonlinear acceptance criteria for column bases)",
+      "status": "evaluated",
+      "Fnt_kip_per_rod": {
+       "lower_bound": 69.03,
+       "expected": 69.03
+      },
+      "Fnv_kip_per_rod": {
+       "lower_bound": 41.42,
+       "expected": 41.42
+      },
+      "phi": 0.75,
+      "Ab_in2": 1.2272,
+      "n_total": 8,
+      "interaction": "Rn = F'nt Ab (J3-2); F'nt = 1.3Fnt - Fnt/(phi Fnv) frv <= Fnt (J3-3a, LRFD as printed); values above are nominal (no phi); V shared equally by n_total rods; rod tension from the stress block (axes.<axis>.stress_block)",
+      "Q_lower_bound": {
+       "value": 69.03,
+       "unit": "kip per rod (Fnt Ab, no shear)"
+      },
+      "Q_expected": {
+       "value": 69.03,
+       "unit": "kip per rod (Fnt Ab, no shear)"
+      },
+      "Q_design": {
+       "phi": 0.75,
+       "value": 51.77,
+       "unit": "kip per rod"
+      },
+      "design_check": {
+       "strong": {
+        "rows": [
+         {
+          "Pu_kip": 300.0,
+          "Tu_per_rod_kip": 120.08,
+          "frv_ksi": 11.28,
+          "Fnt_prime_ksi": 48.07,
+          "phiRn_per_rod_kip": 44.24,
+          "DC": 2.714
+         },
+         {
+          "Pu_kip": -50.0,
+          "Tu_per_rod_kip": 139.1,
+          "frv_ksi": 11.28,
+          "Fnt_prime_ksi": 48.07,
+          "phiRn_per_rod_kip": 44.24,
+          "DC": 3.144
+         }
+        ],
+        "DC": 3.144
+       }
+      }
+     }
+    ],
+    "shear_check": {
+     "strong": {
+      "Vu_kip": 110.7,
+      "Vu_basis": "AISC 341-22 D2.6b(b)(1) 2RyFyZ/(alpha_s H), H = 156.0 in",
+      "phiVn_kip": 248.5,
+      "DC": 0.445,
+      "concrete_anchorage": "not_evaluated (ACI 318 not in corpus)"
+     }
+    },
+    "default_used": [
+     "concrete.expected_factor"
+    ],
+    "not_evaluated": [
+     "concrete-governed anchorage in tension and shear (ACI 318 not in corpus)",
+     "footing / pedestal (out of scope)"
+    ]
+   },
+   "1": {
+    "column_tag": 3,
+    "column_section": "W14X90",
+    "xyz_in": [
+     0.0,
+     300.0,
+     0.0
+    ],
+    "strong_dir": "X",
+    "dof_map": {
+     "strong": 5,
+     "weak": 4
+    },
+    "fixity": {
+     "strong": "pinned",
+     "weak": "pinned"
+    },
+    "status": "pinned",
+    "connection_id": null
+   },
+   "101": {
+    "column_tag": 4,
+    "column_section": "W14X90",
+    "xyz_in": [
+     360.0,
+     300.0,
+     0.0
+    ],
+    "strong_dir": "Y",
+    "dof_map": {
+     "strong": 4,
+     "weak": 5
+    },
+    "fixity": {
+     "strong": "fixed",
+     "weak": "fixed"
+    },
+    "status": "designed",
+    "connection_id": "conn-base-col-W14X90",
+    "geometry": {
+     "type": "exposed_base_plate",
+     "section": "W14X90",
+     "plate": {
+      "N_in": 24.0,
+      "B_in": 22.0,
+      "t_in": 2.5,
+      "grade": "A572 Gr. 50",
+      "Fy_ksi": 50.0,
+      "Fu_ksi": 65.0,
+      "Ry": 1.1,
+      "Rt": 1.2,
+      "R_basis": "test value"
+     },
+     "rods": {
+      "n_total": 8,
+      "dia_in": 1.25,
+      "grade": "F1554 Gr. 55",
+      "Fy_ksi": 55.0,
+      "Fu_ksi": 75.0,
+      "Ry": 1.0,
+      "Rt": 1.0,
+      "R_basis": "test value",
+      "threads_excluded": false,
+      "layout": {
+       "strong": {
+        "n_tension": 4,
+        "f_in": 9.5
+       },
+       "weak": {
+        "n_tension": 2,
+        "f_in": 9.0
+       }
+      }
+     },
+     "weld": {
+      "type": "fillet",
+      "w_in": 0.5,
+      "FEXX_ksi": 70.0
+     },
+     "concrete": {
+      "fc_ksi": 4.0,
+      "A2_over_A1": 2.0
+     },
+     "column": {
+      "Fy_ksi": 50.0,
+      "Ry": 1.1,
+      "R_basis": "test value"
+     },
+     "plate_cantilevers": {
+      "strong": {
+       "m_in": 5.35,
+       "x_in": 2.86,
+       "b_t_in": 22.0
+      },
+      "weak": {
+       "m_in": 5.2,
+       "x_in": 3.2,
+       "b_t_in": 24.0
+      }
+     },
+     "A2_over_A1_used": 2.0,
+     "rod_Ab_in2": 1.2272,
+     "axes": {
+      "strong": {
+       "L": 24.0,
+       "W": 22.0,
+       "t": 2.5,
+       "f": 9.5,
+       "n_t": 4.0,
+       "m": 5.35,
+       "x": 2.86,
+       "b_t": 22.0
+      },
+      "weak": {
+       "L": 22.0,
+       "W": 24.0,
+       "t": 2.5,
+       "f": 9.0,
+       "n_t": 2.0,
+       "m": 5.2,
+       "x": 3.2,
+       "b_t": 24.0
+      }
+     }
+    },
+    "axes": {
+     "strong": {
+      "P_ref_kip": 300.0,
+      "K_rot_kipin_per_rad": 1593536.0,
+      "K_basis_kind": "commentary_C-C5-1",
+      "K_source": "commentary C-C5-1, no design authority",
+      "K_rot_override": null,
+      "MCE_used_kipin": 7967.7,
+      "K_basis": "K_theta = MCE/0.005 = 7968/0.005 (AISC 342-22 commentary Eq. C-C5-1, cited by commentary C5.2b for column bases; no design authority), MCE = expected flexural strength at P_ref = 300.0 kip",
+      "M_expected_kipin": 7967.7,
+      "M_lower_kipin": 7967.7,
+      "M_upper_kipin": 7967.7,
+      "governing_component": "anchor_rod_tension",
+      "M_P": [
+       [
+        -248.5,
+        2950.9,
+        2950.9,
+        2950.9
+       ],
+       [
+        36.4,
+        5911.7,
+        5911.7,
+        5911.7
+       ],
+       [
+        300.0,
+        7967.7,
+        7967.7,
+        7967.7
+       ],
+       [
+        321.4,
+        8105.8,
+        8105.8,
+        8105.8
+       ],
+       [
+        606.3,
+        8453.0,
+        8453.0,
+        9531.7
+       ],
+       [
+        891.3,
+        8453.0,
+        8453.0,
+        10190.3
+       ],
+       [
+        1176.2,
+        8453.0,
+        8453.0,
+        10081.3
+       ],
+       [
+        1461.2,
+        8453.0,
+        8453.0,
+        9204.6
+       ],
+       [
+        1746.1,
+        7560.7,
+        7560.7,
+        7560.7
+       ],
+       [
+        2031.0,
+        5154.6,
+        5154.6,
+        5154.6
+       ]
+      ],
+      "M_P_columns": [
+       "P_kip",
+       "M_lower_kipin",
+       "M_expected_kipin",
+       "M_upper_kipin"
+      ],
+      "stress_block": {
+       "N_in": 24.0,
+       "f_in": 9.5,
+       "n_tension": 4,
+       "q_lower_kip_per_in": 105.78,
+       "q_expected_kip_per_in": 105.78
+      },
+      "design_check": {
+       "Mu_kipin": 9498.5,
+       "Mu_basis": "AISC 341-22 D2.6c(b)(1): 1.1RyFyZ/alpha_s of the column (Ry 1.10, Fy 50.0 ksi, Z 157.0 in3, alpha_s = 1.0 LRFD)",
+       "cases": [
+        {
+         "Pu_kip": 300.0,
+         "phiMn_kipin": 6182.5,
+         "governing_component": "anchor_rod_tension",
+         "rod_group_tension_kip": 480.3,
+         "DC": 1.536
+        },
+        {
+         "Pu_kip": -50.0,
+         "phiMn_kipin": 3672.9,
+         "governing_component": "anchor_rod_tension",
+         "rod_group_tension_kip": 556.4,
+         "DC": 2.586
+        }
+       ],
+       "DC": 2.586
+      }
+     },
+     "weak": {
+      "P_ref_kip": 300.0,
+      "K_rot_kipin_per_rad": 624308.0,
+      "K_basis_kind": "commentary_C-C5-1",
+      "K_source": "commentary C-C5-1, no design authority",
+      "K_rot_override": null,
+      "MCE_used_kipin": 3121.5,
+      "K_basis": "K_theta = MCE/0.005 = 3122/0.005 (AISC 342-22 commentary Eq. C-C5-1, cited by commentary C5.2b for column bases; no design authority), MCE = expected flexural strength at P_ref = 300.0 kip",
+      "M_expected_kipin": 3121.5,
+      "M_lower_kipin": 3121.5,
+      "M_upper_kipin": 5229.7,
+      "governing_component": "weld",
+      "M_P": [
+       [
+        -124.3,
+        1393.0,
+        1393.0,
+        1393.0
+       ],
+       [
+        145.2,
+        3121.5,
+        3121.5,
+        4010.7
+       ],
+       [
+        300.0,
+        3121.5,
+        3121.5,
+        5229.7
+       ],
+       [
+        414.6,
+        3121.5,
+        3121.5,
+        5998.4
+       ],
+       [
+        684.0,
+        3121.5,
+        3121.5,
+        7357.2
+       ],
+       [
+        953.4,
+        3121.5,
+        3121.5,
+        8087.0
+       ],
+       [
+        1222.8,
+        3121.5,
+        3121.5,
+        8188.0
+       ],
+       [
+        1492.2,
+        3121.5,
+        3121.5,
+        7660.0
+       ],
+       [
+        1761.6,
+        3121.5,
+        3121.5,
+        6503.1
+       ],
+       [
+        2031.0,
+        3121.5,
+        3121.5,
+        4717.3
+       ]
+      ],
+      "M_P_columns": [
+       "P_kip",
+       "M_lower_kipin",
+       "M_expected_kipin",
+       "M_upper_kipin"
+      ],
+      "stress_block": {
+       "N_in": 22.0,
+       "f_in": 9.0,
+       "n_tension": 2,
+       "q_lower_kip_per_in": 115.4,
+       "q_expected_kip_per_in": 115.4
+      },
+      "design_check": {
+       "Mu_kipin": 4573.8,
+       "Mu_basis": "AISC 341-22 D2.6c(b)(1): 1.1RyFyZ/alpha_s of the column (Ry 1.10, Fy 50.0 ksi, Z 75.6 in3, alpha_s = 1.0 LRFD)",
+       "cases": [
+        {
+         "Pu_kip": 300.0,
+         "phiMn_kipin": 2341.2,
+         "governing_component": "weld",
+         "rod_group_tension_kip": 123.5,
+         "DC": 1.954
+        },
+        {
+         "Pu_kip": -50.0,
+         "phiMn_kipin": 1501.8,
+         "governing_component": "anchor_rod_tension",
+         "rod_group_tension_kip": 272.7,
+         "DC": 3.046
+        }
+       ],
+       "DC": 3.046
+      }
+     }
+    },
+    "components": [
+     {
+      "name": "anchor_rod_tension",
+      "axis": "strong",
+      "action": "anchor_tension",
+      "limit_state": "tension rupture of the anchor rods",
+      "clause": "AISC 360-22 J3.7 Eq. J3-1, Table J3.2 threaded parts Fnt = 0.75Fu",
+      "governed_by_concrete": false,
+      "classification": "force",
+      "classification_basis": "AISC 342-22 C5.4b.1, C5.4b.3, C5.5; ASCE 41-23 7.5.1.1 (no nonlinear acceptance criteria for column bases)",
+      "status": "evaluated",
+      "Q_lower_bound": {
+       "value": 276.12,
+       "unit": "kip (rod group, 4 rods)"
+      },
+      "Q_expected": {
+       "value": 276.12,
+       "unit": "kip (rod group, 4 rods)"
+      },
+      "Q_design": {
+       "phi": 0.75,
+       "value": 207.09,
+       "unit": "kip (rod group, 4 rods)"
+      },
+      "M_lower_kipin": 7967.7,
+      "M_expected_kipin": 7967.7,
+      "P_ref_kip": 300.0
+     },
+     {
+      "name": "concrete_bearing",
+      "axis": "strong",
+      "action": "bearing",
+      "limit_state": "concrete bearing under the stress block",
+      "clause": "AISC 360-22 J8 Eq. J8-1 / J8-2 (0.85f'c sqrt(A2/A1) <= 1.7f'c)",
+      "governed_by_concrete": true,
+      "classification": "force",
+      "classification_basis": "AISC 342-22 C5.4b.1, C5.4b.3, C5.5; ASCE 41-23 7.5.1.1 (no nonlinear acceptance criteria for column bases)",
+      "status": "evaluated",
+      "Q_lower_bound": {
+       "value": 4.81,
+       "unit": "ksi"
+      },
+      "Q_expected": {
+       "value": 4.81,
+       "unit": "ksi"
+      },
+      "Q_design": {
+       "phi": 0.65,
+       "value": 3.13,
+       "unit": "ksi"
+      },
+      "M_lower_kipin": 21599.1,
+      "M_expected_kipin": 21599.1,
+      "P_ref_kip": 300.0
+     },
+     {
+      "name": "plate_flexure_compression_side",
+      "axis": "strong",
+      "action": "flexure",
+      "limit_state": "base-plate yielding on the compression side (cantilever m)",
+      "clause": "AISC 360-22 F11.1 Eq. F11-1 per unit width",
+      "governed_by_concrete": false,
+      "classification": "force",
+      "classification_basis": "AISC 342-22 C5.4b.1, C5.4b.3, C5.5; ASCE 41-23 7.5.1.1 (no nonlinear acceptance criteria for column bases)",
+      "status": "evaluated",
+      "Q_lower_bound": {
+       "value": 5.46,
+       "unit": "ksi (bearing stress at plate yield, block longer than m)"
+      },
+      "Q_expected": {
+       "value": 6.0,
+       "unit": "ksi (bearing stress at plate yield, block longer than m)"
+      },
+      "Q_design": {
+       "phi": 0.9,
+       "value": 4.91,
+       "unit": "ksi (bearing stress at plate yield, block longer than m)"
+      },
+      "M_lower_kipin": 24907.6,
+      "M_expected_kipin": 27683.4,
+      "P_ref_kip": 300.0
+     },
+     {
+      "name": "plate_flexure_tension_side",
+      "axis": "strong",
+      "action": "flexure",
+      "limit_state": "base-plate yielding on the tension side (rod line to x)",
+      "clause": "AISC 360-22 F11.1 Eq. F11-1 per unit width over b_t",
+      "governed_by_concrete": false,
+      "classification": "force",
+      "classification_basis": "AISC 342-22 C5.4b.1, C5.4b.3, C5.5; ASCE 41-23 7.5.1.1 (no nonlinear acceptance criteria for column bases)",
+      "status": "evaluated",
+      "Q_lower_bound": {
+       "value": 600.96,
+       "unit": "kip (rod-group force)"
+      },
+      "Q_expected": {
+       "value": 661.06,
+       "unit": "kip (rod-group force)"
+      },
+      "Q_design": {
+       "phi": 0.9,
+       "value": 540.87,
+       "unit": "kip (rod-group force)"
+      },
+      "M_lower_kipin": 12683.9,
+      "M_expected_kipin": 13447.1,
+      "P_ref_kip": 300.0
+     },
+     {
+      "name": "weld",
+      "axis": "strong",
+      "action": "weld",
+      "limit_state": "column-to-plate fillet weld rupture",
+      "clause": "AISC 360-22 J2.4, Table J2.5 (Fnw = 0.60FEXX), Eq. J2-5 (1.5, transverse)",
+      "governed_by_concrete": false,
+      "classification": "force",
+      "classification_basis": "AISC 342-22 C5.4b.1, C5.4b.3, C5.5; ASCE 41-23 7.5.1.1 (no nonlinear acceptance criteria for column bases)",
+      "status": "evaluated",
+      "Q_lower_bound": {
+       "value": 8453.04,
+       "unit": "kip-in"
+      },
+      "Q_expected": {
+       "value": 8453.04,
+       "unit": "kip-in"
+      },
+      "Q_design": {
+       "phi": 0.75,
+       "value": 6339.78,
+       "unit": "kip-in"
+      },
+      "M_lower_kipin": 8453.0,
+      "M_expected_kipin": 8453.0,
+      "P_ref_kip": 300.0
+     },
+     {
+      "name": "anchor_concrete_tension",
+      "axis": "strong",
+      "action": "anchor_concrete_tension",
+      "limit_state": "concrete breakout / pullout / side-face blowout of the tension rods (ACI 318 Ch. 17)",
+      "clause": "ACI 318-19 Ch. 17",
+      "governed_by_concrete": true,
+      "classification": "force",
+      "classification_basis": "AISC 342-22 C5.4b.1, C5.4b.3, C5.5; ASCE 41-23 7.5.1.1 (no nonlinear acceptance criteria for column bases); C5.5: anchor-rod limit states governed by the concrete",
+      "status": "not_evaluated",
+      "reason": "ACI 318 not in corpus",
+      "Q_lower_bound": null,
+      "Q_expected": null,
+      "Q_design": null
+     },
+     {
+      "name": "anchor_rod_tension",
+      "axis": "weak",
+      "action": "anchor_tension",
+      "limit_state": "tension rupture of the anchor rods",
+      "clause": "AISC 360-22 J3.7 Eq. J3-1, Table J3.2 threaded parts Fnt = 0.75Fu",
+      "governed_by_concrete": false,
+      "classification": "force",
+      "classification_basis": "AISC 342-22 C5.4b.1, C5.4b.3, C5.5; ASCE 41-23 7.5.1.1 (no nonlinear acceptance criteria for column bases)",
+      "status": "evaluated",
+      "Q_lower_bound": {
+       "value": 138.06,
+       "unit": "kip (rod group, 2 rods)"
+      },
+      "Q_expected": {
+       "value": 138.06,
+       "unit": "kip (rod group, 2 rods)"
+      },
+      "Q_design": {
+       "phi": 0.75,
+       "value": 103.54,
+       "unit": "kip (rod group, 2 rods)"
+      },
+      "M_lower_kipin": 5229.7,
+      "M_expected_kipin": 5229.7,
+      "P_ref_kip": 300.0
+     },
+     {
+      "name": "concrete_bearing",
+      "axis": "weak",
+      "action": "bearing",
+      "limit_state": "concrete bearing under the stress block",
+      "clause": "AISC 360-22 J8 Eq. J8-1 / J8-2 (0.85f'c sqrt(A2/A1) <= 1.7f'c)",
+      "governed_by_concrete": true,
+      "classification": "force",
+      "classification_basis": "AISC 342-22 C5.4b.1, C5.4b.3, C5.5; ASCE 41-23 7.5.1.1 (no nonlinear acceptance criteria for column bases)",
+      "status": "evaluated",
+      "Q_lower_bound": {
+       "value": 4.81,
+       "unit": "ksi"
+      },
+      "Q_expected": {
+       "value": 4.81,
+       "unit": "ksi"
+      },
+      "Q_design": {
+       "phi": 0.65,
+       "value": 3.13,
+       "unit": "ksi"
+      },
+      "M_lower_kipin": 20380.0,
+      "M_expected_kipin": 20380.0,
+      "P_ref_kip": 300.0
+     },
+     {
+      "name": "plate_flexure_compression_side",
+      "axis": "weak",
+      "action": "flexure",
+      "limit_state": "base-plate yielding on the compression side (cantilever m)",
+      "clause": "AISC 360-22 F11.1 Eq. F11-1 per unit width",
+      "governed_by_concrete": false,
+      "classification": "force",
+      "classification_basis": "AISC 342-22 C5.4b.1, C5.4b.3, C5.5; ASCE 41-23 7.5.1.1 (no nonlinear acceptance criteria for column bases)",
+      "status": "evaluated",
+      "Q_lower_bound": {
+       "value": 5.78,
+       "unit": "ksi (bearing stress at plate yield, block longer than m)"
+      },
+      "Q_expected": {
+       "value": 6.36,
+       "unit": "ksi (bearing stress at plate yield, block longer than m)"
+      },
+      "Q_design": {
+       "phi": 0.9,
+       "value": 5.2,
+       "unit": "ksi (bearing stress at plate yield, block longer than m)"
+      },
+      "M_lower_kipin": 25036.7,
+      "M_expected_kipin": 27810.4,
+      "P_ref_kip": 300.0
+     },
+     {
+      "name": "plate_flexure_tension_side",
+      "axis": "weak",
+      "action": "flexure",
+      "limit_state": "base-plate yielding on the tension side (rod line to x)",
+      "clause": "AISC 360-22 F11.1 Eq. F11-1 per unit width over b_t",
+      "governed_by_concrete": false,
+      "classification": "force",
+      "classification_basis": "AISC 342-22 C5.4b.1, C5.4b.3, C5.5; ASCE 41-23 7.5.1.1 (no nonlinear acceptance criteria for column bases)",
+      "status": "evaluated",
+      "Q_lower_bound": {
+       "value": 585.94,
+       "unit": "kip (rod-group force)"
+      },
+      "Q_expected": {
+       "value": 644.53,
+       "unit": "kip (rod-group force)"
+      },
+      "Q_design": {
+       "phi": 0.9,
+       "value": 527.34,
+       "unit": "kip (rod-group force)"
+      },
+      "M_lower_kipin": 11618.0,
+      "M_expected_kipin": 12325.2,
+      "P_ref_kip": 300.0
+     },
+     {
+      "name": "weld",
+      "axis": "weak",
+      "action": "weld",
+      "limit_state": "column-to-plate fillet weld rupture",
+      "clause": "AISC 360-22 J2.4, Table J2.5 (Fnw = 0.60FEXX), Eq. J2-5 (1.5, transverse)",
+      "governed_by_concrete": false,
+      "classification": "force",
+      "classification_basis": "AISC 342-22 C5.4b.1, C5.4b.3, C5.5; ASCE 41-23 7.5.1.1 (no nonlinear acceptance criteria for column bases)",
+      "status": "evaluated",
+      "Q_lower_bound": {
+       "value": 3121.54,
+       "unit": "kip-in"
+      },
+      "Q_expected": {
+       "value": 3121.54,
+       "unit": "kip-in"
+      },
+      "Q_design": {
+       "phi": 0.75,
+       "value": 2341.15,
+       "unit": "kip-in"
+      },
+      "M_lower_kipin": 3121.5,
+      "M_expected_kipin": 3121.5,
+      "P_ref_kip": 300.0
+     },
+     {
+      "name": "anchor_concrete_tension",
+      "axis": "weak",
+      "action": "anchor_concrete_tension",
+      "limit_state": "concrete breakout / pullout / side-face blowout of the tension rods (ACI 318 Ch. 17)",
+      "clause": "ACI 318-19 Ch. 17",
+      "governed_by_concrete": true,
+      "classification": "force",
+      "classification_basis": "AISC 342-22 C5.4b.1, C5.4b.3, C5.5; ASCE 41-23 7.5.1.1 (no nonlinear acceptance criteria for column bases); C5.5: anchor-rod limit states governed by the concrete",
+      "status": "not_evaluated",
+      "reason": "ACI 318 not in corpus",
+      "Q_lower_bound": null,
+      "Q_expected": null,
+      "Q_design": null
+     },
+     {
+      "name": "anchor_rod_shear",
+      "axis": "shear",
+      "action": "anchor_shear",
+      "limit_state": "shear rupture of the anchor rods (threads not excluded)",
+      "clause": "AISC 360-22 J3.7 Eq. J3-1, Table J3.2 threaded parts Fnv = 0.450Fu",
+      "governed_by_concrete": false,
+      "classification": "force",
+      "classification_basis": "AISC 342-22 C5.4b.1, C5.4b.3, C5.5; ASCE 41-23 7.5.1.1 (no nonlinear acceptance criteria for column bases)",
+      "status": "evaluated",
+      "Q_lower_bound": {
+       "value": 331.3,
+       "unit": "kip"
+      },
+      "Q_expected": {
+       "value": 331.3,
+       "unit": "kip"
+      },
+      "Q_design": {
+       "phi": 0.75,
+       "value": 248.5,
+       "unit": "kip"
+      }
+     },
+     {
+      "name": "anchor_concrete_shear",
+      "axis": "shear",
+      "action": "anchor_concrete_shear",
+      "limit_state": "concrete breakout / pryout of the anchors in shear (ACI 318 Ch. 17)",
+      "clause": "ACI 318-19 Ch. 17",
+      "governed_by_concrete": true,
+      "classification": "force",
+      "classification_basis": "AISC 342-22 C5.4b.1, C5.4b.3, C5.5; ASCE 41-23 7.5.1.1 (no nonlinear acceptance criteria for column bases); C5.5: anchor-rod limit states governed by the concrete",
+      "status": "not_evaluated",
+      "reason": "ACI 318 not in corpus",
+      "Q_lower_bound": null,
+      "Q_expected": null,
+      "Q_design": null
+     },
+     {
+      "name": "anchor_rod_tension_shear",
+      "axis": "both",
+      "action": "anchor_tension_shear",
+      "limit_state": "combined tension and shear per rod (bearing-type)",
+      "clause": "AISC 360-22 J3.8 (Eq. J3-2, J3-3a), Table J3.2 threaded parts",
+      "governed_by_concrete": false,
+      "classification": "force",
+      "classification_basis": "AISC 342-22 C5.4b.1, C5.4b.3, C5.5; ASCE 41-23 7.5.1.1 (no nonlinear acceptance criteria for column bases)",
+      "status": "evaluated",
+      "Fnt_kip_per_rod": {
+       "lower_bound": 69.03,
+       "expected": 69.03
+      },
+      "Fnv_kip_per_rod": {
+       "lower_bound": 41.42,
+       "expected": 41.42
+      },
+      "phi": 0.75,
+      "Ab_in2": 1.2272,
+      "n_total": 8,
+      "interaction": "Rn = F'nt Ab (J3-2); F'nt = 1.3Fnt - Fnt/(phi Fnv) frv <= Fnt (J3-3a, LRFD as printed); values above are nominal (no phi); V shared equally by n_total rods; rod tension from the stress block (axes.<axis>.stress_block)",
+      "Q_lower_bound": {
+       "value": 69.03,
+       "unit": "kip per rod (Fnt Ab, no shear)"
+      },
+      "Q_expected": {
+       "value": 69.03,
+       "unit": "kip per rod (Fnt Ab, no shear)"
+      },
+      "Q_design": {
+       "phi": 0.75,
+       "value": 51.77,
+       "unit": "kip per rod"
+      },
+      "design_check": {
+       "strong": {
+        "rows": [
+         {
+          "Pu_kip": 300.0,
+          "Tu_per_rod_kip": 120.08,
+          "frv_ksi": 11.28,
+          "Fnt_prime_ksi": 48.07,
+          "phiRn_per_rod_kip": 44.24,
+          "DC": 2.714
+         },
+         {
+          "Pu_kip": -50.0,
+          "Tu_per_rod_kip": 139.1,
+          "frv_ksi": 11.28,
+          "Fnt_prime_ksi": 48.07,
+          "phiRn_per_rod_kip": 44.24,
+          "DC": 3.144
+         }
+        ],
+        "DC": 3.144
+       },
+       "weak": {
+        "rows": [
+         {
+          "Pu_kip": 300.0,
+          "Tu_per_rod_kip": 61.75,
+          "frv_ksi": 5.43,
+          "Fnt_prime_ksi": 56.25,
+          "phiRn_per_rod_kip": 51.77,
+          "DC": 1.193
+         },
+         {
+          "Pu_kip": -50.0,
+          "Tu_per_rod_kip": 136.35,
+          "frv_ksi": 5.43,
+          "Fnt_prime_ksi": 56.25,
+          "phiRn_per_rod_kip": 51.77,
+          "DC": 2.634
+         }
+        ],
+        "DC": 2.634
+       }
+      }
+     }
+    ],
+    "shear_check": {
+     "strong": {
+      "Vu_kip": 110.7,
+      "Vu_basis": "AISC 341-22 D2.6b(b)(1) 2RyFyZ/(alpha_s H), H = 156.0 in",
+      "phiVn_kip": 248.5,
+      "DC": 0.445,
+      "concrete_anchorage": "not_evaluated (ACI 318 not in corpus)"
+     },
+     "weak": {
+      "Vu_kip": 53.3,
+      "Vu_basis": "AISC 341-22 D2.6b(b)(1) 2RyFyZ/(alpha_s H), H = 156.0 in",
+      "phiVn_kip": 248.5,
+      "DC": 0.215,
+      "concrete_anchorage": "not_evaluated (ACI 318 not in corpus)"
+     }
+    },
+    "default_used": [
+     "concrete.expected_factor"
+    ],
+    "not_evaluated": [
+     "concrete-governed anchorage in tension and shear (ACI 318 not in corpus)",
+     "footing / pedestal (out of scope)"
+    ]
+   }
+  },
+  "unassigned_bases": [],
+  "conflicts": [],
+  "max_DC": 3.046
+ },
+ "model": {
+  "nodes": {
+   "0": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "1": [
+    0.0,
+    300.0,
+    0.0
+   ],
+   "100": [
+    360.0,
+    0.0,
+    0.0
+   ],
+   "101": [
+    360.0,
+    300.0,
+    0.0
+   ],
+   "100000": [
+    0.0,
+    0.0,
+    156.0
+   ],
+   "100001": [
+    0.0,
+    300.0,
+    156.0
+   ],
+   "100100": [
+    360.0,
+    0.0,
+    156.0
+   ],
+   "100101": [
+    360.0,
+    300.0,
+    156.0
+   ]
+  },
+  "fixes": {
+   "0": [
+    1,
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "1": [
+    1,
+    1,
+    1,
+    0,
+    0,
+    0
+   ],
+   "100": [
+    1,
+    1,
+    1,
+    0,
+    1,
+    1
+   ],
+   "101": [
+    1,
+    1,
+    1,
+    1,
+    1,
+    1
+   ]
+  },
+  "cols": [],
+  "beams": [],
+  "ele": [
+   [
+    1,
+    "col",
+    "W14X90",
+    0,
+    100000
+   ],
+   [
+    2,
+    "col",
+    "W14X90",
+    100,
+    100100
+   ],
+   [
+    3,
+    "col",
+    "W14X90",
+    1,
+    100001
+   ],
+   [
+    4,
+    "col",
+    "W14X90",
+    101,
+    100101
+   ],
+   [
+    10,
+    "beam",
+    "W24X62",
+    100000,
+    100100
+   ],
+   [
+    11,
+    "beam",
+    "W24X62",
+    100001,
+    100101
+   ],
+   [
+    12,
+    "beam",
+    "W24X62",
+    100000,
+    100001
+   ],
+   [
+    13,
+    "beam",
+    "W24X62",
+    100100,
+    100101
+   ]
+  ]
+ },
+ "bases": [
+  {
+   "node": 0,
+   "column_tag": 1,
+   "section": "W14X90",
+   "xyz": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "strong_dir": "X",
+   "dofs": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6
+   ],
+   "H": 156.0
+  },
+  {
+   "node": 100,
+   "column_tag": 2,
+   "section": "W14X90",
+   "xyz": [
+    360.0,
+    0.0,
+    0.0
+   ],
+   "strong_dir": "X",
+   "dofs": [
+    1,
+    2,
+    3,
+    5,
+    6
+   ],
+   "H": 156.0
+  },
+  {
+   "node": 1,
+   "column_tag": 3,
+   "section": "W14X90",
+   "xyz": [
+    0.0,
+    300.0,
+    0.0
+   ],
+   "strong_dir": "X",
+   "dofs": [
+    1,
+    2,
+    3
+   ],
+   "H": 156.0
+  },
+  {
+   "node": 101,
+   "column_tag": 4,
+   "section": "W14X90",
+   "xyz": [
+    360.0,
+    300.0,
+    0.0
+   ],
+   "strong_dir": "Y",
+   "dofs": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6
+   ],
+   "H": 156.0
+  }
+ ],
+ "engine_rev": "3a948bb"
+}

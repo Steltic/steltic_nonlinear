@@ -1503,6 +1503,20 @@ def _evaluate_core(results, pkg, ch16, PG16, grav_split, SMS, Ie=1.0, phi_col=No
     brace_fc, brace_fc_notes = ebf_brace_fc(acc_runs, results, frac_D, SMS, Ie, fc["gamma"], B_ebf, prm, suite_stat, phi=fc_phi(ch16, cls_ebf), action_class=cls_ebf)
     if brace_fc and fc_ok is not None:
         fc_ok = fc_ok and all(_AR.dc_ok(r["DC"]) for r in brace_fc)
+    # RF-32: column-base connections of the HR block (pushover.base_connections) -- every action force-controlled
+    # (AISC 342-22 has no nonlinear criteria for column bases; ASCE 41-23 7.5.1.1), Eqs. 16.4-1 / 16.4-2 on the suite
+    # statistic, Exception 2 for the flexure of an axis limited by the column hinge above; B = 1.0
+    from pushover import base_connections as _BCN
+    cls_base = fc_action_class(ch16, "base_connections", override=fc_class)
+    base_fc, base_hits, base_notes = _BCN.nlrha_rows(pkg, prm, acc_runs, results, frac_D, SMS, Ie, fc["gamma"], suite_stat,
+                                                     cls=cls_base, phi=(None if cls_base == "critical" else fc_phi(ch16, cls_base)),
+                                                     ex2_on=ex2_on) if acc_runs else ([], {}, [])
+    if base_fc and fc_ok is not None:                               # every class (Exception 1 is not applied to bases)
+        fc_ok = fc_ok and all(_AR.dc_ok(r["DC"]) for r in base_fc)
+    base_open = sorted({"%s @ node %s: %s" % (r["section"], r["node"], x) for r in base_fc for x in r["open_items"]})
+    if base_open:
+        not_evaluated.append("base connections: %d force-controlled action(s) not evaluated (%s): %s -- open items, never a pass"
+                             % (len(base_open), _BCN.NOT_IN_CORPUS, "; ".join(base_open[:6]) + (" ..." if len(base_open) > 6 else "")))
     if fc_ok and moments_missing:
         fc_ok = None                              # axial-only pass is not a pass of the combined check (an axial-only failure stays decisive)
     verdict = dict(
@@ -1524,6 +1538,9 @@ def _evaluate_core(results, pkg, ch16, PG16, grav_split, SMS, Ie=1.0, phi_col=No
                                table_basis=fc_class_basis(getattr(getattr(pkg, "basis", None), "system", None)),   # C1-23
                                source=("phi_col override %.2f" % phi_col) if phi_col is not None else "ch16 force_controlled.action_class" + (" + --fc-class" if fc_class else "")),
         worst_FC_DC_ebf_braces=(max((r["DC"] for r in brace_fc), default=None)),
+        worst_FC_DC_base_connections=(max((r["DC"] for r in base_fc), default=None)),                      # RF-32
+        base_connections=dict(action_class=(cls_base if base_fc else None), n=len(base_fc), open_items=base_open, notes=base_notes,
+                              basis=_BCN.CLASS_BASIS, grounded=_BCN.GROUNDED),
         worst_FC_DC_default=(max((r.get("DC_default_group_max", r["DC"]) for r in col_table), default=None)),
         FC_exception_2=_exc2_summary(col_table, ex2_on, ex2_note, snow_basis),
         # NL-R2-16 (round 4, Ch. 16 column check): AISC 342-22 C3.4a.2b (C3-9, m = 1) -- informative unless the switch says verdict
@@ -1563,9 +1580,22 @@ def _evaluate_core(results, pkg, ch16, PG16, grav_split, SMS, Ie=1.0, phi_col=No
     verdict["decided"] = status != "INCOMPLETE"
     verdict["overall"] = status == "ACCEPTABLE"
     rec_hits = _per_record_fc_hits(results, fc_all, frac_D, SMS, Ie, fc["gamma"], mode, ch16, prm, B_ebf, cls_ebf, snow_col)
+    if cls_base != "noncritical":                                   # RF-32: base connections, 16.4.1.1 item 3
+        for rec, hl in base_hits.items():
+            st = next((record_status(r) for r in results if r.get("record") == rec), None)
+            if st not in ("completed", "incomplete", "collapse"):
+                continue
+            for h in hl:
+                if not _AR.dc_ok(h["DC"]):
+                    h["text"] = ("force-controlled %s action exceeds capacity: base connection of column %s @ node %s (%s), D/C %s with "
+                                 "this record's peak demand (16.4.1.1 item 3)" % (cls_base, h["section"], h["node"], h["check"], _AR.describe(h["DC"])))
+                    rec_hits.setdefault(rec, []).append(h)
+            if rec in rec_hits:
+                rec_hits[rec].sort(key=lambda h: -h["DC"])
     return dict(_fc_record_flags=fc_display(rec_hits), _fc_record_hits=rec_hits, limits=lim, per_record=per, story=story_rows, mean_residual=(mean_resid.tolist() if mean_resid is not None else None),
                 deformation_groups=rows, force_controlled_columns=col_table, verdict=verdict, hn_in=hn,
                 force_controlled_ebf_braces=brace_fc,
+                force_controlled_base_connections=base_fc,                                                  # RF-32
                 per_record_fc=per_record_fc, governing_fc_records=governing_fc_records, records_not_run=not_run,
                 fc_notes=sorted(fc_notes | set(brace_fc_notes)), drift_method=("aligned_points" if all(r.get("drift_method") == "aligned_points" for r in results if record_status(r) == "completed") else "legacy_corner_nodes"))
 

@@ -155,6 +155,29 @@ def column_fc_levels(pkg, prm, run, acc, companions=None):
             a["column_fc"] = CFC.evaluate(pkg, run, a["step"], prm, PF.level_for(rc, lvl), (companions or {}).get(lvl))
         except Exception as ex:                                   # noqa: BLE001 -- said, never silently a pass
             a["column_fc"] = dict(n=0, worst=None, mode="error", error=str(ex)[:200], perf=PF.level_for(rc, lvl))
+        try:                                                      # RF-32: base connections, ASCE 41-23 Eq. 7-41
+            a["base_connections"] = base_connections_nsp(pkg, prm, run, a["step"], PF.level_for(rc, lvl))
+        except Exception as ex:                                   # noqa: BLE001 -- said, never silently a pass
+            a["base_connections"] = dict(rows=[], worst=None, error=str(ex)[:200])
+
+
+def base_connections_nsp(pkg, prm, run, step, perf):
+    """RF-32: every modelled base connection at delta_t, force-controlled by ASCE 41-23 7.5.3.2.3 Eq. 7-41 against Q_CL
+    (gamma chi as for the columns, pushover.column_fc: Table 7-8, chi, cap 1.5, repeated with 1.0). None when the run has
+    no base springs."""
+    from . import base_connections as BCN, column_fc as CFC
+    bf = (run.get("rec") or {}).get("base_F") or []
+    if not bf or step is None or step >= len(bf):
+        return None
+    conv = lambda d: {int(n): (v[0], v[1], v[2]) for n, v in d.items()}
+    s = CFC.settings(prm)
+    gchi = s["gamma"] * CFC.CHI.get(perf, 1.3)
+    gchi = min(gchi, CFC.GAMMA_CHI_CAP) if s["cap_gamma_chi"] else gchi
+    rows = BCN.nsp_rows(pkg, prm, conv(bf[step]), conv(bf[0]), sorted({gchi, 1.0}))
+    pl = BCN.plan(pkg, prm)
+    return dict(rows=rows, worst=max((r["DC"] for r in rows), default=None), perf=perf, gamma_chi=sorted({gchi, 1.0}),
+                clause="ASCE 41-23 7.5.3.2.3 Eq. 7-41 (Q_UF <= Q_CL), AISC 342-22 C5.4b.1", open_items=pl["open_items"],
+                basis=BCN.CLASS_BASIS, notes=pl["notes"])
 
 
 def _direction_results(pkg, prm, run, hinges, site_class):
@@ -266,6 +289,13 @@ def _print_direction(pkg, d, run, R):
                       % (w["n_axial_failure"], ", ".join(w["axial_failure_columns"]))) if w.get("n_axial_failure") else ""))
         elif cf and cf.get("error"):
             print("  !! [%s %s] column C3-9 check NOT EVALUATED: %s" % (d, lvl, cf["error"]))
+        bc = a.get("base_connections")                              # RF-32
+        if bc and bc.get("error"):
+            print("  !! [%s %s] base connections NOT EVALUATED: %s" % (d, lvl, bc["error"]))
+        elif bc:
+            print("  [%s %s] base connections (Eq. 7-41 vs Q_CL, %d bases): worst D/C %s%s"
+                  % (d, lvl, len(bc["rows"]), _dc(bc["worst"]) if bc.get("worst") is not None else "n/a",
+                     (" -- %d OPEN force-controlled item(s), never a pass" % len(bc["open_items"])) if bc.get("open_items") else ""))
         if a.get("ebf_brace_fc"):                                   # NL-R2-22
             w = a["ebf_brace_fc"]["worst_DC"]
             print("  [%s %s] force-controlled EBF braces (%d, critical): worst D/C CP %.2f LS %.2f IO %.2f -- %s"

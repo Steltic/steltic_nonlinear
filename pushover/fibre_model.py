@@ -130,8 +130,8 @@ def build_fibre(pkg, prm, PG, verbose=True, nseg=4, nip=5, nf_flange=(8, 4), nf_
     _MG.clear_native_releases()                                # RF-20: pins here are zeroLength elements
     for t, xyz in m.nodes.items():
         ops.node(t, *xyz)
-    for t, fl in m.fixes.items():
-        ops.fix(t, *fl)
+    from . import base_connections as BCN                  # RF-32: fixed bases of the HR block -> elastic rotational springs
+    _bc_plan = BCN.apply_fixes(ops, pkg, prm)
     tiny = 1e-8 * min((v[0] for v in m.masses.values() if v[0] > 0), default=1.0)   # R2 patch (NL-R2-01b): masters carry explicit 0.0 masses when the CoM node holds the mass
     for t in m.nodes:
         ops.mass(t, *([tiny] * 6))
@@ -249,6 +249,7 @@ def build_fibre(pkg, prm, PG, verbose=True, nseg=4, nip=5, nf_flange=(8, 4), nf_
         ops.element("zeroLength", zl, grid, dup, "-mat", *mats, "-dir", *dirs, "-orient", *x, *y)
         return zl
 
+    stats["base_connections"] = BCN.summary(_bc_plan)      # RF-32
     ctx = element_context(pkg, prm)
     stats["minor_released_ends"] = 0
     from . import joint_modifiers as JM                     # RF-22: C5.4a.1.a.1 (a), (b), (d) per FR hinge end

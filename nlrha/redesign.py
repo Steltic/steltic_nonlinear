@@ -252,6 +252,19 @@ def suite_targets(acc, placement="centre"):
         if b.get("DC") is not None and not AR.dc_ok(b["DC"]):
             rows.append(dict(check="force_controlled_ebf_brace", clause="16.4.2.1", section=b["section"], z_in=b["z_in"], ele=b.get("ele"),
                              DC=float(b["DC"]), DC_2dp=_r2(b["DC"]), Lc_in=b.get("Lc_in"), Lc_source=b.get("Lc_source"), placement=placement))
+    for b in acc.get("force_controlled_base_connections") or []:   # RF-32: base connections, targets for HR beside the columns
+        for k, c in sorted((b.get("checks") or {}).items()):
+            if c.get("DC") is not None and not AR.dc_ok(c["DC"]):
+                rows.append(dict(check="force_controlled_base_connection", clause="16.4.2.1", node=b["node"], ele=b.get("ele"),
+                                 section=b["section"], z_in=b.get("z_in"), component=k, DC=float(c["DC"]), DC_2dp=_r2(c["DC"]),
+                                 demand=c.get("M", c.get("V", c.get("T_rod"))), capacity=c.get("cap", c.get("cap_per_rod")),
+                                 required_strength=("phi B Rn >= %.0f (%s)" % (c.get("M", c.get("V", c.get("T_rod"))) or 0.0, k)),
+                                 basis=c.get("basis") or "Eqs. (16.4-1)/(16.4-2)", placement=placement))
+        for x in b.get("open_items") or []:
+            rows.append(dict(check="base_connection_not_evaluated", clause="AISC 342-22 C5.5 (force-controlled)", node=b["node"],
+                             ele=b.get("ele"), section=b["section"], component=x, DC=None, DC_2dp=None,
+                             text="force-controlled action not evaluated (ACI 318 not in corpus): supply source-backed strengths in the "
+                                  "base record (geometry.anchorage) or redesign so it does not govern", placement=placement))
     gs = acc.get("gravity_system") or {}
     for kind in ("columns", "beams"):
         for g in gs.get(kind) or []:

@@ -242,6 +242,29 @@ results are written as it finishes, in the order of `--dirs`, with the others ma
   partition allowance (cfg `seismic_mass_only`); `gravity_for_pushover.dead_load_basis = "seismic_weight"` restores the
   earlier QD. The applied basis is appended to `gravity_for_pushover.expr_used`.
 
+## Column bases (RF-32)
+
+When the HR package carries a `base_connections` block (schema `steltic.base_conn/1`, HR RF-31), every
+rotationally restrained base in that block is modelled as an elastic rotational spring per restrained axis
+(`pushover/base_connections.py`). The spring is not strength-limited. K_theta comes "by analysis" per AISC 342-22
+C5.2b; HR exports commentary Eq. C-C5-1, K_theta = M_CE / 0.005 (commentary, no design authority), unless a tested or
+user-supplied value is recorded.
+
+AISC 342-22 has no nonlinear acceptance criteria for column bases (C5.4a covers beam-to-column connections, C5.5 the
+linear m-factors only), so every base action is force-controlled (ASCE 41-23 7.5.1.1). At delta_t of each hazard
+level, Eq. 7-41 is checked against Q_CL for:
+
+- connection flexure per axis, M_lower(P) from HR's P-M grid;
+- anchor-rod shear;
+- AISC 360-22 J3.8 combined tension and shear per rod, with the rod tension of both axes added.
+
+Gamma chi is taken as for the columns. A failure fails the level. A concrete-governed anchorage action that HR could
+not evaluate ("ACI 318 not in corpus") is an open force-controlled item: the level is "not evaluated" instead of a
+pass.
+
+Without the block, the package's rigid base is kept and the report says so. `base_connections.mode = "rigid"` in the
+parameter file does the same on purpose (disclosed). The column checks C3-9 to C3-11 at the base are unchanged.
+
 ## Command line
 
 ```

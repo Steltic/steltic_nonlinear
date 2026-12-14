@@ -930,6 +930,10 @@ def level_verdict(acc, perf):
     brg = acc.get("brace_range")                                    # final 2026-12-11 item B: Table C3.4 range d
     if brg and brg.get("in_verdict") and brg.get("worst") is not None and not AR.dc_ok(brg["worst"]):
         return False
+    bc = acc.get("base_connections")                                # RF-32: force-controlled base connections (Eq. 7-41)
+    if bc and bc.get("perf") == perf and bc.get("worst") is not None and not AR.dc_ok(bc["worst"]):
+        return False
+    bc_open = bool(bc and bc.get("perf") == perf and bc.get("open_items"))
     fcb = acc.get("ebf_brace_fc")                                   # NL-R2-22: force-controlled EBF braces
     if fcb and not AR.dc_ok((fcb.get("worst_DC") or {}).get(perf if perf in ("CP", "LS", "IO") else "LS", 0.0)):
         return False
@@ -938,4 +942,7 @@ def level_verdict(acc, perf):
         return None
     if st is None and not acc.get("groups"):          # package written before the status field: empty = not evaluated
         return None
-    return bool(AR.dc_ok(v))
+    ok = bool(AR.dc_ok(v))
+    if ok and bc_open:                                # RF-32: an open force-controlled base action is never a pass
+        return None
+    return ok
