@@ -28,7 +28,7 @@ def _job_with_big_records(tmp_path, mb=3):
 
 def test_large_bundle_goes_in_parts_and_is_joined_and_checked(tmp_path, capsys, fake_server):
     job = _job_with_big_records(tmp_path)
-    rc = OC.main(["run", str(job), *PINS, *FAST, "--only", "nlrha", "--upload-chunk-mb", "1", "--", "--n-records", "2"])
+    rc = OC.main(["run", str(job), *PINS, *FAST, "--tier", "1", "--only", "nlrha", "--upload-chunk-mb", "1", "--", "--n-records", "2"])
     out = capsys.readouterr().out
     assert rc == RN.RC_OK, out
     ups = [c for _, c in fake_server.calls if c.startswith("upload ")]
@@ -54,7 +54,7 @@ def test_small_bundle_and_chunking_off_use_one_upload(tmp_path, capsys, fake_ser
     assert ups == ["upload /content/job_bundle.tar.gz"]
     job2 = _job_with_big_records(tmp_path / "b")
     fake_server.calls.clear()
-    assert OC.main(["run", str(job2), *PINS, *FAST, "--only", "nlrha", "--upload-chunk-mb", "0", "--", "--n-records", "2"]) == RN.RC_OK
+    assert OC.main(["run", str(job2), *PINS, *FAST, "--tier", "1", "--only", "nlrha", "--upload-chunk-mb", "0", "--", "--n-records", "2"]) == RN.RC_OK
     assert [c for _, c in fake_server.calls if c.startswith("upload ")] == ["upload /content/job_bundle.tar.gz"]
     capsys.readouterr()
 
@@ -66,7 +66,7 @@ def test_join_failure_is_an_error_and_the_vm_is_still_stopped(tmp_path, capsys, 
         if remote.endswith(".part001"):
             raise C.ColabError("simulated: part lost")
     fake_server.on_upload = drop_one
-    rc = OC.main(["run", str(job), *PINS, *FAST, "--only", "nlrha", "--upload-chunk-mb", "1", "--", "--n-records", "2"])
+    rc = OC.main(["run", str(job), *PINS, *FAST, "--tier", "1", "--only", "nlrha", "--upload-chunk-mb", "1", "--", "--n-records", "2"])
     out = capsys.readouterr().out
     assert rc == RN.RC_ERROR, out
     assert [c for _, c in fake_server.calls][-1] == "stop" and fake_server.assigned == {}

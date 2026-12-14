@@ -175,7 +175,7 @@ NLRHA 30–90 min (dt 0.01 s), DDM 30–70 min.
 
 **Workflow defaults (2026-12-12).** The NLRHA is always run. Where it governs and fails, an incomplete NSP is reported as "not completed, superseded by the NLRHA failure" (RF-5). Where higher modes make the NSP not permitted alone, the NLRHA runs first, and the NSP is "not run, superseded by the NLRHA failure" when the NLRHA fails (RF-12). The NLRHA aggregation streams the saved records, and it moves to a tier-1 offload VM when free memory is short (`--agg-route auto`, RF-4). The workflow never stops for a user question: a question is logged as a workflow failure with a recommended fix (RF-9). See docs/PRODUCT_DEFAULTS.md, "Workflow rules".
 
-Optional: `python -m snl offload …` runs the same `snl run` on Google Colab CPU VMs under the user's own Colab sign-in. It runs only when called. The job bundle (the inputs the run reads) is uploaded exactly as it is, with no scanning, no consent step and no kill switch (user decision 2026-12-12); `snl offload pack --dry-run` previews it. See `docs/README_offload.md`.
+Optional: `python -m snl offload …` runs the same `snl run` on Google Colab CPU VMs under the user's own Colab sign-in. It runs only when called. The job bundle (the inputs the run reads) is uploaded exactly as it is, with no scanning, no consent step and no kill switch (user decision 2026-12-12); `snl offload pack --dry-run` previews it. With the NLRHA in the steps it runs a fleet, one worker per analysis, after a provisioning goal is chosen once per job (`--goal fastest|throughput|cost`; exit 7 when none is recorded); see "Getting the most CPUs on Colab" in `docs/README_offload.md` and `contract/OFFLOAD_START.md`.
 
 ## Site-specific ground motions (16.2)
 

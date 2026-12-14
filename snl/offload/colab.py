@@ -209,8 +209,12 @@ class ColabCLI:
             return None
 
     # -- commands -----------------------------------------------------------------------------------------------
-    def new(self, session, high_mem=True) -> subprocess.CompletedProcess:
-        cp = self.invoke(["new", "-s", session] + (["--high-mem"] if high_mem else []), timeout=300, check=False)
+    def new(self, session, high_mem=True, flags=None, timeout=300) -> subprocess.CompletedProcess:
+        """Allocate a VM. `flags` (RF-29: the machine-type flags, e.g. ["--gpu", "L4"]) replace the high_mem choice.
+        A silent request is killed by the RF-26(c) watchdog after the idle bound (ColabHung); the caller then checks
+        `colab sessions` for a late assignment."""
+        args = ["new", "-s", session] + (list(flags) if flags is not None else (["--high-mem"] if high_mem else []))
+        cp = self.invoke(args, timeout=timeout, check=False)
         if cp.returncode == 0:
             self.snapshot_config()
         return cp

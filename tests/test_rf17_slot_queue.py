@@ -119,7 +119,7 @@ def test_auto_tier_falls_back_to_tier1_when_slots_are_short(tmp_path, capsys, fa
     _preset_limit(3)
     fake_server.foreign = {"a": "ep-a", "b": "ep-b"}             # 1 of 3 slots free
     fake_server.session_limit = 3
-    rc = OC.main(["run", str(job), *PINS, *FAST, "--only", "pushover", "nlrha", "--tier2-member-threshold", "1",
+    rc = OC.main(["run", str(job), *PINS, *FAST, "--only", "pushover", "nlrha", "--tier", "classic", "--tier2-member-threshold", "1",
                   "--", "--n-records", "2"])
     out = capsys.readouterr().out
     assert rc == RN.RC_OK, out

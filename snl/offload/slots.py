@@ -13,6 +13,12 @@ registry so that concurrent jobs queue for the session limit instead of failing:
   assignments on the account at that refusal (`colab sessions`; the registry count when the listing fails). An
   allocation that succeeds above the recorded limit raises it. --session-limit / $SNL_COLAB_SESSION_LIMIT overrides.
 
+RF-29 (2026-12-14, measured): Colab's concurrency caps are PER MACHINE TYPE (standard CPU 3, High-RAM CPU 3, each
+accelerator 1 at the time of the trial), not one account-wide number. The registry therefore also keeps, per type, the
+cap discovered from a "precondition failed" refusal of that type (`types`), and fleet VMs hold a slot under their type.
+A fleet VM stays counted after its runner dies until it is confirmed stopped (or 24 h pass), so a second job does not
+ask for a type that is still taken by VMs left running.
+
 No network here; the caller passes the counts it read from `colab sessions`."""
 from __future__ import annotations
 
@@ -107,6 +113,12 @@ class SlotRegistry:
                     pass
 
     def _live(self, e) -> bool:
+        if e.get("until_stopped"):                     # RF-29: a fleet VM counts until it is confirmed stopped (TTL 24 h)
+            try:
+                import datetime
+                return time.time() - datetime.datetime.fromisoformat(e.get("since")).timestamp() < OTHER_HOST_TTL_S
+            except (TypeError, ValueError):
+                return False
         if e.get("host") == self.host:
             return _alive(e.get("pid"))
         try:
@@ -127,7 +139,7 @@ class SlotRegistry:
         out = {}
         if root is None or not root.is_dir():
             return out
-        for p in root.glob("*/%s/sessions.json" % S.OFFLOAD_DIR):
+        for p in S.find_offload_registries(root):                 # RF-29: nested loop folders too
             try:
                 reg = S.read_json(p, {}) or {}
             except (ValueError, OSError):
@@ -136,7 +148,7 @@ class SlotRegistry:
                 if name in d["holders"] or name in d["waiters"] or not e.get("endpoint") or e.get("state") == "stop_confirmed":
                     continue
                 if e.get("host") == self.host and _alive(e.get("pid")):
-                    out[name] = {"job": p.parent.parent.name, "state": e.get("state")}
+                    out[name] = {"job": p.parent.parent.name, "state": e.get("state"), "shape_key": e.get("shape_key")}
         return out
 
     def _limit(self, d):
@@ -228,3 +240,44 @@ class SlotRegistry:
                 d["limit"] = held
                 d["limit_source"] = "allocation succeeded at %s with %d held" % (S.utc_now(), held)
         self._locked(f)
+
+    # -- RF-29: per machine type ---------------------------------------------------------------------------------
+    def types(self) -> dict:
+        """{type: {"cap": discovered cap or None, "source", "held": VMs holding a slot of this type (all jobs)}}."""
+        def f(d):
+            out = {k: dict(v, held=0) for k, v in (d.get("types") or {}).items()}
+            for e in d["holders"].values():
+                t = e.get("shape_key")
+                if t:
+                    out.setdefault(t, {"cap": None}).setdefault("held", 0)
+                    out[t]["held"] = out[t].get("held", 0) + 1
+            return out
+        return self._locked(f)
+
+    def hold(self, session, *, job, shape_key, vcpu=None, pid=None) -> None:
+        """A fleet VM was granted: it holds a slot of its type until release() (after the confirmed stop)."""
+        def f(d):
+            d["holders"][session] = {"session": session, "job": job, "role": "fleet", "shape_key": shape_key, "vcpu": vcpu,
+                                     "pid": pid or os.getpid(), "host": self.host, "since": S.utc_now(), "updated": S.utc_now(),
+                                     "until_stopped": True}
+            t = d.setdefault("types", {}).setdefault(shape_key, {"cap": None})
+            held = sum(1 for e in d["holders"].values() if e.get("shape_key") == shape_key)
+            if t.get("cap") is not None and held > t["cap"]:     # an allocation above the recorded cap raises it
+                t["cap"] = held
+                t["source"] = "allocation succeeded at %s with %d held" % (S.utc_now(), held)
+        self._locked(f)
+
+    def type_refusal(self, shape_key) -> dict:
+        """A "precondition failed" refusal of this type: its cap is the number of this type's VMs held now (all jobs on
+        this computer), never below 1 when VMs are held. Returns {"cap", "held"}."""
+        def f(d):
+            held = sum(1 for e in d["holders"].values() if e.get("shape_key") == shape_key)
+            t = d.setdefault("types", {}).setdefault(shape_key, {"cap": None})
+            t["refusals"] = int(t.get("refusals", 0)) + 1
+            t["last_refusal"] = S.utc_now()
+            if held > 0:
+                t["cap"] = held
+                t["source"] = "refusal at %s with %d of this type held" % (S.utc_now(), held)
+            return {"cap": t.get("cap"), "held": held}
+        return self._locked(f)
+

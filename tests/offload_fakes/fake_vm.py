@@ -36,6 +36,17 @@ class Server:
         self.uploads = []
         self.fail_partial = False         # timelimit: the partial-pull exec fails
         self.fail_poll = 0                # RF-23: the next N poll execs raise (a dropped websocket); -1 = every poll
+        # RF-29 (per machine type, keyed by snl.offload.fleet.SHAPES): hard caps ("precondition failed"), HTTP 503 answers
+        # (count per type), types whose `new` hangs (ColabHung), and VMs that vanish after N polls (lose[session] = N)
+        self.type_caps = {}
+        self.type_503 = {}
+        self.type_hang = set()
+        self.type_of = {}                 # session -> type key
+        self.lose = {}                    # type key -> polls after which the first VM of that type vanishes
+        self.lost_by_type = {}
+        self.polls = {}
+        self.hang_assigns = False         # a hung `new` is assigned on the server after all
+        self.new_log = []                 # (session, type key, outcome)
 
     def vm(self, session):
         d = self.root / session
@@ -53,7 +64,37 @@ class FakeColab:
     def _cp(self, rc=0, out=""):
         return subprocess.CompletedProcess(["colab"], rc, out, "")
 
-    def new(self, session, high_mem=True):
+    def new(self, session, high_mem=True, flags=None, timeout=300):
+        if flags is not None:                                     # RF-29 fleet request
+            from snl.offload import colab as C, fleet as F
+            key = next((k for k, v in F.SHAPES.items() if list(v["flags"]) == list(flags)), "?")
+            self.s.calls.append((session, "new " + " ".join(flags)))
+            held = sum(1 for n, t in self.s.type_of.items() if t == key and n in self.s.assigned)
+            if key in self.s.type_hang:
+                self.s.new_log.append((session, key, "hung"))
+                if self.s.hang_assigns:
+                    self.s.assigned[session] = "ep-" + session
+                    self.s.type_of[session] = key
+                raise C.ColabHung("colab new: no output for 300 s; watchdog killed the local colab process tree (fake)")
+            if key in self.s.type_caps and held >= self.s.type_caps[key]:
+                self.s.refusals += 1
+                self.s.new_log.append((session, key, "capped"))
+                return self._cp(1, "[colab] Allocation refused (precondition failed). This can mean too many active sessions, or a "
+                                   "temporary usage or capacity limit for the requested runtime.")
+            if self.s.type_503.get(key):
+                self.s.type_503[key] -= 1
+                self.s.new_log.append((session, key, "503"))
+                return self._cp(1, "[colab] Backend returned HTTP 503 while allocating %s. Otherwise, capacity for this runtime may be "
+                                   "temporarily unavailable; wait and retry." % key.upper())
+            self.s.type_of[session] = key
+            self.s.new_log.append((session, key, "granted"))
+            self.s.assigned[session] = "ep-" + session
+            self.s.max_assigned = max(self.s.max_assigned, len(self.s.assigned))
+            self.s.vm(session)
+            if self.config:
+                self.config.parent.mkdir(parents=True, exist_ok=True)
+                self.config.write_text('{"%s": {"endpoint": "ep-%s"}}' % (session, session))
+            return self._cp(0, "[colab] Creating session '%s'...\n[colab] Session READY." % session)
         self.s.calls.append((session, "new" + (" --high-mem" if high_mem else "")))
         if self.s.session_limit is not None and len(self.s.assigned) + len(self.s.foreign) >= self.s.session_limit:
             self.s.refusals += 1
@@ -84,7 +125,9 @@ class FakeColab:
     def assignments(self):
         if self.s.fail_listing:
             return None
-        return [{"name": "?", "endpoint": ep} for ep in list(self.s.assigned.values()) + list(self.s.foreign.values())]
+        # RF-29: fleet sessions are listed under their name (as `colab sessions` prints "[name] endpoint | ...")
+        return [{"name": n if n in self.s.type_of else "?", "endpoint": ep} for n, ep in self.s.assigned.items()] + \
+            [{"name": "?", "endpoint": ep} for ep in self.s.foreign.values()]
 
     def usage(self):
         return "Current balance: 100.00 compute units\nUsage rate: 0.26 / hr"
@@ -114,14 +157,25 @@ class FakeColab:
             self.s.calls.append((session, "exec bootstrap"))
             if self.s.fail_bootstrap:
                 raise RuntimeError("bootstrap failed on the fake VM")
-            return self._cp(0, 'VM_FACTS:{"vcpus": 8, "ram_gb": 51.0}\nVM_FREEZE:["openseespy==3.8.0.0"]\n'
-                               'VM_CODE:{"code": "fakecode", "opensees": "3.8.0.0"}\n')
+            from snl.offload import fleet as F
+            key = self.s.type_of.get(session)
+            vc = F.SHAPES[key]["vcpu"] if key in F.SHAPES else 8
+            cpu = {"hm": "AMD EPYC 7B12", "std": "Intel(R) Xeon(R) CPU @ 2.20GHz", "g4": "AMD EPYC 9B45"}.get(key, "Intel(R) Xeon(R) CPU @ 2.20GHz")
+            return self._cp(0, 'VM_FACTS:{"vcpus": %d, "ram_gb": 51.0, "cpu_model": "%s", "threads_per_core": 2}\nVM_FREEZE:["openseespy==3.8.0.0"]\n'
+                               'VM_CODE:{"code": "fakecode", "opensees": "3.8.0.0"}\n' % (vc, cpu))
         if "# VM_PARTIAL" in code:
             self.s.calls.append((session, "exec partial"))
             if self.s.fail_partial:
                 raise RuntimeError("partial pull failed on the fake VM")
         else:
             self.s.calls.append((session, "exec " + ("launch" if "# VM_LAUNCH" in code else "poll")))
+            key = self.s.type_of.get(session)
+            if "# VM_POLL" in code and key in self.s.lose and self.s.lost_by_type.get(key) in (None, session):
+                self.s.lost_by_type[key] = session                  # RF-29: the first VM of the type vanishes after N polls
+                self.s.polls[session] = self.s.polls.get(session, 0) + 1
+                if self.s.polls[session] > self.s.lose[key]:
+                    self.s.assigned.pop(session, None)
+                    raise RuntimeError("websocket connection dropped (fake): VM gone")
             if "# VM_POLL" in code and self.s.fail_poll:
                 if self.s.fail_poll > 0:
                     self.s.fail_poll -= 1

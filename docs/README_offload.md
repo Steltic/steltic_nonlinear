@@ -31,7 +31,8 @@ the job denylist and the kill switch (`SNL_OFFLOAD_DISABLED`, `~/.steltic/offloa
 3. **Plan and cost.** VM time is billed in Colab compute units on the user's own Colab plan.
    - Observed rate for a high-memory CPU VM (8 vCPU, about 51 GB): about 0.26 units per hour per VM.
    - Observed runs cost about 0.4 to 1.2 units each.
-   - Tier 2 runs up to four VMs, one after another or side by side.
+   - Tier 2 runs up to four VMs, one after another or side by side. The RF-29 fleet runs as many as the goal
+     asks for (see "Getting the most CPUs on Colab").
    - `snl offload preflight` shows the balance. Every run records `colab usage` before and after.
 4. **Check:** `snl offload status` (local only) and `snl offload preflight` (contacts Colab: version, whoami, usage,
    sessions).
@@ -73,7 +74,7 @@ in `colab_offload/job_bundle_manifest.json` and in the run record.
 
 | Option | Meaning |
 |---|---|
-| `--tier auto\|1\|2` | Tier 2 is used automatically when the NLRHA is in the steps and the schedule has ≥ 800 members. |
+| `--tier auto\|fleet\|1\|2\|classic` | RF-29: `auto` runs the fleet whenever the NLRHA is in the steps (one VM otherwise); see "Getting the most CPUs on Colab". `1` / `2` keep the earlier single-VM / two-shard layouts. `classic` is the pre-RF-29 automatic choice: tier 2 when the schedule has ≥ 800 members (`--tier2-member-threshold`), tier 1 when fewer than 2 Colab slots are free. |
 | `--standard-shape` | Use a standard CPU VM instead of a high-memory one. |
 | `--allow-standard-shape` | If no high-memory VM is available, use a standard one. This fallback is disclosed. Without this option the run stops instead. |
 | `--max-concurrent-vms` | Maximum number of VMs running at the same time. |
@@ -81,6 +82,167 @@ in `colab_offload/job_bundle_manifest.json` and in the run record.
 | `--poll-seconds` | How often the VM is polled. |
 | `--slice-time-limit-s` | Runner backstop (default 0 = off): stop a VM whose solver has run this long, after pulling its partial results. |
 | `--upload-chunk-mb` | RF-13 (default 8): a bundle larger than this goes up in parts of this size; the VM joins them and checks the byte count and sha256 before unpacking (a failed check stops the run, VM stopped). `0` = one upload as before. Ex8: a 29.5 MB bundle failed `colab upload` three times with a write timeout. |
+
+## Getting the most CPUs on Colab (RF-29 fleet; user decision 2026-12-14)
+
+When the NLRHA is in the steps, `snl offload run` (`--tier auto`, or `--tier fleet`) runs a **fleet**: one worker per
+vCPU on as many Colab VMs as the job can use, all fed from one queue. `--tier 1` and `--tier 2` keep the earlier
+single-VM and two-shard layouts.
+
+### 1. The goal (asked once per job)
+
+The run needs a provisioning goal: `--goal fastest | throughput | cost`, or the goal recorded for the job.
+
+| Goal | Meaning |
+|---|---|
+| `fastest` | **The documented default; recommended.** The fastest single job, cost not a factor: as many workers as the job has analyses, accelerator VMs included. |
+| `throughput` | Several jobs at once, cost not a factor. The same machine order, but the per-type caps are shared between the jobs through the slot registry. |
+| `cost` | Lowest cost: CPU VMs only, cheapest per vCPU first (3 High-RAM + 3 standard = 30 workers, about 1.0 CU/h). |
+
+- The goal is recorded in the nearest `JOB_RECORD.json` above the job folder (`offload.goal`, `goal_recorded`,
+  `goal_source`; the search stops at `$SNL_JOBS`), so it is asked **once per job**, not once per design loop.
+- **Exit 7, goal needed.** Without `--goal` and without a recorded goal, the run allocates nothing, prints
+  "GOAL NEEDED" with the three options and exits with code **7**. An agent then asks its coordinator (Admin), who asks
+  the user, and re-runs with `--goal`. The agent never picks the goal itself.
+
+### 2. The target: one worker per analysis
+
+Target workers = NLRHA analyses still to run + 4 (the NSP, its four push directions run in parallel, RF-A).
+
+- With accidental torsion (16.3.4), each record is run at 5 mass placements (centre, ±X, ±Y). An 11-record suite is
+  11 × 5 = **55** NLRHA analyses; with the NSP, **59** run at once at the peak. Records already saved with matching
+  keys are not counted.
+- "57 (55?)": **55** is the NLRHA alone, the number when the NSP is not in the steps; **59** is the peak with the NSP.
+  The aggregation runs afterwards on one kept VM and needs no extra worker.
+- Centre placement only (no torsion placements): 11 + 4 = **15**.
+- One worker per vCPU. A worker needs about 165 MB, so memory never limits the count; vCPUs do.
+
+### 3. How the fleet is allocated: allocate and keep, no separate probe
+
+| Priority | Type | `colab new` flags | vCPU | RAM (GB) | CU/h | CU/h per vCPU | Cap seen |
+|---|---|---|---|---|---|---|---|
+| 1 | G4 GPU | `--gpu G4` | 48 | 177 | 12.35 | 0.26 | 1 |
+| 2 | TPU v5e1 | `--tpu v5e1` | 24 | 47 | 3.43 | 0.14 | 1 (when granted) |
+| 3 | L4 GPU | `--gpu L4` | 12 | 53 | 2.73 | 0.23 | 1 |
+| 4 | High-RAM CPU | `--high-mem` | 8 | 51 | 0.26 | 0.03 | 3 |
+| 5 | T4 GPU High-RAM | `--gpu T4 --high-mem` | 8 | 51 | 2.17 | 0.27 | 1 |
+| 6 | standard CPU | (none) | 2 | 12.7 | 0.08 | 0.04 | 3 |
+| 7 | T4 GPU | `--gpu T4` | 2 | 12.7 | 1.32 | 0.66 | 1 |
+
+Values measured with colab CLI 0.8.1 on 2026-12-12 and 2026-12-14 (vCPU = cores × 2 threads). The caps are what the
+trial saw. The allocator only expects them: the real limit is discovered from refusals, never configured.
+
+**Each round** (`fleet.plan_requests`):
+- The need is the target minus the vCPUs already granted or requested.
+- While the need exceeds what the CPU types can still supply, an accelerator is asked for: the smallest one that closes
+  the gap, else the largest left.
+- The rest goes to CPU VMs, whole VMs, cheapest per vCPU first (High-RAM, then standard).
+- `cost` skips the accelerators.
+- All requests of a round go out **in parallel**.
+- Every granted VM is **kept** until the queue has no more work for it.
+- Allocation stops once the target is reached.
+
+**If the fleet is short**, the run starts with what it has, and a background top-up (`--topup-s`, default 600 s) keeps
+asking. A VM granted later joins the running fleet and takes queued work.
+
+**Why no separate probe.** Colab availability changes from minute to minute, so a probe's answer is stale by the time it
+is used.
+- A probe that starts and stops VMs pays the setup (about 2 min per VM) for nothing.
+- A refusal costs nothing and takes 2.5–5 s. A grant is exactly what the run wants.
+- So **the request is the probe**. The run keeps what it is granted and asks again later for what it was refused.
+
+**Refusal handling** (every attempt is logged in the run record, `fleet.allocator.attempts`: type, flags, rc, text,
+seconds, outcome):
+
+| Answer | Meaning | What the fleet does |
+|---|---|---|
+| "Allocation refused (precondition failed)" (rc 1, 2.5–5 s) | A hard cap: the account has as many of this type as it may hold. | The type is skipped. Its cap is recorded in the slot registry as the number held at the refusal. It is asked for again only after one of the type is released. A type refused while **none** of it was held (an account-wide or temporary limit) is asked for again at the next top-up. |
+| "Backend returned HTTP 503 while allocating …" (rc 1, about 200 s) | A passing shortage. | One retry after `--retry-503-s` (default 60 s); then unavailable until the next top-up. |
+| No answer within `--new-timeout-s` (default 300 s; RF-26(c) watchdog), or "Allocation request … timed out" | Hung. | The type is skipped until the next top-up. `colab sessions` is checked; a VM assigned late is stopped. |
+
+**Choosing the fastest slot** (`fleet.SHAPES` speed, relative per-worker speed of one NLRHA analysis):
+
+| Type | Speed | Basis |
+|---|---|---|
+| High-RAM on AMD EPYC 7B12 | 1.00 | measured, the reference |
+| High-RAM on Xeon 2.20 GHz | 0.80 | estimated from the standard Xeon |
+| standard on Xeon 2.20 GHz | 0.80 | measured |
+| standard on AMD | 1.00 | estimated from the High-RAM AMD |
+| TPU v5e1 (AMD EPYC 7B13) | 1.04 | measured |
+| L4 (Xeon 2.20 GHz) | 0.95 | measured |
+| G4 (AMD EPYC 9B45) | 1.00 | **unverified**: assumed until measured |
+| T4, T4 High-RAM (Xeon 2.00 GHz) | 0.75 | **unverified**: estimated |
+
+The VM's CPU model (`VM_FACTS`: `cpu_model`, `threads_per_core`) chooses the row where it matters. The queue gives the
+longest items to the fastest free slots.
+
+### 4. One flat queue
+
+- Every record × placement is one item (`nlrha run --only-records N --only-placements P --compute-only`). The NSP is one
+  item with 4 workers (its four directions).
+- Items go to free slots **longest first**. The durations come from earlier runs of the job
+  (`colab_offload/item_durations.json`, in reference seconds), else 1800 s per NLRHA item and 7200 s for the NSP.
+- There is no per-placement barrier.
+- **Lost VM.** A VM that disappears from `colab sessions`, or cannot be reached for `--vm-lost-min` (default 15 min),
+  is lost. Its unfinished items go back to the queue.
+- **Failed item.** An item that fails is retried once. A second failure leaves the run `incomplete` (exit 6) with
+  nothing of the NLRHA aggregated.
+- **Results.** Finished items are packed on the VM and brought home at each poll. Records go straight into
+  `nlrha/records/`, so a later `--resume` keeps them.
+- **Aggregation.** When every NLRHA item is home, the aggregation runs on one kept VM (the cheapest idle one), with
+  `NLRHA_RESUME_ONLY=1` and every record uploaded (RF-10). A missing or stale record stops it.
+- **Kept guarantees.** These all still apply: the RF-12 discard of a concurrent NSP on an NLRHA failure, the RF-1 time
+  limit per record, the RF-13 chunked upload, the RF-23 supervision, the RF-26(c) watchdog, and stop-and-confirm of
+  every VM (exit 4 if a stop is unconfirmed).
+- **Idle VMs.** An idle VM with nothing left in the queue for it is stopped at once. The cheapest one is kept for the
+  aggregation.
+
+### 5. Example fleets, wall time and cost
+
+| Fleet | vCPU | CU/h | Expected wall | Expected CU |
+|---|---|---|---|---|
+| `fastest`, all types granted: G4 + 2 High-RAM | 64 | 12.9 | about the longest analysis, 1.0–1.5 h | 8–15 |
+| `fastest`, no G4 / v5e1: L4 + T4 High-RAM + T4 + 3 High-RAM + 3 standard | 52 | 7.2 | 1.2–1.6 h | 5–10 |
+| `fastest`, centre placement only (15): 2 High-RAM | 16 | 0.5 | about 1 h | 0.5 |
+| `cost`: 3 High-RAM + 3 standard | 30 | 1.0 | 1.5–2.5 h | 1.5–2.5 |
+
+- The estimates use the 2026-12 trial durations: median NLRHA analysis 1460–1925 s, longest 3400–4600 s, about
+  2 min per VM to provision, and a 30-job flat pool measured at 7488 s on one 8-vCPU VM.
+- The NSP item (four directions in parallel) can be the longest item. It then sets the wall time.
+- The CU is lower than CU/h × wall, because idle VMs are stopped as the queue empties.
+
+**Not yet verified:** the G4 per-worker speed, and how often the G4 and the TPU v5e1 are granted. The v5e1 was granted
+on 2026-12-12 but not on 2026-12-14, and the G4 took 172 s to be granted. Treat the first two rows as the best case.
+
+### 6. Getting as many CPUs as possible: checklist
+
+1. Choose `--goal fastest`. With `cost`, accelerators are never asked for.
+2. Before the run, close every other Colab session: notebook tabs and earlier VMs count against the same caps.
+   - `snl offload sweep` lists them; `snl offload sweep --stop` stops the ones `snl offload` started.
+3. Check the balance: `snl offload preflight`. A G4 costs about 12.35 CU per hour.
+4. Do not cap the fleet. Leave out `--max-vms` and `--type-cap`; they are for smoke tests.
+5. Let the run start short. The top-up asks again every 10 minutes and late VMs join the queue, so there is no need to
+   wait for, or probe, a full fleet first.
+6. Afterwards, `fleet.allocator.attempts` in `colab_offload/offload_run_record.json` shows what was granted and refused.
+   The slot registry (`snl offload slots`) keeps the discovered caps for the next job.
+
+**Fleet run options:**
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--goal fastest\|throughput\|cost` | recorded goal | See above. |
+| `--max-vms N` | 0 (no limit) | At most N fleet VMs at once. |
+| `--type-cap TYPE=N` (repeatable) | none | At most N VMs of a type (`g4`, `v5e1`, `l4`, `hm`, `t4hm`, `std`, `t4`). |
+| `--fleet-types T …` | all | Only these types. |
+| `--topup-s` | 600 | Background top-up period. |
+| `--retry-503-s` | 60 | Wait before the one 503 retry. |
+| `--new-timeout-s` | 300 | Bound on one `colab new`. |
+| `--fleet-poll-s` | 60 | Poll period. |
+| `--vm-lost-min` | 15 | Unreachable this long means the VM is lost and its items are requeued. |
+
+The run record holds a `fleet` block. It records the goal, the target, each VM (type, vCPU, CPU model, threads per
+core, speed and its basis, CU/h, granted and stopped times), the vCPUs granted, a CU estimate, every allocation
+attempt, every item (VM, attempts, durations, history) and the event log.
 
 ## What is uploaded (the bundle)
 
@@ -181,7 +343,7 @@ queue: `$SNL_OFFLOAD_SLOTS`, else `$SNL_JOBS/_colab_offload/slots.json`, else `~
 - "Allocation refused (precondition failed)" records the limit, which is the number of active `colab sessions` at the
   refusal; it is never hard-coded. The VM then waits with exponential backoff.
 - The slot wait and the retries share one cap per VM: `--alloc-wait-min`, default 360; 0 fails on the first refusal.
-- If tier 2 was chosen automatically and fewer than 2 slots are free, the run uses tier 1. An explicit `--tier 2`
+- If tier 2 was chosen automatically (`--tier classic`) and fewer than 2 slots are free, the run uses tier 1. An explicit `--tier 2`
   queues its VMs, which then run one after another.
 - `snl offload slots` shows the queue. `--session-limit` or `$SNL_COLAB_SESSION_LIMIT` sets the limit explicitly.
 
@@ -219,6 +381,19 @@ session and endpoint are absent from `colab sessions`. If the stop cannot be con
 - the run exits 4.
 
 The session registry `colab_offload/sessions.json` records each VM, its state and the local process that owns it.
+
+**Fleet VMs (RF-29).** The registry gives a fleet VM the role `fleet:<type>`. If the runner is gone, `snl offload
+recover <job>` and `snl offload stop <job>` poll the items the VM was running, which come from
+`colab_offload/run_in_progress.json`.
+- Every finished item is downloaded into `sessions/<vm>/items/<id>/`.
+- Its NLRHA records are copied to `nlrha/records/`. They are keyed resume checkpoints, so a later run or the
+  aggregation checks them again.
+- `recover` leaves a VM running while one of its items is still running, or while it is unreachable;
+  `snl offload attach <job>` then supervises it again and finishes the run.
+- `stop` and `recover --stop-only` pull what has finished, then stop the VM.
+
+`snl offload sweep` and the slot registry find the offload folders of nested loop folders too
+(`jobs/<job>/<loop>/colab_offload/`, up to 4 levels).
 
 **Partial results before any early stop.** Before a VM is stopped for any reason other than a finished solver (the
 runner's `--slice-time-limit-s` backstop, a cancel, an error, a VM that `colab sessions` no longer lists, `snl offload stop`,
@@ -319,6 +494,7 @@ Limitations:
 | 4 | A VM stop could not be confirmed. |
 | 5 | Retired (was: kill switch). |
 | 6 | Incomplete (a VM errored or was stopped early; partial results pulled), a VM left running after lost contact (RF-23), or a VM still running or unreachable at recover. |
+| 7 | RF-29: no provisioning goal. Nothing was allocated. Ask the user (agents: through Admin) for `--goal fastest\|throughput\|cost`, then run again. |
 | 130 | Cancelled. |
 
 ## Tests

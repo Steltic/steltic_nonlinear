@@ -768,6 +768,18 @@ def run(job, opts, client_factory=None, echo=print, attach=False) -> int:
     job = pathlib.Path(job).resolve()
     plan = B.build_plan(job, steps=opts.only, passthrough=opts.passthrough, overlays=opts.include_overlay,
                         resume=not opts.no_resume, cli_pins=opts.pin, constraints_path=opts.constraints)
+    # RF-29: the fleet tier (default whenever the NLRHA is in the steps) needs the job's provisioning goal first
+    tier0 = getattr(opts, "tier", "auto")
+    resume_only0 = bool(getattr(opts, "resume_only", False))
+    if tier0 == "fleet" or (tier0 == "auto" and "nlrha" in plan["steps"] and not resume_only0):
+        from . import fleet as F
+        from . import fleet_run as FR
+        gi = F.resolve_goal(job, getattr(opts, "goal", None))
+        if not gi.get("goal"):
+            echo("[offload] GOAL NEEDED (exit %d): %s" % (F.RC_GOAL_NEEDED, gi["message"]))
+            return F.RC_GOAL_NEEDED
+        echo("[offload] goal %s (%s; %s)" % (gi["goal"], gi["source"], gi.get("record")))
+        return FR.run_fleet(job, opts, client_factory or (lambda config=None: colab_client(config, opts)), echo, gi, plan)
     echo("[offload] bundle %s: %d file(s) uploaded as they are (no scanning, no consent gate)" % (plan["bundle_sha256"][:12], len(plan["files"])))
     man = B.pack(plan)
     tar_path = pathlib.Path(man["bundle_path"])
@@ -776,7 +788,7 @@ def run(job, opts, client_factory=None, echo=print, attach=False) -> int:
     ctx = Ctx(job, plan, opts, client_factory, echo)
     steps = plan["steps"]
     n_members = _count_members(job)
-    tier = opts.tier
+    tier = "auto" if opts.tier == "classic" else opts.tier      # RF-29: classic = the pre-fleet automatic choice of tier 1 / 2
     resume_only = bool(getattr(opts, "resume_only", False))       # RF-10: tier-1 aggregation only
     tier_reason = "--tier %s" % tier
     if tier == "auto":
@@ -816,7 +828,7 @@ def run(job, opts, client_factory=None, echo=print, attach=False) -> int:
     if ctx.attach:                                                # RF-23: the interrupted run's tier and roles
         tier, tier_reason = prec.get("tier", tier), (prec.get("tier_reason") or tier_reason) + "; re-attached (RF-23)"
     elif tier == "2" and free0 is not None and free0 < 2:
-        if opts.tier == "auto":
+        if opts.tier in ("auto", "classic"):
             tier = "1"
             tier_reason += "; tier 1 because only %d Colab slot(s) free of %s (RF-17)" % (free0, slots_info["limit"])
             echo("[offload] only %d Colab slot(s) free (account limit %s): tier 1 instead of tier 2" % (free0, slots_info["limit"]))
@@ -1118,7 +1130,16 @@ def recover(job, opts, client_factory=None, echo=print) -> int:
         cli.snapshot_config()
         sdir = pathlib.Path(e["config"]).parent
         launched = (bool(e.get("launched")) or e.get("state") in ("running", "results_downloaded")) and e.get("state") != "stop_unconfirmed"
-        if opts.stop_only:
+        if str(e.get("role") or "").startswith("fleet:"):           # RF-29: a fleet VM (items, not one `snl run`)
+            if launched and e.get("state") != "results_downloaded":
+                from . import fleet_run as FR
+                frc, go = FR.recover_fleet_vm(job, name, e, cli, sdir, uploaded, echo, force_stop=bool(opts.stop_only),
+                                              attempts=attempts, backoff_s=backoff)
+                rc = max(rc, frc)
+                if not go:
+                    continue
+                reg.update(name, state="results_downloaded" if frc == RC_OK else e.get("state"), recovered=S.utc_now())
+        elif opts.stop_only:
             if launched and e.get("state") != "results_downloaded" and plan:
                 # timelimit: stopping a live session -- pull its partial results first; the stop goes ahead either way
                 part = pull_partial(cli, name, job.name, uploaded, sdir, "recover --stop-only on a live session", echo)
@@ -1256,7 +1277,13 @@ def stop(job, opts, client_factory=None, echo=print) -> int:
         cli = client_factory(config=pathlib.Path(e["config"]))
         cli.snapshot_config()
         sdir = pathlib.Path(e["config"]).parent
-        if e.get("state") in ("running", "bootstrapped") and plan:
+        if str(e.get("role") or "").startswith("fleet:") and e.get("state") == "running":
+            from . import fleet_run as FR                          # RF-29: finished items pulled; the stop goes ahead
+            frc, _ = FR.recover_fleet_vm(job, name, e, cli, sdir, uploaded, echo, force_stop=True, attempts=1, backoff_s=0)
+            reg.update(name, stopped_by="snl offload stop")
+            if frc != RC_OK:
+                rc = max(rc, RC_INCOMPLETE)
+        elif e.get("state") in ("running", "bootstrapped") and plan:
             part = pull_partial(cli, name, job.name, uploaded, sdir, "snl offload stop (live session)", echo)
             reg.update(name, partial=part, stopped_by="snl offload stop")
             _log_partial(job, name, part)
@@ -1292,7 +1319,7 @@ def sweep(opts, client_factory=None, echo=print) -> int:
     jobs = [pathlib.Path(j) for j in (opts.job or [])]
     root = opts.jobs_root or os.environ.get("SNL_JOBS")
     if not jobs and root:
-        jobs = [p.parent.parent for p in pathlib.Path(root).glob("*/%s/sessions.json" % S.OFFLOAD_DIR)]
+        jobs = [p.parent.parent for p in S.find_offload_registries(root)]   # RF-29: nested loop folders too
     known = {}
     for j in jobs:
         for name, e in Registry(j).load()["sessions"].items():

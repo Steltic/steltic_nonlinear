@@ -61,3 +61,16 @@ def read_json(p, default=None):
     if not p.is_file():
         return default
     return json.loads(p.read_text(encoding="utf-8-sig"))
+
+
+def find_offload_registries(root, max_depth=4) -> list[pathlib.Path]:
+    """RF-29: every <job>/colab_offload/sessions.json under `root`, also in nested job folders (jobs/<job>/<loop>/...),
+    up to `max_depth` folder levels below the root."""
+    root = pathlib.Path(root)
+    out = []
+    if not root.is_dir():
+        return out
+    for depth in range(1, max_depth + 1):
+        out += sorted(root.glob("/".join(["*"] * depth) + "/%s/sessions.json" % OFFLOAD_DIR))
+    return out
+
