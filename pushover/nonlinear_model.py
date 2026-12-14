@@ -617,7 +617,7 @@ def column_gravity_axials(pkg, loads):
 
 
 
-def _build_rbs7_beam(pkg, e, prm, sec, spec, slot, dof, p1, p2, L, geo, beam_side, mat, hinges, stats):
+def _build_rbs7_beam(pkg, e, prm, sec, spec, slot, dof, p1, p2, L, geo, beam_side, mat, hinges, stats, spec_ends=None):
     """Remesh one FR SMF beam into 7 elastic segments + 2 ModIMK ZL at RBS centres.
 
     Returns updated mat tag counter. Populates hinges/stats like the single-span path.
@@ -689,14 +689,15 @@ def _build_rbs7_beam(pkg, e, prm, sec, spec, slot, dof, p1, p2, L, geo, beam_sid
         (1, n_out_i, n_in_i, e["n1"]),
         (2, n_out_j, n_in_j, e["n2"]),
     ):
+        spec_e = (spec_ends or (spec, spec))[end - 1]      # RF-22: per-end spec (joint modifiers)
         mat += 1
-        HM.make_imk_material(mat, spec, K0, post_cap_ratio=post)
+        HM.make_imk_material(mat, spec_e, K0, post_cap_ratio=post)
         mats = {1: 1, 2: 1, 3: 1, other_rot: 2, 6: 2, dof: mat}
         zl = ZL_BASE + e["tag"] * 10 + end
         ops.element("zeroLength", zl, n_a, n_b, "-mat", *[mats[k] for k in (1, 2, 3, 4, 5, 6)],
                     "-dir", 1, 2, 3, 4, 5, 6)
         hinges[zl] = dict(ele=e["tag"], end=end, kind="beam", section=sec, dof=dof, K0=K0, mat=mat,
-                          node=joint, z=p1[2] if end == 1 else p2[2], spec=spec,
+                          node=joint, z=p1[2] if end == 1 else p2[2], spec=spec_e,
                           rbs_offset_in=a + 0.5 * b)
     stats["beam"] += 1
     stats["rbs_remesh_beams"] = stats.get("rbs_remesh_beams", 0) + 1
@@ -1520,6 +1521,10 @@ def build_nonlinear(pkg, prm, PG, verbose=True, member_nseg=None, plasticity=Non
             ops.node(bn, *m.nodes[nj])
             ops.mass(bn, *([tiny] * 6))
     ctx = element_context(pkg, prm)
+    from . import joint_modifiers as JM                     # RF-22: C5.4a.1.a.1 (a), (b), (d) per FR hinge end
+    jplan = JM.plan(pkg, prm, PG)
+    stats["joint_modifiers"] = dict(mode=JM.mode(prm), n_ends=len(jplan), grounded=JM.GROUNDED,
+                                    fallback_ends=sum(1 for v in jplan.values() if v.get("missing")))
     for e in m.elements:
         if "etype" in e:                                    # raw (non-elasticBeamColumn) element
             kind = member_kind(pkg, e); sec = pkg.schedule.get(e["tag"], {}).get("section")
@@ -1556,9 +1561,12 @@ def build_nonlinear(pkg, prm, PG, verbose=True, member_nseg=None, plasticity=Non
         prm_m = prm
         if kind == "col":
             spec = HM.column_hinge(sec, L, PG.get(e["tag"], 0.0), prm, tag=e["tag"])      # B5: per-member material
+            spec_ends = (spec, spec)
         else:                                               # per-beam RBS cut and Lb from the package (NL-07)
             prm_m, binfo = beam_params_for(pkg, prm, sec, fr=any(fr_column_ends(pkg, e)))
-            spec = HM.beam_hinge(sec, L, prm_m, tag=e["tag"])
+            spec = HM.beam_hinge(sec, L, prm_m, tag=e["tag"], end=1, joint_info=jplan.get((e["tag"], 1)))
+            spec_j = HM.beam_hinge(sec, L, prm_m, tag=e["tag"], end=2, joint_info=jplan.get((e["tag"], 2)))
+            spec_ends = (spec, spec_j)                      # RF-22: the two ends can differ (joint modifiers)
             for note in binfo.get("notes", ()):
                 if note not in stats.setdefault("beam_detail_notes", []):
                     stats["beam_detail_notes"].append(note)
@@ -1569,7 +1577,7 @@ def build_nonlinear(pkg, prm, PG, verbose=True, member_nseg=None, plasticity=Non
         if FBC.want_fbc(prm) and (hinge_i or hinge_j) and not spec.force_controlled:
             mat = FBC.build_fbc_member(
                 pkg, e, prm_m, sec, spec, slot, dof, p1, p2, L, kind,
-                hinge_i, hinge_j, beam_side, mat, hinges, stats, verbose=verbose,
+                hinge_i, hinge_j, beam_side, mat, hinges, stats, verbose=verbose, spec_ends=spec_ends,
             )
             continue
         # NL-R2-32: minor-axis column springs (AISC 342-22 C3.4a.2: Mpcey, Table C3.6), unless the column's flexure is
@@ -1586,7 +1594,8 @@ def build_nonlinear(pkg, prm, PG, verbose=True, member_nseg=None, plasticity=Non
         geo = RBS.want_rbs_remesh(kind, sec, hinge_i, hinge_j, prm_m)
         if geo is not None:
             try:
-                mat = _build_rbs7_beam(pkg, e, prm_m, sec, spec, slot, dof, p1, p2, L, geo, beam_side, mat, hinges, stats)
+                mat = _build_rbs7_beam(pkg, e, prm_m, sec, spec, slot, dof, p1, p2, L, geo, beam_side, mat, hinges, stats,
+                                       spec_ends=spec_ends)
                 continue
             except Exception as ex:
                 # Fall through to single-span path if remesh cannot fit / fails
@@ -1616,9 +1625,10 @@ def build_nonlinear(pkg, prm, PG, verbose=True, member_nseg=None, plasticity=Non
                 continue
             other_rot = 4 if dof == 5 else 5
             mats = {1: 1, 2: 1, 3: 1, other_rot: 2, 6: 2, dof: 2}
+            spec_e = spec_ends[end - 1]                     # RF-22: per-end spec (joint modifiers)
             if on:
                 mat += 1
-                HM.make_imk_material(mat, spec, K0, post_cap_ratio=pcr)
+                HM.make_imk_material(mat, spec_e, K0, post_cap_ratio=pcr)
                 mats[dof] = mat; mat_maj = mat
             if onm:
                 # NL-R2-32: independent uniaxial minor-axis spring in the same zeroLength (no biaxial interaction)
@@ -1631,7 +1641,7 @@ def build_nonlinear(pkg, prm, PG, verbose=True, member_nseg=None, plasticity=Non
             ops.element("zeroLength", zl, attach, nn, "-mat", *[mats[k] for k in (1, 2, 3, 4, 5, 6)], "-dir", 1, 2, 3, 4, 5, 6)
             if on:
                 hinges[zl] = dict(ele=e["tag"], end=end, kind=kind, section=sec, dof=dof, K0=K0, mat=mat_maj,
-                                  node=no, z=p1[2] if end == 1 else p2[2], spec=spec)
+                                  node=no, z=p1[2] if end == 1 else p2[2], spec=spec_e)
             if onm:
                 hinges[zl + MINOR_KEY_OFF] = dict(ele=e["tag"], end=end, kind=kind, section=sec, dof=other_rot, K0=K0m, mat=mat,
                                                   node=no, z=p1[2] if end == 1 else p2[2], spec=spec_mn, axis="minor", zl=zl)

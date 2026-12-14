@@ -648,6 +648,12 @@ def pz_doublers(p: "Package") -> list:
         beams = []
         for mo in re.finditer(r"(?:(\d+)\s*[x×]\s*)?(W\d+(?:\.\d+)?X\d+(?:\.\d+)?)", beams_txt, re.I):
             beams += [_norm_sec(mo.group(2))] * int(mo.group(1) or 1)
+        if col is None or not beams:                 # RF-22: 'L1 interior joint, column W14X730, beams W36X302 + W36X302'
+            mc = re.search(r"column\s+(W\d+(?:\.\d+)?X\d+(?:\.\d+)?)", label, re.I)
+            mb = re.search(r"beams?\s+(.+)$", label, re.I)
+            if mc and mb:
+                col = col or _norm_sec(mc.group(1))
+                beams = beams or [_norm_sec(x) for x in _shapes_in(mb.group(1))]
         if col is None or not beams:                 # e.g. 'conn-IMF-RBS-W27X94-W14X176' -> beam then column
             shp = _shapes_in(label)
             if len(shp) >= 2:

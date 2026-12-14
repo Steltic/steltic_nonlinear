@@ -88,6 +88,18 @@ in the job copy. The schema (`"schema": "ASCE41-23/AISC342-22"`, see the file's 
 - **FR connections.** `"mode": "fr_connection"` = Table C5.5: `a_expr` in `h, tw, bf, tf, Lb, ry, L, d`, `a_max`,
   `b_abs`, `c_residual`, `IO_frac_of_a`, `LS_frac_of_b`, `CP_frac_of_b`, `Lb_over_ry` or `Lb_divisor`, optional
   `rbs_c_frac_bf` / `rbs_c_in` and a `modifiers` list (`factor`, `why`, optional `sections`) for C5.4a.1.a.1.
+  **Per hinge end (RF-22).** With `beam_flexure.joint_modifiers = "computed"` (default) the engine computes the
+  C5.4a.1.a.1 conditions (a) continuity plates (Eqs. C5-15 to C5-19), (b) panel zone (0.6 <= V<sub>PZ</sub>/V<sub>ye</sub>
+  <= 0.9, Eq. C5-21 with C4.3a / AISC 360-22 J10.6(a)) and (d) L<sub>cf</sub>/d<sub>b</sub> for every FR beam end from
+  the package joints (`pushover/joint_modifiers.py`; HR's `capacity_design.continuity_plates` / `panel_zone` records give
+  the plate and doubler thicknesses). The nonlinear clause C5.4a.1.a.2 makes the modifications cumulative with no 1.0
+  floor. A file modifier may carry `condition` (`"a"`-`"d"`, else read from a "C5.4a.1.a.1(x)" citation in `why`) and
+  target `sections`, `elements` (+ `end` `"i"`/`"j"`) or `joints` / `end_nodes`. A computed value REPLACES the file
+  modifier of the same condition at that end; the file modifier, else a conservative x0.8 for (a) / (b), is used only
+  where the joint data are missing (weak-axis joint, no HR record for a needed plate or doubler), and every end's
+  hinge flags say which source it used. (c) stays per section (ductility class). L<sub>CL</sub> of Eq. C5-21 is not
+  defined in AISC 342-22; the Chapter C5 Symbols entry (centre-line length between joints) is used and disclosed.
+  `joint_modifiers = "section"` keeps the earlier section-level behaviour (with the new targets).
 - **Columns.** Expressions in `h/tw`, `L/ry`, `PG/Pye` (line 2 may also use `bf`, `tf`), caps `a_max`/`b_max`,
   `Mpce_axial_reduction` = AISC 342-22 Eqs. C3-5/C3-6 `min(1 - PG/(2*Pye), 9/8*(1 - PG/Pye))`. A file that still
   carries the superseded `1.18*(1-PG/Pye)` (Commentary Eq. C-C3-5) is corrected by the engine and flagged.
@@ -179,7 +191,7 @@ moment-frame joints only (unreleased beam + column ends):
 - `material`: `"elastic"` (smoke / K<sub>θ</sub> = G·t<sub>p</sub>·d<sub>c</sub>·d<sub>b</sub>) or `"hysteretic"`
   (Gupta–Krawinkler trilinear). Optional `K_theta` or `hysteretic` envelope overrides; `doubler_t_in` adds to t<sub>w</sub>.
 - IMK end hinges remain at member ends. **Do not** also apply the AISC 342 C5.4a.1.a.1(b) PZ ductility modifier
-  when scissors is on. This is **not** a full 8-bar Krawinkler rectangle (no geometric rigid offsets of beam/column depth).
+  when scissors is on (RF-22: the computed joint modifiers skip (b) and the file's (b) modifiers under scissors). This is **not** a full 8-bar Krawinkler rectangle (no geometric rigid offsets of beam/column depth).
 
 Same builder feeds NSP and NLRHA (`nlrha/model.py` imports `pushover.nonlinear_model`).
 

@@ -57,7 +57,9 @@ _META = {"basis", "note", "notes", "source", "quotes", "mode", "table", "unverif
          "default_site_class", "column_fc_check", "column_oop_015_permission", "accidental_torsion", "multidirectional",
          "C1_C2_floor_1", "gamma_chi_cap_1_5",
          # F2 (integration 2026-12): gravity_for_pushover switch and the run-time record of the applied expression (B30)
-         "distribution", "expr_used"}
+         "distribution", "expr_used",
+         # RF-22: switch for the per-hinge-end C5.4a.1.a.1 modifiers (pushover.joint_modifiers)
+         "joint_modifiers"}
 _FLAG_WORDS = re.compile(r"PLACEHOLDER|TEMPLATE|\bMOCK\b", re.I)
 
 # AISC 342-22 Commentary Eq. C-C3-5 (superseded; "Earlier editions of ASCE/SEI 41 used Equation C-C3-5")

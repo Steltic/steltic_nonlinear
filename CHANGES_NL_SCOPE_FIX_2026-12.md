@@ -1507,3 +1507,41 @@ On Ex8 loop 3 the +X push spent about 37 of its 64 min halving the step at the p
   - settings validation;
   - the plain shortfall statement;
   - the report and package disclosure.
+
+## RF-22 per-hinge-end AISC 342-22 C5.4a.1.a.1 modifiers
+
+`beam_flexure.modifiers` could target a section only, but the C5.4a.1.a.1 conditions belong to a joint (a, b) or a
+span (d), and one beam section frames into joints that meet them and joints that do not. A job file therefore had to
+apply x0.8 for (b) to every FR hinge of a section (conservative, possibly a false CP failure).
+
+- New `pushover/joint_modifiers.py`: `plan(pkg, prm, PG)` computes (a), (b), (d) for every FR beam end (beam end not
+  released about the major axis, framing into a column) from the package joints:
+  - (a) Eqs. C5-15 to C5-19 with tcf, bbf, tbf and the continuity-plate thickness from HR's
+    `capacity_design.continuity_plates.by_joint`;
+  - (b) Eq. C5-20 with V<sub>PZ</sub> by Eq. C5-21 (sum of S F<sub>ye</sub> of the FR beams about the same axis, mean
+    d<sub>b</sub>, L<sub>CL</sub> = centre-line span (interpretive step, disclosed: AISC 342-22 does not define it for
+    C5-21), d<sub>c</sub>, h<sub>avg</sub> of the columns above and below) and V<sub>ye</sub> by C4.3a / AISC 360-22
+    J10.6(a) (F<sub>ye</sub>, t<sub>p</sub> = web + HR doubler, P<sub>UF</sub> = the column's P<sub>G</sub>); not applied
+    when panel zones are modelled explicitly (scissors);
+  - (d) L<sub>cf</sub>/d<sub>b</sub> with L<sub>cf</sub> = clear span between column flanges.
+  Grounded: plans rf-c3-SNL-001 (C5.4a.1 incl. the nonlinear clause C5.4a.1.a.2, pdf 108: cumulative, no 1.0 floor;
+  Eq. C5-21, C4.3a, J10.6) and rf-c3-SNL-002 (L<sub>CL</sub>, L<sub>cf</sub>, C5-15..C5-19 symbols, t<sub>p</sub>).
+- `hinge_models.beam_hinge(..., end=, joint_info=)`: the FR hinge of each end gets its own product. A file modifier of
+  condition a / b / d is replaced where the joint data give the value and used only where they do not; with neither,
+  (a) / (b) take a conservative x0.8. Each hinge's flags say which source was used ("RF-22 computed ..." /
+  "RF-22 fallback (...)"). Modifiers may now target `elements` (+ `end`), `joints` / `end_nodes`, and carry
+  `condition`. `beam_flexure.joint_modifiers = "section"` keeps the earlier behaviour; default `"computed"`.
+- `nonlinear_model` (IMK path, RBS 7-segment path, `fbc_concentrated` path) and `fibre_model` (monitoring) use the
+  per-end specs; `stats.joint_modifiers` records the mode, the number of FR ends and how many fell back.
+- `package_reader.pz_doublers`: HR's label form "L1 interior joint, column W14X730, beams W36X302 + W36X302" was read
+  with the column and the beams swapped (no doubler record ever matched, so the scissors panel zones used the global
+  fallback). Fixed; the earlier shape-order fallback stays for the "conn-...-beam-column" form.
+- Behaviour change (disclosed): FR beam hinges of every job now carry the computed (a), (b), (d) by default. On a
+  14-storey SMF package with 332 FR ends: (b) met at 61 ends, not met at 221, not computable at 50 (weak-axis joints or
+  no matching HR doubler record: fallback to the file's x0.8); (d) replaces the file's section-level value.
+  The analysis code changes, so saved NLRHA records are re-run on `--resume` (code fingerprint).
+- Tests: `tests/test_rf22_joint_modifiers.py` (one-sided joint outside the band and two-sided inside it, with the
+  hand Eq. C5-21; computed replaces the file modifier; fallback to the file modifier and to x0.8; weak-axis joint;
+  continuity-plate conditions (ii)/(iii) and the missing record; section mode and the new targets; scissors skips
+  (b); (d) short span; the HR label form).
+

@@ -131,8 +131,10 @@ def build_fbc_member(
     hinges,
     stats,
     verbose=True,
+    spec_ends=None,
 ):
     """Replace one hinged beam/col with forceBeamColumn + ConcentratedPlasticity.
+    spec_ends (RF-22): (spec at end i, spec at end j) when the joint modifiers differ by end; None = spec at both.
 
     Returns updated mat counter.
     """
@@ -220,15 +222,16 @@ def build_fbc_member(
             used_rbs3 = False
 
     # End materials (separate IMK instances — shared state is unsafe)
+    spec_i, spec_j = spec_ends or (spec, spec)               # RF-22
     if hinge_i:
         mat += 1
-        HM.make_imk_material(mat, spec, K0, post_cap_ratio=post)
+        HM.make_imk_material(mat, spec_i, K0, post_cap_ratio=post)
         mat_i = mat
     else:
         mat_i = SOFT_MAT
     if hinge_j:
         mat += 1
-        HM.make_imk_material(mat, spec, K0, post_cap_ratio=post)
+        HM.make_imk_material(mat, spec_j, K0, post_cap_ratio=post)
         mat_j = mat
     else:
         mat_j = SOFT_MAT
@@ -261,7 +264,7 @@ def build_fbc_member(
             mat=mtag,
             node=joint,
             z=p1[2] if end == 1 else p2[2],
-            spec=spec,
+            spec=(spec_i if end == 1 else spec_j),
             form="fbc_cp",
             sec_ip=sec_ip,
             sec_comp=0,
