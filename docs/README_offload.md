@@ -144,7 +144,8 @@ trial saw. The allocator only expects them: the real limit is discovered from re
 
 **If the fleet is short**, the run starts with what it has, and a background top-up (`--topup-s`, default 600 s) keeps
 asking. A VM granted later joins the running fleet and takes queued work. While it has no VM at all, the run says so once (the
-state of every type and when it gives up: `--alloc-wait-min`).
+state of every type and when it gives up: `--alloc-wait-min` after the last usable VM, with requests still in flight
+counted as time without a VM).
 
 **Why no separate probe.** Colab availability changes from minute to minute, so a probe's answer is stale by the time it
 is used.
