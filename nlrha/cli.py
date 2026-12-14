@@ -460,7 +460,34 @@ def _print_verdict(acc):
 def _indexed_call(arg):
     """multiprocessing entry (NL-R2-26): (k, worker, job) -> (k, worker(job)), so results can be saved as they finish."""
     k, fn, job = arg
-    return k, fn(job)
+    try:
+        return k, fn(job)
+    finally:
+        # RF-F (Ex8 loop 1 n1: 2 of 30 record lines missing from snl_run.log although the record files existed): a spawn
+        # worker's stdout is block-buffered when it goes to a file, and the Pool context exit terminates the workers,
+        # discarding whatever the last record printed. Flush before the result reaches the parent.
+        for st in (sys.stdout, sys.stderr):
+            try:
+                st.flush()
+            except (OSError, ValueError, AttributeError):
+                pass
+
+
+def record_done_line(tag, n_done, n_jobs, i, suffix, out, rec_dir=None) -> str:
+    """RF-F: the parent's own line for each finished record, written when the result is collected (independent of the
+    worker's console output): suite index, label, status, peak drifts, seconds and the record file."""
+    out = out or {}
+    try:
+        import numpy as _np
+        pd = _np.asarray(out.get("peak_story_drift") or [[0.0, 0.0]], dtype=float)
+        dx, dy = 100 * float(pd[:, 0].max()), 100 * float(pd[:, 1].max())
+        drift = "max drift X %.2f%% Y %.2f%%" % (dx, dy)
+    except Exception:                                              # noqa: BLE001 -- a malformed result still gets its line
+        drift = "max drift n/a"
+    sec = out.get("seconds")
+    return "[nlrha]%s record done %d/%d: r%d%s %s  %s  %s  (%s s)%s" % (
+        tag, n_done, n_jobs, i, suffix, str(out.get("label") or out.get("record") or "?")[:40], out.get("status") or "?", drift,
+        "%.0f" % sec if isinstance(sec, (int, float)) else "?", "  saved" if rec_dir else "")
 
 
 def _record_file(rec_dir, i, suffix=""):
@@ -524,6 +551,7 @@ def _run_suite(jobs, labels, early_nc, allowed, parallel, tag="", rec_dir=None, 
         if rec_dir:
             _save_record(_record_file(rec_dir, idx[k], suffix), keys[k], out)
         done[k] = keep(k, out)
+        print(record_done_line(tag, len(done), len(jobs), idx[k], suffix, out, rec_dir), flush=True)   # RF-F: written by the parent
     def check():
         n_nc = sum(1 for r in done.values() if AC.record_status(r) == "nonconvergence")
         if thr and n_nc >= thr and len(done) < len(jobs):

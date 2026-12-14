@@ -1423,3 +1423,22 @@ fires only when the exec exits, so it never ran; the run stalled until the proce
 `/proc/self/status`. It failed on every Windows full-suite run (FileNotFoundError) and was carried as a known baseline
 failure. It is now skipped when the platform is not Linux or `/proc/self/status` is absent, and the skip reason says so.
 It still runs on Linux (the Colab VMs and CI).
+
+## RF-F every finished NLRHA record leaves its line in the run log
+
+In Ex8 loop 1, shard n1 was missing 2 of its 30 per-record result lines in `snl_run.log`, although `r<i>_mXm.pkl` and
+`r<i>_mYm.pkl` were present. Both missing lines belonged to the record that finished last in its mass placement.
+
+Cause: the line is printed inside a spawn pool worker. Its stdout goes to a file and is therefore block-buffered, and
+leaving the `with Pool()` block terminates the workers, so the buffered output of the last record was discarded.
+
+- `nlrha/run.py`: the per-record line is printed with `flush=True`.
+- `nlrha/cli.py`:
+  - `_indexed_call` flushes the worker's stdout and stderr before the result returns to the parent.
+  - The parent writes its own `[nlrha]<placement> record done i/n: r<i><suffix> <label> <status> max drift X/Y (s)`
+    line for every collected result, with `saved` when the record file was written. This line does not depend on the
+    worker's console.
+- Tests: `tests/test_rf_f_record_log_lines.py` (3 tests).
+  - A real spawn pool with stdout redirected to a file loses a worker line without the fix and keeps all 8 with it.
+  - The format of the parent line, including a malformed result.
+  - The flushes are present.
