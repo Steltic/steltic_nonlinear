@@ -712,7 +712,7 @@ def run_record(pkg, prm, ch16, PG, loads, rec, xi, elastic_eles_cb, dt_max=0.02,
         print("[nlrha] %-40s sf=%.2f  %s  steps=%d fails=%d fallback=%d  max drift X %.2f%% Y %.2f%%  roof %.1f/%.1f in  (%.0f s)%s"
               % (out["label"][:40], sf, {"completed": "ok ", "nonconvergence": "NC ", "incomplete": "INC", "collapse": "COL"}[status], step, fails, n_fallback,
                  100 * peak_drift[:, 0].max(), 100 * peak_drift[:, 1].max(), peak_roof[0], peak_roof[1], out["seconds"],
-                 "" if (status == "completed" and not frac.events) else "  -- " + reason))
+                 "" if (status == "completed" and not frac.events) else "  -- " + reason), flush=True)   # RF-F: a pool worker's buffer is lost when the pool is terminated
     return out
 
 
