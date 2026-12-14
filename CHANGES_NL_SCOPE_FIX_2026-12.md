@@ -1468,7 +1468,7 @@ longer than the NLRHA window.
   - the aggregation bundle is read back from the uploaded bundle (`bundle_members`). Before this, a `po` VM that
     finished first and merged its DDM block into `design/calc_package.json` made the aggregation staging refuse
     ("changed after the bundle was planned").
-- Tests: `tests/test_rf_a_nsp_concurrent.py` (13), covering:
+- Tests: `tests/test_rf_a_nsp_concurrent.py` (11 functions, 12 cases), covering:
   - the worker split;
   - the discard rule;
   - concurrent start, and the NSP kept on a pass;
@@ -1499,7 +1499,7 @@ On Ex8 loop 3 the +X push spent about 37 of its 64 min halving the step at the p
 - `pushover/cli.py` and `pushover/report_supplement.py`: a console line, `directions.<d>.plateau` in the package, and
   the settings item in the report.
 - Tests: `tests/test_rf_b_plateau.py` (10), covering:
-  - a plateauing stall stops after 3 halvings, and the same stall without the rule takes 8;
+  - a plateauing stall stops at the 4th consecutive halving (more than 3), and the same stall without the rule at the 9th;
   - a still-rising curve (elastic and early post-yield) is not cut short;
   - an unstalled push is unchanged;
   - synthetic curves: the 10 % / 5 % calibration, rising, softening past the peak, just past the peak;
